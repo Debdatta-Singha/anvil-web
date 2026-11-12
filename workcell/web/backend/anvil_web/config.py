@@ -1,0 +1,456 @@
+"""Where the backend keeps what it saves, and its own preferences: what the operator last chose, not the SDK's."""
+
+import importlib.metadata
+import json
+import logging
+import os
+import threading
+from collections.abc import Callable
+from enum import StrEnum
+from pathlib import Path
+from typing import Any, NamedTuple
+
+import anvil.apps
+import anvil.control
+import anvil.hw
+from pydantic import BaseModel, Field, ValidationError
+
+from .port import DEFAULT_PORT, PREFERENCES
+from .sim import Sim
+
+logger = logging.getLogger(__name__)
+# Held by every change to the preferences, from its read to its write.
+_saving = threading.Lock()
+
+# What the backend keeps for itself is hidden, and shown through the page; what it records is the operator's, in a
+# folder of the home a terminal finds at once, named for anvil so it is never a folder of their own.
+WORKCELL_PATH = Path.home() / ".anvil" / "workcell.json"
+# The preferences, in a home's `.anvil`: this user's, or, read by `anvil-web setup` as root, the service's user's.
+PREFERENCES_PATH = Path.home() / PREFERENCES
+# Where preferences that are not JSON are moved before a save replaces them, kept for whoever wants to see what they
+# said.
+UNREADABLE_PREFERENCES_PATH = PREFERENCES_PATH.with_suffix(".json.unreadable")
+# Where a preference this release could not read is kept, by its name, once a change replaces it in the file.
+REPLACED_PREFERENCES_PATH = PREFERENCES_PATH.with_suffix(".json.replaced")
+# The key the file holds its version under, `PREFERENCES_VERSION`; a file saved before versions is 1.
+VERSION_KEY = "version"
+# The key the file names the release that saved it under, e.g. `anvil-web 2.0.0`: said for whoever reads the file,
+# read by nothing.
+SAVED_BY_KEY = "saved_by"
+SAVED_BY = f"anvil-web {importlib.metadata.version('anvil-web')}"
+# What the operator records, exports and writes on the box, each a folder of one in the home, unless the preferences
+# point it elsewhere.
+ANVIL_ROOT = Path.home() / "anvil"
+DEFAULT_EPISODES_ROOT = ANVIL_ROOT / "data"
+# Where the LeRobot datasets exported on the box go, a directory each; apart from the episodes, which are sessions.
+DEFAULT_LEROBOT_EXPORTS_ROOT = ANVIL_ROOT / "lerobot-exports"
+# Where the uv projects made from the page go, a directory each.
+DEFAULT_PROJECTS_ROOT = ANVIL_ROOT / "projects"
+# How long a retuned gain takes to get where it was sent, bounded: below the floor a retune is as good as a step, which
+# the ramp exists to prevent, and above the ceiling an Activate leaves the arms limp for longer than anyone waits.
+DEFAULT_GAIN_SLEW_S = 1.0
+MIN_GAIN_SLEW_S = 0.1
+MAX_GAIN_SLEW_S = 10.0
+# How near two of the robot's links may come while closing before the collision stop holds the arms: the library's own,
+# and up to a hand's width.
+DEFAULT_COLLISION_MARGIN_M = anvil.control.CollisionStop.DEFAULT_MARGIN_M
+MAX_COLLISION_MARGIN_M = 0.1
+# What a keep-out box is drawn in until the operator picks a color of its own.
+DEFAULT_BOX_COLOR = "#4f7cac"
+# Kept while the robot is up, and while an episode is recorded, holding the episode's path: found at startup, they say
+# the backend before this one stopped without bringing the robot down, or without finishing the episode.
+UP_MARKER_PATH = Path.home() / ".anvil" / "up"
+RECORDING_MARKER_PATH = Path.home() / ".anvil" / "recording"
+# Where faulthandler dumps every thread's stack as a signal kills the backend, for `anvil-web report-exit` to report;
+# emptied at every start.
+CRASH_TRACE_PATH = Path.home() / ".anvil" / "crash-trace"
+# The world a robot brought up in the sim stands in, its cameras rendered there, set up as it is first wanted in the
+# preferences' `sim_scene`. Whether the robot comes up in it is the preferences' `sim`; `anvil-web serve --sim-server`
+# only says where a server already runs.
+SIM_WORLD = Sim(address=None, scene=lambda: load_preferences().sim_scene)
+# Where the page is served, which the address it is opened at carries; `anvil-web serve --host` and `--port` set them.
+# Every interface, so the page is reachable from a laptop on the LAN as well as from the box.
+EVERY_INTERFACE = "0.0.0.0"  # noqa: S104  binding every interface is the point
+HOST = EVERY_INTERFACE
+# The port this process serves on, which `anvil-web serve` sets from `--port`, else the one Settings saved.
+PORT = DEFAULT_PORT
+
+
+class CollisionAction(StrEnum):
+    """What happens as the arms close on a keep-out box, or on themselves, nearer than the margin: `hold` holds them
+    short, a driver kept attached and driving away let through; `warn` holds nothing, and buzzes the Quest; `off`
+    watches nothing. The robot's status says what each holds the arms for, or warns of, while it does."""
+
+    HOLD = "hold"
+    WARN = "warn"
+    OFF = "off"
+
+
+class HealthWindow(StrEnum):
+    """What the header's CAN and camera health count the frames lost over: the episode being recorded, and nothing
+    between episodes, or the last 10 or 60 seconds, recording or not."""
+
+    EPISODE = "episode"
+    LAST_10_S = "10s"
+    LAST_60_S = "60s"
+
+
+class Tint(StrEnum):
+    """What the 3D view tints each link by, as a share of its motor's limit: `torque` against the motor's full scale,
+    `temperature` its windings' against the cutoff its drive reads, `limits` how near the joint stands to either end of
+    its travel; `off` tints none."""
+
+    OFF = "off"
+    TORQUE = "torque"
+    TEMPERATURE = "temperature"
+    LIMITS = "limits"
+
+
+class CollisionRule(BaseModel, extra="forbid"):
+    """What happens as the arms close on one keep-out box, or on themselves: `action`, once nearer than `margin_m`.
+    A box is drawn in `color` and listed under `group`, none for the empty string; the robot's own rule uses
+    neither."""
+
+    action: CollisionAction = CollisionAction.HOLD
+    margin_m: float = Field(default=DEFAULT_COLLISION_MARGIN_M, ge=0.0, le=MAX_COLLISION_MARGIN_M)
+    color: str = Field(default=DEFAULT_BOX_COLOR, pattern=r"^#[0-9a-fA-F]{6}$")
+    group: str = ""
+
+
+class SetupGuide(BaseModel, extra="forbid"):
+    """How far the setup guide got: the steps the operator finished, by the page's name for each, and whether the
+    operator asked not to be shown it again."""
+
+    completed: list[str] = []
+    hidden: bool = False
+
+
+class ViewFrames(BaseModel, extra="forbid"):
+    """Which coordinate frames the 3D views draw, each its own switch: the world's, the one every Cartesian target and
+    gap is measured in, each unit's base where its mount stands it, each arm's base its first joint turns on, and every
+    link's; and whether each drawn is named."""
+
+    world: bool = False
+    units: bool = False
+    arms: bool = False
+    links: bool = False
+    names: bool = False
+
+
+class Gains(BaseModel, extra="forbid"):
+    """One joint's position and velocity gains, and the fastest its target moves, degrees per second; `None` leaves the
+    controller's as it runs."""
+
+    kp: float
+    kd: float
+    max_dps: float | None = None
+
+
+class ArmKindGains(BaseModel, extra="forbid"):
+    """One controller's tuning of every arm of one kind, a variant (`family/vN`) in a role: its joints' gains and
+    speeds, chain order, and the fastest it moves the tool frame, meters per second, `None` leaving the controller's as
+    it runs."""
+
+    variant: str
+    role: str
+    joints: list[Gains]
+    tcp_max_mps: float | None = None
+
+
+class ArmPreset(BaseModel, extra="forbid"):
+    """A named setting of one controller's arm gains and speeds, for each kind of arm the robot had when it was saved,
+    shared by every profile that names it. Gravity corrections are calibration, not tuning, so a preset carries none."""
+
+    id: int
+    name: str
+    controller: str
+    arms: list[ArmKindGains]
+
+
+class TuningProfile(BaseModel, extra="forbid"):
+    """A named tuning of one controller, switched to as one: the arm preset it runs the arms on, and the gripper preset
+    it runs the grippers on, `None` leaving the grippers as they run."""
+
+    id: int
+    name: str
+    controller: str
+    arm_preset: int
+    gripper_preset: int | None = None
+
+
+class GripperPreset(BaseModel, extra="forbid"):
+    """A named setting of one gripper's gains and grip assist, shared by every profile that names it and applied to
+    every arm carrying that gripper, `family/vN`."""
+
+    id: int
+    name: str
+    gripper: str
+    kp: float
+    kd: float
+    assist: dict[str, float]
+
+
+class AnnotationPreset(BaseModel, extra="forbid"):
+    """An annotation defined ahead of recording, `key` and `value`, e.g. `phase` and `grasp`, which a Quest button bound
+    to `annotate:<id>` pins to the moment it is pressed in the episode being recorded."""
+
+    id: int
+    key: str = Field(min_length=1)
+    value: str = ""
+
+
+class AnnotationPresets(BaseModel, extra="forbid"):
+    """Every annotation defined ahead of recording, numbered from `next_id` so a number a button is bound to never means
+    two things."""
+
+    presets: list[AnnotationPreset] = []
+    next_id: int = 1
+
+
+class TuningStore(BaseModel, extra="forbid"):
+    """Every tuning profile and the arm and gripper presets they are made of, numbered from `next_id` so a number never
+    means two things, and the profile each controller was last switched to, by controller, which the next robot up
+    starts on."""
+
+    profiles: list[TuningProfile] = []
+    arm_presets: list[ArmPreset] = []
+    gripper_presets: list[GripperPreset] = []
+    next_id: int = 1
+    active: dict[str, int] = {}
+
+
+class GloveCalibration(BaseModel, extra="forbid"):
+    """One UDCap glove's calibration, as `anvil.apps.GloveCalibration` holds it: each of its twelve bend sensors flat,
+    and bent."""
+
+    flat: list[float]
+    bent: list[float]
+
+
+class Preferences(BaseModel, extra="forbid"):
+    """What the operator last chose: the driver the command center offers first, with its options, where episodes are
+    recorded, LeRobot datasets exported and projects made, the pinned session, which a recording that names none goes
+    into, the setup guide's progress, the Quest's configuration and the keyboard's, their bindings among them, the
+    leaders' force feedback, whether the robot comes up only when every check passes and every camera opens, or with as
+    much of it as answers, whether every controller holds the arms to their joint limits, what happens as the arms close
+    on themselves and on each keep-out box, and how near the arms are let come to themselves before they are held, how
+    long a retuned gain takes to get where it was sent, the tuning profiles, the annotations a Quest button pins,
+    whether every finished episode is compressed while the robot is idle, whether the robot is served live to Foxglove
+    while it is up, whether Activate brings the robot up in the
+    sim rather than on the drives, which only `PUT /robot/sim` changes, and the scene the sim stands it in, the port the
+    web app serves on, which only `PUT /system/port` changes, which features still in
+    alpha the page shows, each on its own: the Quest's operator in the robot's 3D view, collision avoidance, exporting
+    episodes to LeRobot datasets on the box, and driving RealHands from UDCap gloves, with each glove's calibration by
+    its name, and whether the 3D view draws where each gripper can reach, what it tints each link by, whether it draws
+    the pose the arms are told to go to, a flash on each joint a guard or a limit clamps, each gripper's trail and which
+    cameras' views with their live images, which coordinate frames the 3D views draw, and whether Inspect draws an
+    episode's arms in 3D; whether the cameras' images are shown only on the box's own screen, which only that screen
+    changes; and what the header's health counts the frames lost over."""
+
+    driver: str | None = None
+    options: dict[str, Any] = {}
+    sim: bool = False
+    # The scene the sim stands the robot in, one of `sim.offered_scenes()`, from the next Activate; none is its stand's.
+    sim_scene: str | None = None
+    # Where `anvil-web serve` listens without a `--port`, which only `PUT /system/port` changes, restarting onto it: not
+    # one a user cannot bind, as one under 1024 is.
+    port: int = Field(default=DEFAULT_PORT, ge=1024, le=65535)
+    # Factories, so the OpenAPI schema does not carry the home of whoever generated it.
+    episodes_root: Path = Field(default_factory=lambda: DEFAULT_EPISODES_ROOT)
+    lerobot_exports_root: Path = Field(default_factory=lambda: DEFAULT_LEROBOT_EXPORTS_ROOT)
+    projects_root: Path = Field(default_factory=lambda: DEFAULT_PROJECTS_ROOT)
+    pinned_session: str | None = None
+    setup_guide: SetupGuide = SetupGuide()
+    # The Quest's configuration as last edited, by arm family, each the fields of its wire that differ from the one
+    # shipped for that family, which the Quest driver attaches with laid over the shipped one.
+    quest_configs: dict[str, dict[str, Any]] = {}
+    # The keyboard's configuration as last edited, the fields of its wire that differ from the shipped one, which its
+    # driver attaches with laid over the shipped one; none is the shipped one.
+    keyboard_config: dict[str, Any] | None = None
+    # The fields of the leader_follower controller's force feedback an operator set, laid over the library's as a robot
+    # with leaders comes up; none is the library's.
+    force_feedback: dict[str, Any] | None = None
+    strict_start: bool = False
+    position_limits: bool = True
+    # A link of one arm and one of another arm, or of the torso the arms stand on.
+    self_collision: CollisionRule = CollisionRule()
+    # Two links of one arm, which are not watched unless asked: an arm's own links come near as it moves.
+    within_arm_collision: CollisionRule = CollisionRule(action=CollisionAction.OFF)
+    # By the box's name in the workcell; a box with none of its own is held at the defaults.
+    keep_out_rules: dict[str, CollisionRule] = {}
+    # Every controller's gains slew to a retune over this, and from limp to their tuning at Activate.
+    gain_slew_s: float = Field(default=DEFAULT_GAIN_SLEW_S, ge=MIN_GAIN_SLEW_S, le=MAX_GAIN_SLEW_S)
+    tuning: TuningStore = TuningStore()
+    annotation_presets: AnnotationPresets = AnnotationPresets()
+    auto_compress: bool = False
+    # Off as it ships: it serves every interface the page does, with nothing encrypted or authenticated.
+    foxglove_live: bool = False
+    operator_avatar: bool = False
+    collision_avoidance: bool = False
+    lerobot_export: bool = False
+    udcap_gloves: bool = False
+    glove_calibrations: dict[str, GloveCalibration] = {}
+    view_reach_envelope: bool = False
+    view_tint: Tint = Tint.TORQUE
+    view_target_ghost: bool = True
+    view_clamp_flash: bool = False
+    view_gripper_trails: bool = False
+    view_episode_replay_3d: bool = True
+    # Whether the 3D view draws each camera's view, by its name, so a merge-patch turns one alone; one not named is.
+    view_frustums: dict[str, bool] = {}
+    view_frames: ViewFrames = ViewFrames()
+    cameras_on_box_only: bool = False
+    health_window: HealthWindow = HealthWindow.EPISODE
+
+
+class LinkRules(NamedTuple):
+    """What happens as two of the robot's links close on one another: two of one arm, `within_arm`, and one of an arm
+    and one of another arm or the torso, `between_arms`."""
+
+    within_arm: CollisionRule
+    between_arms: CollisionRule
+
+
+def link_rules(preferences: Preferences) -> LinkRules:
+    """What happens as the robot's links close on one another: nothing while collision avoidance, still in alpha, is
+    off."""
+    if not preferences.collision_avoidance:
+        off = CollisionRule(action=CollisionAction.OFF)
+        return LinkRules(within_arm=off, between_arms=off)
+    return LinkRules(within_arm=preferences.within_arm_collision, between_arms=preferences.self_collision)
+
+
+def box_rule(preferences: Preferences, keep_out: str) -> CollisionRule:
+    """What happens as the arms close on the keep-out box named `keep_out`: nothing while collision avoidance, still in
+    alpha, is off."""
+    if not preferences.collision_avoidance:
+        return CollisionRule(action=CollisionAction.OFF)
+    return preferences.keep_out_rules.get(keep_out, CollisionRule())
+
+
+class _Saved(NamedTuple):
+    """The preferences file as this release reads it."""
+
+    preferences: Preferences
+    # Each top-level field this release does not know, or cannot read, as the file has it, which a save writes back
+    # untouched unless it changed that field: what a newer release saved is still there when it runs again.
+    kept: dict[str, Any]
+    # Where a save moves the file before it writes, when this release reads none of it: a newer release's, or one that
+    # is not JSON. Left in place until then, so a rollback that changes nothing loses nothing.
+    aside: Path | None
+
+
+# What was said of the file as it was read, which a read on every request says once.
+_said: set[str] = set()
+
+
+def load_preferences() -> Preferences:
+    """The saved preferences: the defaults for each field the file does not state, and for each it states that this
+    release cannot read; the defaults throughout while none have been saved, or when the file is not JSON or a newer
+    release saved it, since this one may misread what it says."""
+    return _read().preferences
+
+
+def _read() -> _Saved:
+    if not PREFERENCES_PATH.exists():
+        return _Saved(preferences=Preferences(), kept={}, aside=None)
+    try:
+        saved = json.loads(PREFERENCES_PATH.read_text())
+        version = saved.pop(VERSION_KEY, 1)
+        saved.pop(SAVED_BY_KEY, None)
+        if version > PREFERENCES_VERSION:
+            why = f"a newer release saved them, as version {version}, and this one reads up to {PREFERENCES_VERSION}"
+            return _unread(aside=PREFERENCES_PATH.with_suffix(f".json.v{version}"), why=why)
+        for step in STEPS[version - 1 :]:
+            saved = step(saved)
+    except (ValueError, TypeError, AttributeError) as error:  # not UTF-8, not JSON, or not an object with a version
+        return _unread(aside=UNREADABLE_PREFERENCES_PATH, why=f"they do not read: {error}")
+    known = {name: value for name, value in saved.items() if name in Preferences.model_fields}
+    kept = {name: value for name, value in saved.items() if name not in known}
+    try:
+        return _Saved(preferences=Preferences.model_validate(known, extra="ignore"), kept=kept, aside=None)
+    except ValidationError as error:
+        unreadable = {str(problem["loc"][0]) for problem in error.errors() if problem["loc"]}
+        _say(
+            f"the preferences at {PREFERENCES_PATH} state {', '.join(sorted(unreadable))} as this release cannot read, "
+            f"so their defaults hold and the file keeps what it says: {error}"
+        )
+    readable = {name: value for name, value in known.items() if name not in unreadable}
+    kept |= {name: known[name] for name in unreadable}
+    return _Saved(preferences=Preferences.model_validate(readable, extra="ignore"), kept=kept, aside=None)
+
+
+def _unread(aside: Path, why: str) -> _Saved:
+    _say(f"the preferences at {PREFERENCES_PATH} are passed over, so the defaults hold, since {why}")
+    return _Saved(preferences=Preferences(), kept={}, aside=aside)
+
+
+def _say(message: str) -> None:
+    if message not in _said:
+        _said.add(message)
+        logger.warning(message)
+
+
+def differences(shipped: dict[str, Any], kept: dict[str, Any]) -> dict[str, Any]:
+    """Each field of `kept`, a configuration's wire, that differs from `shipped`'s, whole: what the preferences keep of
+    a configuration, so a later release's shipped one reaches every field nobody changed. Laid back over the shipped
+    one, `{**shipped, **kept}`, it is the configuration."""
+    return {name: value for name, value in kept.items() if shipped.get(name) != value}
+
+
+# Each step reads a file of one version as the next, `STEPS[n - 1]` the one from version n, and a file is read through
+# every step from its version on. A step is added, and the version goes up with it, only when a file the last release
+# saved would no longer read as it meant: a field added with a default is not that, nor one removed, which a newer
+# release's file keeps for it, and since only what differs from the defaults is saved, a default changed is not either.
+STEPS: tuple[Callable[[dict[str, Any]], dict[str, Any]], ...] = ()
+# The version of the preferences' format, saved beside them.
+PREFERENCES_VERSION = len(STEPS) + 1
+
+
+def update_preferences(change: Callable[[Preferences], Preferences]) -> Preferences:
+    """Saves what `change` makes of the saved preferences, one change at a time, so of two at once each keeps the
+    other's rather than the last overwriting the first. A file this release reads none of is moved aside first, and
+    said."""
+    with _saving:
+        saved = _read()
+        preferences = change(saved.preferences)
+        before, after = saved.preferences.model_dump(), preferences.model_dump()
+        kept = {name: value for name, value in saved.kept.items() if before.get(name) == after.get(name)}
+        if replaced := {name: value for name, value in saved.kept.items() if name not in kept}:
+            _keep_replaced(replaced=replaced)
+        if saved.aside is not None:
+            PREFERENCES_PATH.replace(saved.aside)
+            logger.warning(
+                "the preferences at %s are kept at %s, and this save replaces them", PREFERENCES_PATH, saved.aside
+            )
+        _save(preferences=preferences, kept=kept)
+    return preferences
+
+
+def _keep_replaced(replaced: dict[str, Any]) -> None:
+    """Keeps each preference in `replaced`, by its name, as the file stated it before a change replaced it, since this
+    release could not read it; one replaced before under the same name gives way."""
+    try:
+        earlier = json.loads(REPLACED_PREFERENCES_PATH.read_text())
+    except (OSError, ValueError):
+        earlier = {}
+    REPLACED_PREFERENCES_PATH.write_text(json.dumps(earlier | replaced, indent=2))
+    names = ", ".join(sorted(replaced))
+    logger.warning(
+        "%s, which this release could not read, were changed; what they said is kept in %s",
+        names,
+        REPLACED_PREFERENCES_PATH,
+    )
+
+
+def _save(preferences: Preferences, kept: dict[str, Any]) -> None:
+    """Writes only what differs from the defaults, beside the file and renamed over it, so a default a later release
+    changes reaches every field nobody set, and a power cut leaves the old preferences or the new, never a torn file."""
+    PREFERENCES_PATH.parent.mkdir(parents=True, exist_ok=True)
+    partial = PREFERENCES_PATH.with_suffix(".json.partial")
+    with partial.open("w") as file:
+        stated = preferences.model_dump(mode="json", exclude_defaults=True)
+        json.dump({VERSION_KEY: PREFERENCES_VERSION, SAVED_BY_KEY: SAVED_BY, **kept, **stated}, file, indent=2)
+        file.flush()
+        os.fsync(file.fileno())
+    partial.replace(PREFERENCES_PATH)

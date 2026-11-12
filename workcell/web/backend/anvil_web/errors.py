@@ -1,0 +1,161 @@
+"""The backend's own bugs, reported to Sentry through `anvil._telemetry` beside the SDK's panics: an exception the
+backend or uvicorn logged, a route or a socket that raised among them, one a thread died of and one the process died of,
+each with what the backend was doing; and the process dying outright, which `anvil-web report-exit` reports after it. A
+refusal is not a bug, and a panic is the SDK's to report, which it has, so neither goes."""
+
+import faulthandler
+import logging
+import os
+import re
+import sys
+import threading
+from collections.abc import Callable
+from types import TracebackType
+
+from anvil._telemetry import exceptions_of, report
+
+from . import config, logs
+from .models import ApiError
+
+# What is not a bug: a refusal, `anvil`'s or the backend's own, and a panic, which `anvil` raises as a RuntimeError.
+REFUSALS = (ValueError, RuntimeError, ApiError)
+# How systemd says the service stopped where the process said why itself, or had nothing to say: a clean stop, and an
+# exit, which an exception the process died of was reported before. Any other result, a signal, a core dump, the
+# watchdog, the out-of-memory killer, a timeout, is reported after it.
+SAID_BY_THE_PROCESS = ("success", "exit-code")
+# A frame of faulthandler's dump: `  File "/path/to/module.py", line 12 in function`.
+DUMPED_FRAME = re.compile(r'^  File "(?P<file>.+)", line (?P<line>\d+) in (?P<function>.+)$')
+
+# What the backend was doing as an error struck, by name, each a JSON object.
+type Context = Callable[[], dict[str, dict[str, object]]]
+
+
+def watch_process() -> None:
+    """Reports the exception the process dies of from here on, and has faulthandler dump every thread's stack to
+    `config.CRASH_TRACE_PATH` as a signal kills it, for `anvil-web report-exit` to report."""
+    config.CRASH_TRACE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    # Held open for as long as the process runs, which faulthandler writes to from its signal handler.
+    faulthandler.enable(file=config.CRASH_TRACE_PATH.open(mode="w"))
+    previous = sys.excepthook
+
+    def died(kind: type[BaseException], error: BaseException, traceback: TracebackType | None) -> None:
+        _report(
+            error=error,
+            mechanism="excepthook",
+            handled=False,
+            message=None,
+            thread=threading.current_thread().name,
+            contexts={},
+        )
+        previous(kind, error, traceback)
+
+    sys.excepthook = died
+
+
+def watch_backend(context: Context) -> None:
+    """Reports the backend's bugs from here on, each with what `context` says it was doing: an exception logged at
+    ERROR on the loggers `logs` keeps, and one a thread died of."""
+    logged = _Logged(context=context)
+    for name in logs.LOGGERS:
+        logging.getLogger(name).addHandler(logged)
+    previous = threading.excepthook
+
+    def thread_died(dying: threading.ExceptHookArgs) -> None:
+        if dying.exc_value is not None:
+            _report(
+                error=dying.exc_value,
+                mechanism="threading",
+                handled=False,
+                message=None,
+                thread=None if dying.thread is None else dying.thread.name,
+                contexts=context(),
+            )
+        previous(dying)
+
+    threading.excepthook = thread_died
+
+
+def exited() -> None:
+    """`anvil-web report-exit`, the service's `ExecStopPost`: reports the backend dying where nothing in it could say
+    why, as systemd tells it, with the stacks faulthandler dumped as it went."""
+    result = os.environ.get("SERVICE_RESULT", "success")
+    if result in SAID_BY_THE_PROCESS:
+        return
+    dump = config.CRASH_TRACE_PATH.read_text() if config.CRASH_TRACE_PATH.exists() else ""
+    code, status = os.environ.get("EXIT_CODE"), os.environ.get("EXIT_STATUS")
+    report(
+        exceptions=[
+            {
+                "type": result,
+                "module": None,
+                "value": f"{code} {status}",
+                "frames": _dumped_frames(dump=dump),
+            }
+        ],
+        mechanism="systemd",
+        handled=False,
+        message=None,
+        thread=None,
+        contexts={"exit": {"result": result, "code": code, "status": status, "faulthandler": dump}},
+    )
+
+
+class _Logged(logging.Handler):
+    """Reports each bug logged with its exception."""
+
+    def __init__(self, context: Context) -> None:
+        super().__init__(level=logging.ERROR)
+        self._context = context
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if record.exc_info is None or record.exc_info[1] is None:
+            return
+        try:
+            _report(
+                error=record.exc_info[1],
+                mechanism="logging",
+                handled=True,
+                message=record.getMessage(),
+                thread=record.threadName,
+                contexts=self._context(),
+            )
+        except Exception:  # noqa: BLE001  a handler that raises would break the logging call it sits under
+            self.handleError(record)
+
+
+def _report(  # noqa: PLR0913, PLR0917  each is a separate thing a report says
+    error: BaseException,
+    mechanism: str,
+    handled: bool,
+    message: str | None,
+    thread: str | None,
+    contexts: dict[str, dict[str, object]],
+) -> None:
+    """Reports `error` where it is a bug: an `Exception`, and not a refusal. An interrupt or an exit is neither."""
+    if not isinstance(error, Exception) or isinstance(error, REFUSALS):
+        return
+    report(
+        exceptions=exceptions_of(error=error),
+        mechanism=mechanism,
+        handled=handled,
+        message=message,
+        thread=thread,
+        contexts=contexts,
+    )
+
+
+def _dumped_frames(dump: str) -> list[dict[str, object]]:
+    """The stack of the thread the signal struck, from faulthandler's dump, outermost first: the dump has it innermost
+    first, under `Current thread`."""
+    lines = dump.splitlines()
+    start = next((at for at, line in enumerate(lines) if line.startswith("Current thread")), None)
+    if start is None:
+        return []
+    frames = []
+    for line in lines[start + 1 :]:
+        if (dumped := DUMPED_FRAME.match(line)) is None:
+            break
+        frames.append(
+            {"file": dumped["file"], "function": dumped["function"], "line": int(dumped["line"]), "module": None}
+        )
+    return frames[::-1]

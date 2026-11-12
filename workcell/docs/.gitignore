@@ -1,0 +1,4 @@
+# The site mkdocs builds.
+site/
+.venv/
+__pycache__/

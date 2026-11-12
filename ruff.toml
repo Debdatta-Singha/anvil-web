@@ -1,0 +1,32 @@
+# The one ruff every run uses, any other refusing to: `ci.sh` reads it from here, and `workcell/docs` pins it too.
+required-version = "==0.16.8"
+
+line-length = 120
+
+# An asset generator inside the Android project, not Python we maintain.
+extend-exclude = ["workcell/quest-streamer"]
+
+[lint]
+select = [
+    # Enable all lint rules by default.
+    # It is preferable to ignore specific rules rather than selectively enable them,
+    # so newly added checks are automatically applied.
+    "ALL",
+]
+
+ignore = [
+    # Ignored to avoid conflicts with the formatter.
+    "COM812",
+
+    # Disable pydocstyle rules.
+    # Documentation is optional and not strictly enforced in this project.
+    "D",
+
+    # We don't put copyright headers on source files.
+    "CPY001",
+
+    # Calls pass keyword arguments by convention; signatures are not made keyword-only
+    # to force it, so a positional bool in a definition is fine.
+    "FBT001",
+    "FBT002",
+]

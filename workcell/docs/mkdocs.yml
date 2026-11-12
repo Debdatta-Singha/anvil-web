@@ -1,0 +1,109 @@
+site_name: anvil
+site_description: The Python SDK for an Anvil workcell.
+# Where the site will be served; every link in llms.txt is made from it. Overridden for a local build.
+site_url: !ENV [ANVIL_DOCS_URL, "http://127.0.0.1:8100/"]
+# Off mkdocs' own 8000, which the system design is viewed on.
+dev_addr: 127.0.0.1:8100
+docs_dir: pages
+site_dir: site
+strict: true
+# Readies the Markdown copy of every page for coding agents, after llmstxt has written it.
+hooks:
+  - hooks/agent_docs.py
+
+theme:
+  name: material
+  # The web app's Geist, served from the site: a box on a lab's network may not reach Google Fonts.
+  font: false
+  logo: assets/anvil-logo.svg
+  favicon: assets/anvil-logo.svg
+  features:
+    - navigation.sections
+    - navigation.top
+    - content.code.copy
+    - search.suggest
+
+extra_css:
+  - assets/anvil.css
+extra_javascript:
+  - assets/embed.js
+
+nav:
+  - Home: index.md
+  - Tutorials:
+      - Quickstart: tutorials/quickstart.md
+  - How-to:
+      - Run on real arms: how-to/run-on-real-arms.md
+      - Record episodes and export a dataset: how-to/record-and-export.md
+      - Replay an episode: how-to/replay-an-episode.md
+      - Watch a robot live in Foxglove: how-to/watch-live-in-foxglove.md
+  - Explanation:
+      - Actuators, joints and arms: explanation/actuators-joints-and-arms.md
+      - The sim: explanation/the-sim.md
+      - Collision stop and speed limits: explanation/collision-stop-and-speed-limits.md
+  - Reference:
+      - reference/index.md
+      - anvil.workcell: reference/workcell.md
+      - anvil.kinematics: reference/kinematics.md
+      - anvil.control: reference/control.md
+      - anvil.hw: reference/hw.md
+      - anvil.sim: reference/sim.md
+      - anvil.camera: reference/camera.md
+      - anvil.recorder: reference/recorder.md
+      - anvil.apps: reference/apps.md
+
+markdown_extensions:
+  - admonition
+  - pymdownx.highlight
+  - pymdownx.superfences
+  # Pulls each example script into its page, so the code shown is the code that runs.
+  - pymdownx.snippets:
+      base_path: [examples]
+      check_paths: true
+
+plugins:
+  - search
+  - autorefs
+  - mkdocstrings:
+      handlers:
+        python:
+          # Read statically, then given the values of the package as built, which the examples run against too.
+          paths: [../sdk/python]
+          options:
+            allow_inspection: false
+            # Puts the built package's values where the source has the code that computes them.
+            extensions: [hooks/live_values.py]
+            docstring_style: google
+            # A Returns section is one value, its description wrapped over as many lines as it takes.
+            docstring_options:
+              returns_multiple_items: false
+            docstring_section_style: table
+            members_order: source
+            filters: ["!^_"]
+            inherited_members: true
+            merge_init_into_class: true
+            separate_signature: true
+            show_signature_annotations: true
+            signature_crossrefs: true
+            show_root_heading: true
+            show_root_full_path: true
+            show_source: false
+            show_if_no_docstring: false
+            summary:
+              attributes: true
+              classes: true
+              functions: true
+              modules: false
+  - llmstxt:
+      full_output: llms-full.txt
+      preprocess: hooks/llms_tables.py
+      markdown_description: The Python SDK for an Anvil workcell, its guides and its reference.
+      sections:
+        Tutorials:
+          - tutorials/*.md
+        How-to:
+          - how-to/*.md
+        Explanation:
+          - explanation/*.md
+        Reference:
+          - reference/*.md

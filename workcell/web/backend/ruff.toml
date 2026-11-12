@@ -1,0 +1,9 @@
+extend = "../../../ruff.toml"
+# The package is first-party to its tests.
+src = ["."]
+
+[lint.per-file-ignores]
+# A test's expected value is the test; naming each one would say it twice.
+"tests/*" = ["S101", "PLR2004", "INP001"]
+# A command-line tool: progress goes to the operator, and its random poses are sampled, not secret.
+"anvil_web/reach.py" = ["T201", "S311"]

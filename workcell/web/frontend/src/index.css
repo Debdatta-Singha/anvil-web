@@ -1,0 +1,66 @@
+@import 'tailwindcss';
+@import '@fontsource-variable/geist';
+@import '@fontsource-variable/geist-mono';
+
+/* The design's palette: ink on warm grays, one orange accent. */
+@theme {
+  --font-sans: 'Geist Variable', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'Geist Mono Variable', ui-monospace, monospace;
+
+  --color-ink: #0a0a0a;
+  --color-ink-2: #2e2e2d;
+  --color-muted: #5e5e5b;
+  --color-subtle: #8f8f8b;
+  --color-faint: #bdbdb9;
+  --color-surface: #f4f4f2;
+  --color-surface-2: #efefed;
+  --color-card: #ffffff;
+  --color-line: #e3e3e0;
+  --color-line-strong: #dadad6;
+  --color-accent: #ff5b1a;
+  --color-ok: #16874a;
+  --color-ok-ink: #0f6b3a;
+  --color-ok-bg: #f1f8f3;
+  --color-ok-line: #cde8d7;
+  --color-off: #9a9a96;
+  --color-bad: #d92d20;
+  --color-bad-ink: #b42318;
+  --color-bad-bg: #fef3f2;
+  --color-bad-line: #f2c4bf;
+  --color-warn: #b54708;
+  --color-warn-bg: #fffaeb;
+  --color-warn-dot: #f5b301;
+  /* The collision stop holding the arms: amber, apart from the accent's orange that recording draws in. */
+  --color-hold: #fbbf24;
+  --color-hold-bg: #fef6dc;
+  --color-hold-ink: #7a4a00;
+
+  /* Something that just began holding flashes a few times, then stays. */
+  --animate-hold-flash: hold-flash 0.3s ease-in-out 4;
+  @keyframes hold-flash {
+    50% {
+      opacity: 0.2;
+    }
+  }
+
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 20px;
+  --radius-xl: 24px;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    @apply bg-surface text-ink font-sans antialiased;
+  }
+
+  a:hover {
+    color: var(--color-accent);
+  }
+}

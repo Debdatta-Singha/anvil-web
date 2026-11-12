@@ -1,0 +1,49 @@
+# The web backend: the SDK's resources over HTTP, one process on the box. A package, since the release ships it as a
+# wheel.
+[project]
+name = "anvil-web"
+# Its own, released when the web app changes; the range below says which SDK releases it runs on.
+version = "2.0.0b5"
+description = "The local web app used to run your Anvil robot system: activate the arms, teleoperate with a Quest, record data, deploy policies, experiment in sim, and more"
+requires-python = ">=3.12"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+# The SDK this was released with, which CI tested it against, up to the next major, the first that may break it;
+# each release writes it.
+# mcap and its protobuf decoder read an episode back for the page's Inspect; mcp serves the SDK's docs to a coding agent;
+# packaging compares versions for an update.
+dependencies = [
+    "anvil-robotics[sim]>=2.0.0b5,<3",
+    "fastapi",
+    "mcap",
+    "mcap-protobuf-support",
+    "mcp>=2.3.0",
+    "packaging",
+    "uvicorn[standard]",
+]
+
+[project.scripts]
+anvil-web = "anvil_web.__main__:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+# `hatch_build.py`: the frontend's build, when there is one, goes in the wheel.
+[tool.hatch.build.targets.wheel.hooks.custom]
+
+[tool.uv]
+package = true
+# A source edit rebuilds the package, not just a manifest edit: a test installing it as a wheel would otherwise pass or
+# fail on code that is no longer there.
+cache-keys = [{ file = "pyproject.toml" }, { file = "hatch_build.py" }, { file = "anvil_web/**/*.py" }]
+
+[dependency-groups]
+# httpx2 is what starlette's TestClient runs on; it deprecates httpx for it.
+dev = ["httpx2", "pytest", "pytest-xdist"]
+
+[tool.pytest.ini_options]
+# Each worker serves a sim of its own, which the tests load one robot after another into, so they run side by side. Eight, not one
+# per core: CI's runners share one machine, and a real-time loop starved of a core misses its rate.
+addopts = ["--numprocesses=8", "--dist=worksteal"]

@@ -1,0 +1,479 @@
+import { Check, LoaderCircle, RotateCcw, Save, Undo2 } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+
+import { call, client, type RobotStatus } from '@/api/client'
+import { useEventLog } from '@/api/robot'
+import {
+  changedCount,
+  CONTROLLER_USES,
+  controllerLabel,
+  jointNames,
+  readField,
+  savedControllers,
+  savedTuning,
+  topSpeeds,
+  withField,
+  type ArmTuning,
+  type ControllerSettings,
+  type TuningField,
+  GRIPPER_FIELDS,
+} from '@/api/tuning'
+import type { WorkcellWire } from '@/api/workcell'
+import { ErrorNote } from '@/components/ErrorNote'
+import { Button } from '@/components/ui/Button'
+import { Card, CardLabel } from '@/components/ui/Card'
+import { useAction } from '@/lib/useAction'
+import { cn } from '@/lib/utils'
+
+import { armLabel } from '../robot-info/data'
+import { NumberField } from './NumberField'
+import { Profiles } from './Profiles'
+
+/** Whether the robot has a loop whose controllers take settings. */
+function isLive(robot: RobotStatus | undefined): boolean {
+  return robot?.phase === 'up' || robot?.phase === 'homing'
+}
+
+const JOINT_GROUPS: {
+  label: string
+  columns: { key: 'kp' | 'kd' | 'scale' | 'offset_nm' | 'max_dps'; label: string; unit: string }[]
+}[] = [
+  {
+    label: 'Gains',
+    columns: [
+      { key: 'kp', label: 'kp', unit: 'N·m/rad' },
+      { key: 'kd', label: 'kd', unit: 'N·m·s/rad' },
+    ],
+  },
+  {
+    label: 'Gravity',
+    columns: [
+      { key: 'scale', label: 'Scale', unit: '×' },
+      { key: 'offset_nm', label: 'Offset', unit: 'N·m' },
+    ],
+  },
+  {
+    label: 'Speed',
+    columns: [{ key: 'max_dps', label: 'Max', unit: '°/s' }],
+  },
+]
+const JOINT_COLUMNS = JOINT_GROUPS.flatMap((group) => group.columns)
+
+/**
+ * Controller tuning: every arm's joint gains, gravity corrections and speeds, its tool frame's speed and its gripper's
+ * gains, for each controller the robot
+ * holds, retuned live through `PATCH /controllers/{c}/settings`, reset to what it came up with, saved into the
+ * workcell for the next Activate, and kept as named profiles to switch between. With the robot down it shows what the
+ * saved workcell will start with.
+ */
+export function Tuning({
+  robot,
+  saved,
+  onSaved,
+}: {
+  robot: RobotStatus | undefined
+  saved: WorkcellWire | null | undefined
+  onSaved: () => void
+}) {
+  const live = isLive(robot)
+  const upSince = live ? robot?.up_since : null
+  const [chosen, setChosen] = useState<string | null>(null)
+  const action = useAction()
+
+  const controllers = useMemo(() => {
+    if (live) return robot?.controllers ?? []
+    return saved ? savedControllers(saved) : []
+  }, [live, robot?.controllers, saved])
+  const controller =
+    chosen !== null && controllers.includes(chosen) ? chosen : (robot?.active ?? controllers[0] ?? null)
+
+  // What was read, edited and saved belongs to one controller of one bring-up, which builds the controllers anew:
+  // each is kept with the key it was for, and reads as nothing under another.
+  const key = `${controller ?? ''}|${upSince ?? ''}`
+  const [read, setRead] = useState<{ key: string; settings: ControllerSettings } | null>(null)
+  const [edited, setEdited] = useState<{ key: string; tuning: (ArmTuning | null)[] } | null>(null)
+  const [noted, setNoted] = useState<{ key: string; note: string } | null>(null)
+  const [loadError, setLoadError] = useState<unknown>(null)
+  const settings = read?.key === key ? read.settings : null
+  const draft = edited?.key === key ? edited.tuning : null
+  const savedNote = noted?.key === key ? noted.note : null
+  const setSettings = (next: ControllerSettings) => setRead({ key, settings: next })
+  const setDraft = (next: (ArmTuning | null)[] | null) => setEdited(next === null ? null : { key, tuning: next })
+  const setSavedNote = (note: string | null) => setNoted(note === null ? null : { key, note })
+
+  const load = useCallback(() => {
+    if (!live || controller === null) return
+    call(client.GET('/api/v1/controllers/{controller}/settings', { params: { path: { controller } } })).then(
+      (reply) => {
+        setRead({ key, settings: reply as ControllerSettings })
+        setLoadError(null)
+      },
+      (refused: unknown) => setLoadError(refused)
+    )
+  }, [live, controller, key])
+  useEffect(load, [load])
+
+  // Retuned from elsewhere, another page or another operator: read it again unless this page has edits of its own.
+  const lastSettingsEvent = useEventLog().find((event) => event.kind === 'settings')
+  useEffect(() => {
+    if (lastSettingsEvent !== undefined && draft === null) load()
+    // Only a new event asks again; an edit starting or ending does not.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lastSettingsEvent])
+
+  const current = live ? (settings?.tuning ?? null) : saved && controller ? savedTuning(saved, controller) : null
+  const shown = draft ?? current
+  const changes = current && draft ? changedCount(current, draft) : 0
+
+  // A gain past its ceiling is refused here, as Apply would refuse it: the ceiling comes with the robot's bring-up.
+  const [pastCeiling, setPastCeiling] = useState<string | null>(null)
+  const edit = (armIndex: number, field: TuningField, value: number) => {
+    if (current === null) return
+    setSavedNote(null)
+    const guards = (draft ?? current)[armIndex]?.guards
+    const gain = 'joint' in field && (field.key === 'kp' || field.key === 'kd') ? field.key : null
+    const ceiling = gain === null || !('joint' in field) ? undefined : guards?.[`max_${gain}`]?.[field.joint]
+    if (ceiling !== undefined && value > ceiling) {
+      setPastCeiling(
+        `${value} is past this ${gain}'s ceiling of ${ceiling}, the most the tick lets it be, set from the gains the robot was activated with; keep it at or under that.`
+      )
+      return
+    }
+    setPastCeiling(null)
+    setDraft(withField(draft ?? current, armIndex, field, value))
+  }
+
+  const apply = async () => {
+    if (controller === null || draft === null) return
+    await action.run('apply', async () => {
+      const reply = await call(
+        client.PATCH('/api/v1/controllers/{controller}/settings', {
+          params: { path: { controller } },
+          body: { tuning: draft },
+        })
+      )
+      setSettings(reply as ControllerSettings)
+      setDraft(null)
+    })
+  }
+
+  if (saved === null) {
+    return <Empty title="No workcell chosen yet" line="Pick the robot and how you drive it under Arms." />
+  }
+
+  return (
+    <div className="flex flex-col gap-4">
+      <Card className="gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-col gap-1">
+            <CardLabel>Controller</CardLabel>
+            <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Controller">
+              {controllers.map((name) => (
+                <button
+                  key={name}
+                  type="button"
+                  role="radio"
+                  aria-checked={name === controller}
+                  disabled={changes > 0 && name !== controller}
+                  title={changes > 0 && name !== controller ? 'Apply or discard the changes first' : undefined}
+                  onClick={() => setChosen(name)}
+                  className={cn(
+                    'flex h-11 cursor-pointer items-center gap-2 rounded-sm px-3.5 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-40',
+                    name === controller ? 'bg-ink text-white' : 'bg-surface text-ink hover:bg-surface-2'
+                  )}
+                >
+                  {controllerLabel(name)}
+                  {live && robot?.active === name && (
+                    <span className="rounded-[6px] bg-accent px-1.5 py-0.5 text-[11px] font-bold text-ink">ACTIVE</span>
+                  )}
+                </button>
+              ))}
+            </div>
+          </div>
+          {live && (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                variant="quiet"
+                size="sm"
+                disabled={changes === 0 || action.pending !== null}
+                onClick={() => setDraft(null)}
+              >
+                <Undo2 className="size-4" />
+                Discard
+              </Button>
+              <Button variant="primary" size="sm" disabled={changes === 0 || action.pending !== null} onClick={apply}>
+                {action.pending === 'apply' ? (
+                  <LoaderCircle className="size-4 animate-spin" />
+                ) : (
+                  <Check className="size-4" />
+                )}
+                Apply{changes > 0 ? ` ${changes} ${changes === 1 ? 'change' : 'changes'}` : ''}
+              </Button>
+              <Button
+                variant="quiet"
+                size="sm"
+                disabled={controller === null || action.pending !== null}
+                title="Back to the settings this controller had when the robot was activated"
+                onClick={() =>
+                  controller &&
+                  action.run('reset', async () => {
+                    const reply = await call(
+                      client.POST('/api/v1/controllers/{controller}/settings/reset', {
+                        params: { path: { controller } },
+                      })
+                    )
+                    setSettings(reply as ControllerSettings)
+                    setDraft(null)
+                  })
+                }
+              >
+                {action.pending === 'reset' ? (
+                  <LoaderCircle className="size-4 animate-spin" />
+                ) : (
+                  <RotateCcw className="size-4" />
+                )}
+                Reset
+              </Button>
+              <Button
+                variant="dark"
+                size="sm"
+                disabled={controller === null || changes > 0 || action.pending !== null}
+                title={
+                  changes > 0 ? 'Apply or discard the changes first: Save keeps what the controller runs' : undefined
+                }
+                onClick={() =>
+                  controller &&
+                  action.run('save', async () => {
+                    await call(
+                      client.POST('/api/v1/controllers/{controller}/settings/save', {
+                        params: { path: { controller } },
+                      })
+                    )
+                    setSavedNote(
+                      `Saved: the next Activate starts ${controllerLabel(controller).toLowerCase()} with these.`
+                    )
+                    onSaved()
+                  })
+                }
+              >
+                {action.pending === 'save' ? (
+                  <LoaderCircle className="size-4 animate-spin" />
+                ) : (
+                  <Save className="size-4" />
+                )}
+                Save to workcell
+              </Button>
+            </div>
+          )}
+        </div>
+        <p className="max-w-[110ch] text-sm leading-5 text-muted">
+          {controller !== null && CONTROLLER_USES[controller] ? `${CONTROLLER_USES[controller]} ` : ''}
+          {live
+            ? `Apply retunes this controller from the next tick${slewText(shown)}, and takes it off its profile; each controller has its own copy, so the others keep theirs. Save to workcell writes this controller's gains and speeds into its own section, and the gravity corrections and the gripper's settings onto the arm, which every controller reads at the next Activate.${controller === 'ee_pose' ? ' Its IK parameters are not kept.' : ''} Beside a gain, ≤ is the ceiling the tick clamps it to, set from the gains the robot was activated with; beside a speed, the joint's top speed. A move that would outrun a joint's speed or the tool frame's slows the whole arm alike, so it keeps its path.`
+            : 'The robot is not active: this is what the saved workcell starts the controller with. Activate the robot on Home to tune it live.'}
+        </p>
+        {savedNote && (
+          <p className="flex items-center gap-2 text-sm font-medium text-ok-ink">
+            <Check className="size-4" />
+            {savedNote}
+          </p>
+        )}
+        {pastCeiling !== null && <p className="text-sm text-warn">{pastCeiling}</p>}
+        <ErrorNote error={action.error ?? loadError} />
+      </Card>
+      {controller !== null && (
+        <Profiles
+          controller={controller}
+          live={live}
+          blocked={
+            changes > 0
+              ? 'Apply or discard the changes first: a profile is switched to, and saved from, what the controller runs'
+              : action.pending !== null
+                ? 'Wait for the call under way'
+                : null
+          }
+          onApplied={(settings) => {
+            setSettings(settings)
+            setDraft(null)
+          }}
+        />
+      )}
+      {shown === null && live && loadError === null && <p className="px-1 text-muted">Reading the settings…</p>}
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,560px),1fr))] gap-4">
+        {shown?.map((arm, armIndex) =>
+          arm === null ? null : (
+            <ArmCard
+              key={armIndex}
+              title={saved ? armLabel(saved, saved.robot.arms[armIndex]?.name ?? '') : `Arm ${armIndex + 1}`}
+              arm={arm}
+              before={current?.[armIndex] ?? null}
+              names={jointNames(saved, armIndex, arm.joints.length)}
+              tops={topSpeeds(saved, armIndex, arm.joints.length)}
+              editable={live && action.pending === null}
+              onEdit={(field, value) => edit(armIndex, field, value)}
+            />
+          )
+        )}
+      </div>
+    </div>
+  )
+}
+
+/** How long a gain change takes to land, from the guards' slew, said after "from the next tick". */
+function slewText(tuning: (ArmTuning | null)[] | null): string {
+  const slewNs = tuning?.find((arm) => arm !== null)?.guards?.gain_slew_ns
+  if (slewNs === null || slewNs === undefined) return ''
+  return `, gains ramping there over ${slewNs / 1e9} s (set under Safety)`
+}
+
+function ArmCard({
+  title,
+  arm,
+  before,
+  names,
+  tops,
+  editable,
+  onEdit,
+}: {
+  title: string
+  arm: ArmTuning
+  before: ArmTuning | null
+  names: string[]
+  tops: (number | undefined)[]
+  editable: boolean
+  onEdit: (field: TuningField, value: number) => void
+}) {
+  const changed = (field: TuningField) => before !== null && readField(before, field) !== readField(arm, field)
+  return (
+    <Card className="gap-4">
+      <span className="text-lg font-semibold">{title}</span>
+      <table className="w-full table-fixed border-separate border-spacing-x-1.5 border-spacing-y-1 text-sm">
+        <colgroup>
+          <col className="w-[4.5rem]" />
+          {JOINT_COLUMNS.map((column) => (
+            <col key={column.key} />
+          ))}
+        </colgroup>
+        <thead>
+          <tr className="text-[13px] text-muted">
+            <th />
+            {JOINT_GROUPS.map((group) => (
+              <th
+                key={group.label}
+                colSpan={group.columns.length}
+                className="border-b border-line pb-1 text-center font-semibold text-ink"
+              >
+                {group.label}
+              </th>
+            ))}
+          </tr>
+          <tr className="text-[13px] text-muted">
+            <th className="text-left font-semibold">Joint</th>
+            {JOINT_COLUMNS.map((column) => (
+              <th key={column.key} className="text-right font-semibold whitespace-nowrap">
+                {column.label} <span className="font-normal">{column.unit}</span>
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {arm.joints.map((_, joint) => (
+            <tr key={joint}>
+              <td className="truncate font-mono text-[13px]" title={names[joint]}>
+                {names[joint]}
+              </td>
+              {JOINT_COLUMNS.map((column) => {
+                const field: TuningField = { joint, key: column.key }
+                const ceiling =
+                  column.key === 'kp'
+                    ? arm.guards?.max_kp?.[joint]
+                    : column.key === 'kd'
+                      ? arm.guards?.max_kd?.[joint]
+                      : column.key === 'max_dps'
+                        ? tops[joint]
+                        : undefined
+                const capped = ceiling !== undefined && Number.isFinite(ceiling)
+                return (
+                  <td key={column.key} className="relative">
+                    <NumberField
+                      label={`${names[joint]} ${column.label}`}
+                      value={readField(arm, field)}
+                      changed={changed(field)}
+                      disabled={!editable}
+                      onCommit={(value) => onEdit(field, value)}
+                      className={capped ? 'pl-14' : undefined}
+                    />
+                    {capped && (
+                      <span
+                        className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-[11px] text-subtle"
+                        title={
+                          column.key === 'max_dps'
+                            ? "The joint's top speed, the most this may be"
+                            : 'The ceiling the tick clamps this gain to'
+                        }
+                      >
+                        ≤ {ceiling}
+                      </span>
+                    )}
+                  </td>
+                )
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <label className="flex items-center justify-between gap-3 border-t border-line pt-3">
+        <span className="flex flex-col gap-0.5">
+          <span className="text-[13px] font-semibold text-ink">
+            Tool frame max speed <span className="font-normal text-muted">m/s</span>
+          </span>
+          <span className="text-[11px] leading-4 text-subtle">
+            The fastest the gripper&rsquo;s tool frame moves, however the joints get it there.
+          </span>
+        </span>
+        <NumberField
+          label="Tool frame max speed"
+          className="w-28 shrink-0"
+          value={readField(arm, { speed: 'tcp_max_mps' })}
+          changed={changed({ speed: 'tcp_max_mps' })}
+          disabled={!editable}
+          onCommit={(value) => onEdit({ speed: 'tcp_max_mps' }, value)}
+        />
+      </label>
+      {arm.gripper !== null && (
+        <div className="flex flex-col gap-2 border-t border-line pt-3">
+          <span className="text-[13px] font-semibold text-ink">Gripper</span>
+          <div className="grid grid-cols-2 gap-x-3 gap-y-2.5 sm:grid-cols-3">
+            {GRIPPER_FIELDS.map((entry) => {
+              const field: TuningField = { gripper: entry.key }
+              return (
+                <label key={entry.key} className="flex flex-col gap-1" title={entry.help}>
+                  <span className="text-[13px] font-semibold whitespace-nowrap">
+                    {entry.label} <span className="font-normal text-muted">{entry.unit}</span>
+                  </span>
+                  <NumberField
+                    label={`gripper ${entry.label}`}
+                    value={readField(arm, field)}
+                    changed={changed(field)}
+                    disabled={!editable}
+                    onCommit={(value) => onEdit(field, value)}
+                  />
+                  <span className="text-[11px] leading-4 text-subtle">{entry.help}</span>
+                </label>
+              )
+            })}
+          </div>
+        </div>
+      )}
+    </Card>
+  )
+}
+
+export function Empty({ title, line }: { title: string; line: string }) {
+  return (
+    <Card className="items-center gap-2 py-10 text-center">
+      <span className="text-xl font-semibold">{title}</span>
+      <span className="max-w-110 text-[15px] text-muted">{line}</span>
+    </Card>
+  )
+}

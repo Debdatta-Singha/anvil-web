@@ -1,0 +1,276 @@
+import { Download, Eye, Maximize2 } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { Link, useSearchParams } from 'react-router'
+
+import { call, client, type Schemas } from '@/api/client'
+import { episodeLabel, episodeMcapPath, episodeOfPath, episodesText, savedEpisodes, sizeText } from '@/api/teleop'
+import { ErrorNote } from '@/components/ErrorNote'
+import { Button, buttonVariants } from '@/components/ui/Button'
+import { Dialog } from '@/components/ui/Dialog'
+import { cn } from '@/lib/utils'
+
+import { useLoaded } from '../robot-info/data'
+import { CompressEpisode } from './CompressEpisode'
+import { DeleteEpisode } from './DeleteEpisode'
+import { DownloadEpisodes } from './DownloadEpisodes'
+import { EpisodeOutcome } from './EpisodeOutcome'
+import { EpisodeSummary } from './EpisodeSummary'
+import { ExportLeRobot } from './ExportLeRobot'
+import type { Glance } from './glance'
+import { inspectPath } from './inspection'
+import { Peek } from './Peek'
+import { modifiedText } from './time'
+
+const loadPreferences = () => call(client.GET('/api/v1/preferences'))
+const loadDisk = () => call(client.GET('/api/v1/episodes/disk'))
+
+/**
+ * Data: every session on the box, and the chosen one's episodes, newest first, each with what its file holds, where
+ * its camera video stands, how it went, and its Peek, Inspect, Download, Compress and Delete; whether auto-compress is on;
+ * and a Download, and with its alpha feature on an export to LeRobot, of any pick of sessions and episodes. The session
+ * is in the address, the pinned one when it names none.
+ */
+export function DataTab({ glance }: { glance: Glance }) {
+  const { sessions, recording } = glance
+  const [params, setParams] = useSearchParams()
+  const [chosenEpisode, setPeeked] = useState<Schemas['Episode'] | null>(null)
+  // As the list last read it, so a relabel made in Peek shows there.
+  const peeked =
+    chosenEpisode &&
+    (sessions.episodes.find(
+      (episode) => episode.session === chosenEpisode.session && episode.index === chosenEpisode.index
+    ) ??
+      chosenEpisode)
+  const preferences = useLoaded(loadPreferences)
+  const disk = useLoaded(loadDisk)
+  const reloadDisk = disk.reload
+  // Read again whenever the episodes are: what was recorded, deleted or compressed is what moves it.
+  useEffect(reloadDisk, [sessions.episodes, reloadDisk])
+  const listed = sessions.sessions ?? []
+  const chosen = listed.find((session) => session.name === params.get('session')) ?? sessions.pinned ?? listed[0]
+  const recordingIndex =
+    recording?.recording === true && recording.session === chosen?.name ? episodeOfPath(recording.path) : null
+  // Every episode but the one being recorded, which is not finished, for what is picked from them.
+  const pickable = savedEpisodes(sessions.episodes, recording)
+  const episodes = sessions.episodes
+    .filter((episode) => episode.session === chosen?.name && episode.index !== recordingIndex)
+    .sort((a, b) => b.index - a.index)
+
+  return (
+    <section className="flex min-h-[560px] min-w-0 flex-1 flex-col overflow-hidden rounded-lg bg-card md:flex-row lg:min-h-0">
+      <nav
+        aria-label="Sessions"
+        className="flex max-h-60 shrink-0 flex-col gap-1 overflow-y-auto border-b border-line p-3 md:max-h-none md:w-64 md:border-r md:border-b-0"
+      >
+        <span className="flex flex-wrap items-center justify-between gap-2 pb-1 pl-1">
+          <span className="text-sm font-semibold">Sessions</span>
+          <span className="flex flex-wrap items-center gap-1">
+            <ExportLeRobot sessions={listed} episodes={pickable} chosen={chosen?.name} />
+            <DownloadEpisodes sessions={listed} episodes={pickable} chosen={chosen?.name} />
+          </span>
+        </span>
+        {listed.map((session) => (
+          <button
+            key={session.name}
+            type="button"
+            aria-current={session.name === chosen?.name ? 'true' : undefined}
+            onClick={() => setParams({ session: session.name }, { replace: true })}
+            className={cn(
+              'flex min-h-11 cursor-pointer flex-col items-start gap-0.5 rounded-[10px] px-3 py-2 text-left',
+              session.name === chosen?.name ? 'bg-ink text-white' : 'hover:bg-surface'
+            )}
+          >
+            <span className="flex w-full items-center gap-2">
+              <span className="min-w-0 flex-1 truncate font-semibold">{session.name}</span>
+              {session.pinned && <PinnedBadge />}
+            </span>
+            <span className={cn('text-xs', session.name === chosen?.name ? 'text-white/70' : 'text-muted')}>
+              {episodesText(session.episodes)} · {modifiedText(session.modified_at)}
+            </span>
+          </button>
+        ))}
+        {sessions.sessions !== null && listed.length === 0 && (
+          <span className="px-1 text-sm text-muted">No sessions yet: recording makes one.</span>
+        )}
+        {disk.value && <DiskSpace disk={disk.value} />}
+      </nav>
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {chosen && (
+          <div className="flex shrink-0 flex-col gap-1 border-b border-line px-4 py-3">
+            <span className="flex items-center gap-2">
+              <span className="truncate text-lg font-semibold">{chosen.name}</span>
+              {chosen.pinned && <PinnedBadge />}
+            </span>
+            <span className="flex flex-wrap gap-x-4 gap-y-0.5 text-sm">
+              <Said label="Task" value={chosen.task} />
+              <Said label="Operator" value={chosen.operator} />
+              <Said label="Episodes" value={String(chosen.episodes)} />
+              {preferences.value && (
+                <span className="flex gap-1.5">
+                  <span className="text-muted">Auto-compress</span>
+                  <span>{preferences.value.auto_compress ? 'on' : 'off'}</span>
+                  <Link to="/settings?tab=compression" className="font-medium text-muted underline">
+                    Change
+                  </Link>
+                </span>
+              )}
+            </span>
+          </div>
+        )}
+        <ErrorNote error={sessions.error} />
+        <ul className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto p-3" data-testid="data-episodes">
+          {recordingIndex !== null && (
+            <li className="flex min-h-11 items-center gap-2 rounded-[10px] bg-[#fff1ea] px-3">
+              <span className="font-mono text-sm font-semibold">{episodeLabel(recordingIndex)}</span>
+              <span className="flex-1 text-sm text-muted">Recording: listed here once it stops</span>
+              <span className="rounded-[7px] bg-accent px-2 py-0.5 text-xs font-bold">REC</span>
+            </li>
+          )}
+          {episodes.map((episode) => (
+            <EpisodeItem
+              key={episode.index}
+              episode={episode}
+              onPeek={() => setPeeked(episode)}
+              onChanged={sessions.reload}
+            />
+          ))}
+          {chosen && episodes.length === 0 && recordingIndex === null && (
+            <li className="px-1 text-sm text-muted">Nothing recorded into {chosen.name} yet.</li>
+          )}
+        </ul>
+      </div>
+      <Dialog open={peeked !== null} onOpenChange={(next) => !next && setPeeked(null)}>
+        {peeked !== null && (
+          <Peek
+            episode={peeked}
+            episodes={episodes}
+            saved={glance.saved}
+            onStep={setPeeked}
+            onChanged={sessions.reload}
+          />
+        )}
+      </Dialog>
+    </section>
+  )
+}
+
+/** How full the disk the episodes are on is; low once a recording would be refused for want of room. */
+function DiskSpace({ disk }: { disk: Schemas['Disk'] }) {
+  const usedPct = disk.total_bytes ? 100 * (1 - disk.free_bytes / disk.total_bytes) : 100
+  return (
+    <div className="mt-auto flex flex-col gap-1.5 px-1 pt-3" data-testid="disk-space">
+      <span className={cn('text-xs', disk.low ? 'font-semibold text-bad-ink' : 'text-muted')}>
+        {sizeText(disk.free_bytes)} free of {sizeText(disk.total_bytes)}
+      </span>
+      <span className="h-1.5 overflow-hidden rounded-full bg-surface-2">
+        <span
+          className={cn('block h-full rounded-full', disk.low ? 'bg-bad' : 'bg-ink')}
+          style={{ width: `${usedPct}%` }}
+        />
+      </span>
+      {disk.low && (
+        <span className="text-xs text-bad-ink">Too full to record: delete or compress episodes to make room.</span>
+      )}
+    </div>
+  )
+}
+
+function PinnedBadge() {
+  return (
+    <span
+      title="Recording goes into this session"
+      className="shrink-0 rounded-[6px] bg-accent px-1.5 py-0.5 text-[11px] font-bold text-ink"
+    >
+      Pinned
+    </span>
+  )
+}
+
+function Said({ label, value }: { label: string; value: string | null }) {
+  return (
+    <span className="flex min-w-0 gap-1.5">
+      <span className="text-muted">{label}</span>
+      <span className={cn('truncate', value === null && 'text-subtle')}>{value ?? '—'}</span>
+    </span>
+  )
+}
+
+/** One saved episode: the summary every list shows, what its file holds, and what can be done with it. */
+function EpisodeItem({
+  episode,
+  onPeek,
+  onChanged,
+}: {
+  episode: Schemas['Episode']
+  onPeek: () => void
+  onChanged: () => void
+}) {
+  const label = episodeLabel(episode.index)
+  // A file cut off before its summary says no recording time; when it was last written is the nearest there is.
+  const recordedAt = new Date(episode.recorded_at ?? episode.modified_at).toLocaleString([], {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  })
+  const held = [
+    episode.message_count === null ? null : `${episode.message_count.toLocaleString()} messages`,
+    episode.topic_count === null ? null : `${episode.topic_count} topics`,
+  ].filter((part) => part !== null)
+  // The episode being recorded is not listed, so one not finished is one whose recording was cut off.
+  const cameras = !episode.finished
+    ? 'Cut off: its recording stopped without finishing the file, by a crash or a power cut. Download or delete it.'
+    : episode.cameras.length
+      ? episode.cameras.join(' · ')
+      : 'No cameras'
+  return (
+    <li className="flex flex-col gap-3 rounded-[10px] bg-[#f7f7f5] p-3">
+      <div className="flex flex-col gap-2 lg:flex-row lg:gap-8">
+        <div className="flex lg:w-80 lg:shrink-0">
+          <EpisodeSummary episode={episode} />
+        </div>
+        <div className="flex min-w-0 flex-1 flex-col gap-1 text-[13px]">
+          <span className="flex flex-wrap items-center gap-2">
+            <span className="font-medium">{recordedAt}</span>
+            {episode.finished && <EpisodeOutcome episode={episode} onChanged={onChanged} />}
+          </span>
+          {held.length > 0 && <span className="text-muted">{held.join(' · ')}</span>}
+          <span className="truncate text-muted" title={cameras}>
+            {cameras}
+          </span>
+        </div>
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5">
+        {episode.finished && (
+          <>
+            <Link
+              to={inspectPath(episode)}
+              aria-label={`Inspect episode ${label}`}
+              className={buttonVariants({ variant: 'dark', size: 'sm' })}
+            >
+              <Maximize2 className="size-4" />
+              Inspect
+            </Link>
+            <Button size="sm" aria-label={`Peek at episode ${label}`} onClick={onPeek}>
+              <Eye className="size-4" />
+              Peek
+            </Button>
+          </>
+        )}
+        <a
+          href={episodeMcapPath(episode.session, episode.index)}
+          download
+          aria-label={`Download episode ${label}`}
+          className={buttonVariants({ variant: 'quiet', size: 'sm' })}
+        >
+          <Download className="size-4" />
+          Download
+        </a>
+        {episode.finished && !episode.compressed && <CompressEpisode episode={episode} size="sm" />}
+        <span className="flex-1" />
+        <DeleteEpisode episode={episode} size="icon" onDeleted={onChanged} />
+      </div>
+    </li>
+  )
+}

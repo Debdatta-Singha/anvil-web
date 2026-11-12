@@ -1,0 +1,123 @@
+"""The leader-follower driver: the `leader_follower` controller copies each leader's joints onto its follower every
+tick, so there is no loop here, only the controller made active and the followers' lag read back off its trace. The
+force feedback each leader pushes back with is the controller's to apply; the page sets it, and the preferences keep
+it for every robot brought up next."""
+
+import json
+import logging
+import queue
+from typing import Any
+
+import anvil.control
+import anvil.workcell
+from pydantic import BaseModel
+
+from anvil_web import config
+from anvil_web.headset import Headset
+from anvil_web.models import RobotStatus
+from anvil_web.recorder import Recording
+
+NAME = "leader_follower"
+TITLE = "Leader arms"
+CONTROLLER = anvil.control.LeaderFollowerController
+
+logger = logging.getLogger(__name__)
+
+
+class Options(BaseModel, extra="forbid"):
+    """Nothing to choose: the follower gains are each arm's description's."""
+
+
+def fits(workcell: anvil.workcell.WorkcellConfig) -> list[str]:
+    if workcell.robot.arms_where(role=anvil.workcell.Role.LEADER):
+        return []
+    return ["the workcell has no leader arms to follow"]
+
+
+def preconditions(robot_status: RobotStatus) -> list[str]:
+    """Homed, so each follower starts where its leader stands rather than jumping to it."""
+    return [] if robot_status.homed else ["the robot is not homed; POST /robot/home first"]
+
+
+def configure_kept(runtime: anvil.control.Runtime, controllers: list[str]) -> None:
+    """Gives the `leader_follower` controller the force feedback last kept, if any and if `controllers`, the ones the
+    runtime holds, include it. One kept from a build that no longer reads it is passed over for the library's, saying
+    why."""
+    kept = config.load_preferences().force_feedback
+    if kept is None or NAME not in controllers:
+        return
+    handle = runtime.controller(kind=CONTROLLER)
+    settings = json.loads(handle.settings_json())
+    settings["force_feedback"] = {**settings["force_feedback"], **kept}
+    try:
+        handle.configure_json(settings=json.dumps(settings))
+    except ValueError as error:
+        logger.warning("the force feedback kept in the preferences does not read (%s); the library's", error)
+
+
+def keep(patch: dict[str, Any]) -> None:
+    """Keeps what `patch`, a merge-patch of the force feedback, sets, over what was kept before, for every robot with
+    leaders to come up with; a field it sets to null goes back to the library's."""
+
+    def kept(preferences: config.Preferences) -> config.Preferences:
+        merged = {**(preferences.force_feedback or {}), **patch}
+        set_fields = {name: value for name, value in merged.items() if value is not None}
+        return preferences.model_copy(update={"force_feedback": set_fields})
+
+    config.update_preferences(change=kept)
+
+
+class LeaderFollower:
+    """The followers following their leaders."""
+
+    def __init__(self, runtime: anvil.control.Runtime, robot_config: anvil.workcell.RobotConfig) -> None:
+        self._runtime = runtime
+        self._followers = [
+            (arm.name, list(arm_layout.chain_actuators))
+            for arm, arm_layout in zip(robot_config.arms, robot_config.layout().arms, strict=True)
+            if arm.role == anvil.workcell.Role.FOLLOWER
+        ]
+        self.kind = CONTROLLER
+        self._controller = runtime.controller(kind=CONTROLLER)
+        runtime.activate(controller=self._controller)
+
+    def detach(self) -> None:
+        self._runtime.activate(controller=self._runtime.controller(kind=anvil.control.JointController))
+
+    def pause(self) -> None:
+        """Nothing to stop: a motion takes the loop off `leader_follower` itself."""
+
+    def resume(self) -> None:
+        """Nothing to start: the motion's end makes `leader_follower` active again."""
+
+    def reset(self) -> None:
+        """Nothing to take in: every tick copies the leaders as they stand."""
+
+    def status(self) -> dict[str, Any]:
+        """By follower, how far its worst chain joint stands from its leader's, while `leader_follower` is ticking."""
+        snapshot = self._runtime.latest()
+        following = snapshot.active == self._controller.name and snapshot.trace is not None
+        return {
+            "followers": [
+                {
+                    "name": name,
+                    "lag_rad": max(
+                        abs(snapshot.trace.q_leader[actuator] - snapshot.q[actuator]) for actuator in actuators
+                    )
+                    if following
+                    else None,
+                }
+                for name, actuators in self._followers
+            ]
+        }
+
+
+def attach(  # noqa: PLR0913, PLR0917  every driver is attached with the same parts
+    runtime: anvil.control.Runtime,
+    robot_config: anvil.workcell.RobotConfig,
+    options: Options,  # noqa: ARG001  every driver is attached with its options
+    requests: queue.SimpleQueue,  # noqa: ARG001  nothing here asks the backend for anything
+    headset: Headset,  # noqa: ARG001  nothing here drives the headset
+    recording: Recording,  # noqa: ARG001  nothing here sees more than the loop does
+) -> LeaderFollower:
+    return LeaderFollower(runtime=runtime, robot_config=robot_config)

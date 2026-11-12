@@ -1,0 +1,316 @@
+"""The web app as a systemd service, which `anvil-web setup` makes it on a Linux machine that drives Anvil's arms: the
+machine set up first, with `anvil-robotics setup`, then the service, running `anvil-web serve` from this installation as
+the user who drives the robot, at every boot. And `anvil-web update`, which upgrades the installation and, where it is a
+service, sets the machine and the service up again from the new release, putting the last one back when it does not
+come up.
+"""
+
+import fcntl
+import getpass
+import importlib.metadata
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+from packaging.version import Version
+
+from . import config
+from .models import ApiError
+from .port import saved_port
+
+UNIT = "anvil-web.service"
+UNIT_FILE = Path("/etc/systemd/system") / UNIT
+WEB = "anvil-web"
+SDK = "anvil-robotics"
+# What `uv tool install` leaves in each environment it makes: the mark of one.
+UV_RECEIPT = Path(sys.prefix) / "uv-receipt.toml"
+# The Python this installation runs on, which an update keeps: given none, uv takes the newest it finds, which our
+# dependencies may have no wheels for yet.
+PYTHON = f"{sys.version_info.major}.{sys.version_info.minor}"
+# The SDK's control loop asks for SCHED_FIFO 80; the service's limit has to be at least that,
+# or the loop runs at the default policy and says why.
+RTPRIO = 80
+# Where `uv`'s own installer puts it, which a service's PATH does not hold.
+UV_INSTALLED = Path.home() / ".local" / "bin" / "uv"
+NO_UV = f"no uv on the PATH or at {UV_INSTALLED}: install it from https://docs.astral.sh/uv/"
+# How long a restarted service gets to answer before the release it runs is taken for broken.
+ANSWER_TIMEOUT_S = 60
+COMMAND_TIMEOUT_S = 10
+
+
+def installed(package: str) -> str:
+    return importlib.metadata.version(package)
+
+
+def how_to_update() -> str:
+    """What updates a web app installed some other way than `uv tool`: pip in its environment, or git in a checkout."""
+    direct = importlib.metadata.distribution(WEB).read_text("direct_url.json")
+    if direct is not None and json.loads(direct).get("dir_info", {}).get("editable"):
+        return "git pull, then uv sync, in the checkout it runs from"
+    return f"{Path(sys.executable)} -m pip install --upgrade {WEB}"
+
+
+def running_as_service() -> bool:
+    """Whether systemd runs this process as the service `anvil-web setup` wrote: by the cgroup it runs in, which a
+    process anything else started is never in, as one under another unit inherits its `INVOCATION_ID`."""
+    return UNIT_FILE.exists() and Path("/proc/self/cgroup").read_text().rstrip().endswith(f"/{UNIT}")
+
+
+def uv() -> str | None:
+    """The `uv` this installation upgrades with: the PATH's, else uv's installer's; `None` where neither is."""
+    return shutil.which("uv") or (str(UV_INSTALLED) if UV_INSTALLED.is_file() else None)
+
+
+def _systemctl(*args: str) -> str:
+    systemctl = shutil.which("systemctl")
+    if systemctl is None:
+        return ""
+    done = subprocess.run(  # noqa: S603
+        [systemctl, *args], capture_output=True, text=True, timeout=COMMAND_TIMEOUT_S, check=False
+    )
+    return done.stdout.strip()
+
+
+def unit_active(unit: str) -> bool:
+    # Listed rather than asked for by name: asking after a unit that is not loaded, as the update's is between runs,
+    # has systemd look for its file and say in the journal, under the unit, that there is none.
+    listed = _systemctl("list-units", "--all", "--plain", "--no-legend", unit).split()
+    return len(listed) > 2 and listed[2] in {"active", "activating"}  # noqa: PLR2004  UNIT LOAD ACTIVE
+
+
+def unit_enabled(unit: str) -> bool:
+    return _systemctl("is-enabled", unit) == "enabled"
+
+
+def journal(unit: str, lines: int) -> list[str]:
+    """The last `lines` lines `unit` wrote in its last run; none for a user outside adm and systemd-journal."""
+    journalctl = shutil.which("journalctl")
+    if journalctl is None:
+        return []
+    done = subprocess.run(  # noqa: S603
+        [journalctl, f"_SYSTEMD_UNIT={unit}.service", "--lines", str(lines), "--output", "json"],
+        capture_output=True,
+        text=True,
+        timeout=COMMAND_TIMEOUT_S,
+        check=False,
+    )
+    entries = []
+    for line in done.stdout.splitlines():
+        try:
+            entries.append(json.loads(line))
+        except ValueError:
+            continue
+    if not entries:
+        return []
+    last = entries[-1].get("_SYSTEMD_INVOCATION_ID")
+    said = [entry["MESSAGE"] for entry in entries if entry.get("_SYSTEMD_INVOCATION_ID") == last]
+    # A line that is not UTF-8 comes as its bytes.
+    return [bytes(message).decode(errors="replace") if isinstance(message, list) else message for message in said][
+        -lines:
+    ]
+
+
+def tool_install(version: str | None, betas: bool) -> list[str]:
+    """The `uv` arguments that install `version` of the web app, or the newest, a beta among them where `betas`.
+
+    An install rather than `uv tool upgrade`, which keeps the version an earlier install pinned: a box rolled back or
+    pushed to would never update again. Pre-releases are allowed on a machine running one, so a box on the beta stream
+    gets the next beta rather than being moved back to the last final release, and with a pre-release asked for: a
+    failed install can leave no metadata to read the running one from. On the Python this one runs on, since `--force`
+    forgets the one the receipt names.
+    """
+    beta = ["--prerelease", "allow"] if betas or Version(version or installed(WEB)).is_prerelease else []
+    return ["tool", "install", "--force", "--python", PYTHON, *beta, WEB if version is None else f"{WEB}=={version}"]
+
+
+def free(port: int) -> bool:
+    """Whether nothing on this machine listens on `port`, so the web app can."""
+    with socket.socket() as probe:
+        try:
+            probe.bind((config.HOST, port))
+        except OSError:
+            return False
+    return True
+
+
+def held_links() -> list[str]:
+    """Each CAN link some process holds right now, with what holds it: the bus lock damiao-bus takes, so a recipe
+    outside the web app counts."""
+    held = []
+    for lock in sorted(Path("/run/lock").glob("anvil-can-*.lock")):
+        # Read-only: fs.protected_regular refuses root an O_CREAT open of another user's file in /run/lock.
+        with lock.open() as opened:
+            try:
+                fcntl.flock(opened, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                held.append(f"{lock.name.removeprefix('anvil-can-').removesuffix('.lock')}: {opened.read().strip()}")
+    return held
+
+
+# What every command run as root here runs under: Python in the user's environment writing no bytecode, which root would
+# own there, so the user could never replace or remove it, `uv tool install --force` on an update among them.
+AS_ROOT_ENV = ["/usr/bin/env", "PYTHONDONTWRITEBYTECODE=1"]
+
+
+def sudo(args: list[str], password: str | None, doing: str, timeout_s: float = COMMAND_TIMEOUT_S) -> None:
+    """Runs `args` as root through sudo, `password` the user's; refused with the reason when sudo or the command is."""
+    found = shutil.which("sudo")
+    if found is None:
+        raise ApiError(status_code=409, code="no_sudo", message=f"this machine has no sudo to {doing} with")
+    done = subprocess.run(  # noqa: S603
+        [found, "--stdin", "--prompt=", "--", *AS_ROOT_ENV, *args],
+        input=None if password is None else f"{password}\n",
+        capture_output=True,
+        text=True,
+        timeout=timeout_s,
+        check=False,
+    )
+    if done.returncode == 0:
+        return
+    said = done.stderr.strip() or done.stdout.strip()
+    if password is None and "password" in said:
+        message = f"this needs {getpass.getuser()}'s password, to {doing} as root"
+        raise ApiError(status_code=403, code="password_required", message=message)
+    if "incorrect password" in said or "try again" in said:
+        message = f"sudo refused the password for {getpass.getuser()}, so this did not {doing}"
+        raise ApiError(status_code=403, code="wrong_password", message=message)
+    raise ApiError(status_code=500, code="failed", message=f"could not {doing}: {said}")
+
+
+def _as_root(argv: list[str]) -> None:
+    """Runs this command again as root through sudo, which asks for the password, unless it already is root."""
+    if os.geteuid() != 0:
+        os.execvp("sudo", ["sudo", *AS_ROOT_ENV, sys.executable, "-m", "anvil_web", *argv])  # noqa: S606, S607
+
+
+def _unit(user: str, home: str) -> str:
+    executable = Path(sys.executable).with_name(WEB)
+    return f"""# Written by `anvil-web setup`: the web app, served on the LAN from {executable.parent.parent}.
+# It holds no hardware until the robot is brought up from the page.
+[Unit]
+Description=anvil web app
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User={user}
+WorkingDirectory={home}
+# The port is the one saved in Settings, which the page restarts this onto.
+ExecStart={executable} serve --host {config.EVERY_INTERFACE}
+# Reports to Sentry a stop the backend could not say why of itself: a signal, the watchdog, the out-of-memory killer.
+ExecStopPost={executable} report-exit
+LimitRTPRIO={RTPRIO}
+# Started once it serves, and restarted once it stops answering for a minute, as the backend says.
+Type=notify
+WatchdogSec=60
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+
+def _answers(port: int) -> bool:
+    """Whether the service serves the API on `port`, given up to `ANSWER_TIMEOUT_S`."""
+    url = f"http://127.0.0.1:{port}/api/v1/system"
+    deadline_s = time.monotonic() + ANSWER_TIMEOUT_S
+    while time.monotonic() < deadline_s:
+        try:
+            with urllib.request.urlopen(url, timeout=COMMAND_TIMEOUT_S):
+                return True
+        except OSError:
+            time.sleep(1)
+    return False
+
+
+def setup(user: str, force: bool) -> None:
+    """`anvil-web setup`: `anvil-robotics setup` for `user`, then the service, restarted onto this installation."""
+    if sys.platform != "linux":
+        sys.exit("setup makes the web app a systemd service on Linux; here, run `anvil-web serve`")
+    _as_root(argv=["setup", "--user", user, *(["--force"] if force else [])])
+    # A restart drops whatever the web app is driving, so it waits for an idle robot unless told otherwise.
+    if (busy := held_links()) and not force:
+        sys.exit(
+            "a robot is up, so the web app cannot restart; nothing was set up. Held CAN links:\n  "
+            + "\n  ".join(busy)
+            + "\nbring the robot down and run this again, or pass --force"
+        )
+    done = subprocess.run([sys.executable, "-m", "anvil", "setup", "--user", user], check=False)  # noqa: S603
+    if done.returncode != 0:
+        sys.exit(done.returncode)
+    home = Path(f"~{user}").expanduser()
+    print(f"writing the web app's service, {UNIT_FILE}, to run {Path(sys.executable).with_name(WEB)} as {user}")  # noqa: T201
+    UNIT_FILE.write_text(_unit(user=user, home=home))
+    _systemctl("daemon-reload")
+    _systemctl("enable", "--quiet", UNIT)
+    # Restarted rather than only started, so an update serves the release it just installed. The unit is Type=notify,
+    # so the restart returns once the backend says it serves, or fails.
+    _systemctl("restart", UNIT)
+    port = saved_port(home=home)
+    if not _answers(port=port):
+        sys.exit(f"the web app did not come up on port {port}; journalctl --unit {UNIT} says why")
+    print(f"✓ the web app runs as {UNIT}: open http://{os.uname().nodename}:{port}")  # noqa: T201
+
+
+def update(version: str | None, user: str, uv_path: str, force: bool, betas: bool) -> None:
+    """`anvil-web update`: the newest release, a beta among them where `betas`, or `version`, with `uv tool`.
+
+    Where the web app is a service, as root: the machine and the service set up again from the new release, and the last
+    one put back when it does not answer.
+    """
+    if not UV_RECEIPT.is_file():
+        sys.exit(f"this web app was not installed with uv tool: {how_to_update()}")
+    as_service = UNIT_FILE.exists()
+    if as_service:
+        _as_root(
+            argv=[
+                "update",
+                "--user",
+                user,
+                "--uv",
+                uv_path,
+                *(["--version", version] if version else []),
+                *(["--force"] if force else []),
+                *(["--betas"] if betas else []),
+            ]
+        )
+        if (busy := held_links()) and not force:
+            sys.exit(
+                "a robot is up, so the web app cannot restart; nothing was updated. Held CAN links:\n  "
+                + "\n  ".join(busy)
+                + "\nbring the robot down and run this again, or pass --force"
+            )
+    previous = installed(WEB)
+
+    def install(wanted: str | None) -> int:
+        args = tool_install(version=wanted, betas=betas)
+        # The installation stays its user's: as root, uv runs as them, in their home.
+        runner = ["sudo", "--user", user, "--set-home"] if os.geteuid() == 0 else []
+        return subprocess.run([*runner, uv_path, *args], check=False).returncode  # noqa: S603
+
+    if install(wanted=version) != 0:
+        # uv takes the old environment away before it builds the new one, so one that fails past resolving leaves none.
+        if install(wanted=previous) != 0:
+            sys.exit(
+                f"uv could not install {WEB} {version or 'from PyPI'}, nor put {previous} back: "
+                f"`uv tool install --force --python {PYTHON} {WEB}=={previous}` once the network or disk is back"
+            )
+        sys.exit(f"uv could not install {WEB} {version or 'from PyPI'}; {previous} is back")
+    if not as_service:
+        print(f"✓ {WEB} is up to date; start it again to run the new release")  # noqa: T201
+        return
+    # The new release's own setup, in a process of its own: this one runs the old release's code.
+    executable = str(Path(sys.executable).with_name(WEB))
+    if subprocess.run([executable, "setup", "--user", user, "--force"], check=False).returncode == 0:  # noqa: S603
+        return
+    print(f"✗ the new release did not come up; putting {previous} back")  # noqa: T201
+    if install(wanted=previous) == 0:
+        subprocess.run([executable, "setup", "--user", user, "--force"], check=False)  # noqa: S603
+    sys.exit(1)

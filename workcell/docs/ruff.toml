@@ -1,0 +1,9 @@
+# The examples are scripts a page shows whole: they print what they found, and belong to no package.
+extend = "../../ruff.toml"
+# The pages' code blocks include the examples by a snippet line ruff would mangle; the examples themselves are linted.
+extend-exclude = ["pages"]
+
+[lint.per-file-ignores]
+"examples/*.py" = ["INP001", "T201"]
+# mkdocs loads a hook by its path, so it is no package's either.
+"hooks/*.py" = ["INP001"]

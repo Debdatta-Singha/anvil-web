@@ -1,0 +1,21 @@
+# The SDK's documentation site: the guides beside this file and the reference generated from the `anvil` package's
+# docstrings. Not a package: `uv run mkdocs serve` from this directory. The examples run against the sim, which the
+# `anvil` package holds, as a customer's environment would.
+[project]
+name = "anvil-docs"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "anvil-robotics[sim]",
+    # 2.0 drops the plugin system every page here is built with; Zensical is where this goes next.
+    "mkdocs>=1.6.1,<2",
+    "mkdocs-material>=9.6",
+    "mkdocstrings[python]>=0.29",
+    "mkdocs-llmstxt>=0.5",
+    # What mkdocstrings formats signatures with, at the version the project's lint requires: another refuses to run.
+    "ruff==0.16.8",
+]
+
+[tool.uv]
+package = false
+

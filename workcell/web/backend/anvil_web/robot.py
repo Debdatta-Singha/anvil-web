@@ -1,0 +1,1298 @@
+"""The robot resource: the hw interface, the controllers and the runtime ticking them, built when asked and released
+when brought down, so an idle backend holds no hardware.
+
+Every transition takes one lock and a request that finds it held is refused as busy rather than queued: two operators
+clicking at once get one motion. Motions run on a worker thread that releases the lock when it is done, so a route
+returns at once and the phase says where the motion is.
+"""
+
+import json
+import logging
+import queue
+import threading
+import time
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from types import ModuleType  # noqa: TC003  no TYPE_CHECKING blocks here
+from typing import Any
+
+import anvil
+import anvil.apps
+import anvil.control
+import anvil.hw
+import anvil.kinematics
+import anvil.workcell
+from anvil._telemetry import track
+
+from . import config, network, tuning
+from .drivers import DRIVERS, Driver, episode_replay, leader_follower, quest
+from .headset import Headset
+from .live import Live
+from .models import (
+    ApiError,
+    CollisionState,
+    JointFault,
+    KeepOutGap,
+    NearCollision,
+    Phase,
+    RobotStatus,
+    TcpPose,
+)
+from .recorder import Recording
+from .stream import Hub
+
+# The loop
+RATE_HZ = 500
+# How long a homing, rehoming or dehoming run may take before it is called stuck. Its legs are timed from the arms'
+# tip speed, so this is a ceiling.
+MOTION_TIMEOUT_S = 30.0
+# A drive's status while it has not answered for a few ticks, and while it is enabled.
+SILENT = "CommunicationLoss"
+ENABLED = "Enabled"
+# How often a wait on the loop looks again.
+POLL_S = 0.005
+# How long a controller just made active may take to slew its gains to its tuning before a burn-in sends to it.
+RAMP_TIMEOUT_S = 5.0
+# How often the page's view of the arms against the keep-out boxes, and of whether the collision stop holds them, is
+# brought up to date.
+CLEARANCE_PERIOD_S = 0.05
+# How far past its margin the arms must go before a rule that only warns can warn again, so arms hovering at the margin
+# warn once rather than at every look.
+CLEAR_BAND_M = 0.01
+# How far past its margin the gap a hold is for is measured: the stop slows the arms before they reach the margin.
+HOLD_REACH_M = 0.1
+# How long a transition waits on one that holds the lock in a settled phase: that one has reached its phase and is only
+# letting go, so a page that saw the phase and acted on it is not refused as busy.
+SETTLING_S = 5.0
+
+# Every controller there is, by the name the runtime knows it by. A robot holds each that can drive it: all of them,
+# bar leader_follower on a robot with no leader.
+CONTROLLERS = {
+    "joint": anvil.control.JointController,
+    "joint_trajectory": anvil.control.JointTrajectoryController,
+    "ee_pose": anvil.control.EePoseController,
+    "leader_follower": anvil.control.LeaderFollowerController,
+}
+
+logger = logging.getLogger(__name__)
+
+type Json = Any
+
+
+def load_workcell() -> anvil.workcell.WorkcellConfig:
+    """The saved workcell; a 404 naming the presets when none has been saved."""
+    if not config.WORKCELL_PATH.exists():
+        presets = ", ".join(anvil.workcell.WorkcellConfig.presets())
+        message = f"no workcell saved at {config.WORKCELL_PATH}; save one with PUT /workcell, e.g. a preset: {presets}"
+        raise ApiError(status_code=404, code="no_workcell", message=message)
+    return anvil.workcell.WorkcellConfig.load(path=config.WORKCELL_PATH)
+
+
+def merge_patch(target: Json, patch: Json) -> Json:
+    """RFC 7386: an object patch merges key by key, `null` deleting; anything else, an array included, replaces."""
+    if not isinstance(patch, dict):
+        return patch
+    merged = dict(target) if isinstance(target, dict) else {}
+    for key, value in patch.items():
+        if value is None:
+            merged.pop(key, None)
+        else:
+            merged[key] = merge_patch(target=merged.get(key), patch=value)
+    return merged
+
+
+@dataclass(frozen=True)
+class Guards:
+    """The guards the preferences set on every controller, whatever a tuning handed in carries: whether each joint's
+    target is held to its travel, and how long a retuned gain takes to get where it was sent."""
+
+    position_limits: bool
+    gain_slew_s: float
+
+    @classmethod
+    def of(cls, preferences: config.Preferences) -> "Guards":
+        return cls(position_limits=preferences.position_limits, gain_slew_s=preferences.gain_slew_s)
+
+
+class Robot:
+    """The robot: down, or up with its drives enabled and the loop ticking under one of its controllers. Coming up
+    starts the live view where the preferences turn it on; going down stops it and the episode being recorded, which
+    read the loop."""
+
+    def __init__(self, recording: Recording, live: Live, hub: Hub, headset: Headset) -> None:
+        self._headset = headset
+        self._recording = recording
+        self._live = live
+        self._hub = hub
+        self._lock = threading.Lock()
+        # What holds the robot down while the lock is held outside a transition: a probe, an identify, a zeroing.
+        self._holder: str | None = None
+        # What the e-stop does while the holder drives the arms itself; `None` while nothing it holds moves them.
+        self._holder_estop: Callable[[], None] | None = None
+        self.phase = Phase.DOWN
+        # Taken by the e-stop, and by a stop as it enters `stopping` and as it starts disabling the drives: the e-stop
+        # freezes a stop until then, its dehome included, and is refused after.
+        self._estop_lock = threading.Lock()
+        self._disabling = False
+        self.homed = False
+        # In the sim: while up, what the robot came up on; while down, what Activate brings it up on, as last chosen.
+        self.sim = False
+        self.error: str | None = None
+        # When the drives were enabled, while the robot is up.
+        self.up_since: datetime | None = None
+        # The failed checks the robot came up despite, with strict start off.
+        self.started_despite: list[str] = []
+        # The guards every controller holds the arms with, as the preferences were when last applied; `None` while
+        # down.
+        self.guards: Guards | None = None
+        # What holds every controller's arms short of a collision, while the robot is up, and what each rule asks as
+        # the arms close on themselves and on each keep-out box, as the preferences were when last applied.
+        self.collision_stop: anvil.control.CollisionStop | None = None
+        self.collision_preferences = config.Preferences()
+        # How near the arms stand to each keep-out box, as the watch last looked; none while down.
+        self.keep_out_gaps: list[KeepOutGap] = []
+        # What the collision stop holds the arms for and what each rule that only warns warns of, as the watch last
+        # looked; none while down.
+        self.collisions: list[NearCollision] = []
+        # Set to end the watch, which runs while the robot is up.
+        self._unwatched = threading.Event()
+        # The readiness check the robot came up on, whose hardware each episode records; `None` in the sim.
+        self.readiness: anvil.hw.Report | None = None
+        self.workcell: anvil.workcell.WorkcellConfig | None = None
+        self.robot_config: anvil.workcell.RobotConfig | None = None
+        # The actuators as the robot was built, read without asking the library again, and each actuator's arm and
+        # joint.
+        self.layout: anvil.workcell.RobotLayout | None = None
+        # Each arm's chain to its tool frame, in arm order, for the pose its measured joints put the tool at.
+        self.chains: list[anvil.kinematics.Chain] = []
+        self.joints: list[anvil.workcell.ActuatorMotor] = []
+        # Each arm and the interface it is on, and the kernel's index of each interface as the robot came up on it.
+        self.links: list[tuple[str, str]] = []
+        self.ifindexes: dict[str, int | None] = {}
+        # The buses the host did not have by their declared names, as the drives were opened; empty in the sim.
+        self.aliased: list[str] = []
+        self.runtime: anvil.control.Runtime | None = None
+        self.controllers: list[str] = []
+        # Each controller's settings as it reported them when the robot came up: what a reset goes back to.
+        self._settings_at_up: dict[str, str] = {}
+        # The driver attached, by the module it came from, with the options it was attached with.
+        self.driver: Driver | None = None
+        self.driver_module: ModuleType | None = None
+        self.driver_options: dict[str, Any] = {}
+        # By driver name, the options each was last attached with since the backend started: what switching back to
+        # one attaches it with again, so a remote client's name outlives a takeover.
+        self.last_driver_options: dict[str, dict[str, Any]] = {}
+        # When the driver was attached, `time.monotonic()`; `None` without one.
+        self._driver_attached_at: float | None = None
+        # Each drive fault seen since the robot came up, by actuator and status: each one is reported once.
+        self._faults_reported: set[tuple[int, str]] = set()
+        # What a driver asks the backend to do — `rehome`, `record_start`, `record_stop` — for the backend to drain;
+        # `None` stops the drain.
+        self.requests: queue.SimpleQueue[str | None] = queue.SimpleQueue()
+
+    def up(self) -> RobotStatus:
+        """Enables the drives and starts the loop under `joint`, holding where the arms are, each controller on the
+        tuning profile it was last switched to; in the sim, where it is chosen. Nothing moves."""
+        self._take(allowed=(Phase.DOWN,), code="robot_running", message="the robot is already up; bring it down first")
+        self._enter(phase=Phase.STARTING)
+        started_s = time.monotonic()
+        hw: anvil.hw.SimHw | anvil.hw.DamiaoHw | None = None
+        try:
+            workcell = load_workcell()
+            robot_config = workcell.robot
+            sim = self.sim
+            hw, report = _open_hw(workcell=workcell, sim=sim)
+            started_despite = (
+                [] if report is None else [f"{finding.subject}: {finding.detail}" for finding in report.missing()]
+            )
+            aliased = [] if sim else hw.aliased
+            # The interface each arm is on, read off the motors before the runtime takes the hw: one bus per arm.
+            links = list(
+                zip(
+                    [arm.name for arm in robot_config.arms],
+                    dict.fromkeys(bus for bus, *_ in hw.motor_addresses),
+                    strict=True,
+                )
+            )
+            preferences = config.load_preferences()
+            runtime, held, collision_stop = _compose(hw=hw, workcell=workcell, preferences=preferences)
+            runtime.start()
+            try:
+                runtime.activate(controller=runtime.controller(kind=anvil.control.JointController))
+                guards = Guards.of(preferences=preferences)
+                clearance = anvil.workcell.Clearance(robot=robot_config)
+                _hold_guards(runtime=runtime, controllers=held, guards=guards)
+                leader_follower.configure_kept(runtime=runtime, controllers=held)
+                handles = {name: runtime.controller(kind=CONTROLLERS[name]) for name in held}
+                # Before the profiles, so a reset goes back to the workcell's own tuning.
+                self._settings_at_up = {name: handle.settings_json() for name, handle in handles.items()}
+                tuning.apply_kept(handles=handles, workcell=workcell, hub=self._hub)
+            except BaseException:
+                runtime.stop()
+                raise
+            self.guards = guards
+            self.workcell, self.robot_config, self.runtime, self.controllers = workcell, robot_config, runtime, held
+            self.layout, self.aliased, self.chains = robot_config.layout(), aliased, robot_config.chains()
+            self.joints = list(self.layout.actuator_motors)
+            self.links, self.ifindexes = (
+                links,
+                {} if sim else {name: network.ifindex(interface=name) for _, name in links},
+            )
+            self.homed, self.error, self.up_since = False, None, datetime.now(tz=UTC)
+            self.started_despite, self.readiness = started_despite, report
+            self._faults_reported = set()
+            self.collision_stop = collision_stop
+            self.collision_preferences = preferences
+            self._watch(clearance=clearance, collision_stop=collision_stop)
+            self._came_up(strict_start=preferences.strict_start)
+            self._enter(phase=Phase.UP)
+        except BaseException as error:
+            # A start that failed before the runtime took the hw interface lets go of its buses now, disabling the
+            # drives it enabled, so the next start finds them free; one the runtime took went with its stop.
+            if hw is not None:
+                hw.close()
+            self._enter(phase=Phase.DOWN)
+            _say_not_up(error=error, elapsed_s=time.monotonic() - started_s)
+            raise
+        finally:
+            self._lock.release()
+        return self.status()
+
+    def _came_up(self, strict_start: bool) -> None:
+        """Says what the robot came up without, and that `strict_start` held nothing up in the sim, marks it up on
+        metal, where the drives would go on holding should the backend stop without bringing it down, a sim's being
+        disabled as its connection goes, and starts the live view where the preferences turn it on."""
+        for failed in self.started_despite:
+            self._hub.event(kind="fault", message=f"up with strict start off, despite {failed}")
+        if self.sim and strict_start:
+            message = "strict start held nothing up: the sim has no buses or devices for a readiness check to ask"
+            self._hub.event(kind="settings", message=message)
+        if not self.sim and self.up_since is not None:
+            config.UP_MARKER_PATH.parent.mkdir(parents=True, exist_ok=True)
+            config.UP_MARKER_PATH.write_text(self.up_since.isoformat())
+        self._live.follow(runtime=self.runtime, workcell=self.workcell)
+
+    def take_back(self, up_since: str) -> None:
+        """After a backend that stopped without bringing the robot down, up since `up_since`: the drives it left enabled
+        hold their last command with nothing driving them, so the robot is brought up over them, holding the arms where
+        they stand, for the stops and Deactivate to reach them. One brought up meanwhile by someone else is theirs."""
+        left = f"the backend stopped without bringing the robot down (up since {up_since})"
+        try:
+            with self.held_down(doing="the buses are being read for drives a stopped backend left enabled"):
+                enabled = [
+                    f"{link['interface']} motor {motor['slave']}"
+                    for link in anvil.hw.Survey(configure_buses=True).links()
+                    for motor in link["motors"]
+                    if motor["status"] == ENABLED
+                ]
+        except ApiError:
+            # Brought up meanwhile, by someone who has the drives now.
+            return
+        config.UP_MARKER_PATH.unlink(missing_ok=True)
+        if not enabled:
+            logger.info("%s; every drive it left is disabled now", left)
+            return
+        left_enabled = f"{left}, leaving {len(enabled)} drive(s) enabled: {', '.join(enabled)}"
+        try:
+            self.up()
+        except Exception as error:  # noqa: BLE001  whatever refused it is said, with what to do instead
+            message = (
+                f"{left_enabled}. They hold their last command with nothing driving them, and bringing the robot up "
+                f"over them failed: {error}. Support the arms, then switch the motors' power off and on"
+            )
+            self._hub.event(kind="fault", message=message)
+            return
+        message = (
+            f"{left_enabled}. The robot is up again over them, holding the arms where they stand: Return to home pose "
+            "from here, or support the arms and Disable"
+        )
+        self._hub.event(kind="fault", message=message)
+
+    def home(self) -> None:
+        """Plays the homing run each arm's description states, from where the arms are."""
+        self._move(motion="home", trajectory=lambda robot_config, q: robot_config.home_trajectory(from_q=q), homed=True)
+
+    def rehome(self) -> None:
+        """Straight back to the last home row."""
+        self._move(
+            motion="rehome", trajectory=lambda robot_config, q: robot_config.rehome_trajectory(from_q=q), homed=True
+        )
+
+    def dehome(self) -> None:
+        """The homing run backwards, to rest."""
+        self._move(
+            motion="dehome", trajectory=lambda robot_config, q: robot_config.dehome_trajectory(from_q=q), homed=False
+        )
+
+    def activate(self, controller: str) -> RobotStatus:
+        """Makes `controller` active; it warm-starts from what is on the wire, so nothing steps. Refused while a
+        driver is attached, since it would be feeding a controller that is no longer active."""
+        self._take(allowed=(Phase.UP,), code="no_robot", message="the robot is not up; POST /robot first")
+        try:
+            if self.driver_module is not None:
+                message = f"the {self.driver_module.NAME} driver is attached; DELETE /driver or POST /robot/hold first"
+                raise ApiError(status_code=409, code="driver_attached", message=message)
+            self._running().activate(controller=self._handle(controller=controller))
+            self._hub.event(kind="settings", message=f"the {controller} controller is active")
+        finally:
+            self._lock.release()
+        return self.status()
+
+    def hold(self) -> RobotStatus:
+        """Detaches the driver, if one is attached, and holds the arms where they are, under `joint`."""
+        self._take(allowed=(Phase.UP,), code="no_robot", message="the robot is not up; POST /robot first")
+        try:
+            if self.driver is not None:
+                self._drop_driver()
+            runtime = self._running()
+            runtime.activate(controller=runtime.controller(kind=anvil.control.JointController))
+            self._hub.event(kind="settings", message="the joint controller is active, holding the arms where they are")
+        finally:
+            self._lock.release()
+        return self.status()
+
+    def estop(self, cause: str | None = None) -> RobotStatus:
+        """Freezes the arms where they measure, now, whatever the robot is doing: the loop writes that position under
+        the gains on the wire, torque on, and ignores every command after, so neither a target the arms were on their
+        way to nor a driver still sending moves them, and a homing run or a burn-in under way stops where it is. Never
+        waits on the transition lock, which a run under way holds. The robot then holds as after a fault, every other
+        transition refused, until `release`. `cause` is what set it off, said in the error; `None` is the button. One
+        pressed again while e-stopped changes nothing. While the robot is held down by something driving the arms
+        itself, a zeroing run, it is that one's own stop, which holds the arms where they stand."""
+        holder_estop = self._holder_estop
+        if self.phase == Phase.DOWN and holder_estop is not None:
+            holder_estop()
+            self._hub.event(kind="fault", message=f"E-stop: {self._holder} holds the arms where they stand, torque on")
+            return self.status()
+        with self._estop_lock:
+            if self.phase == Phase.ESTOPPED:
+                return self.status()
+            if not self._estoppable():
+                message = f"the robot is {self.phase}, so nothing is moving it to stop"
+                if self.phase == Phase.STOPPING:
+                    message = (
+                        "the robot is going down and its drives are being disabled, so nothing moves the arms to "
+                        "stop; if an arm still moves, switch the motors' power off"
+                    )
+                raise ApiError(status_code=409, code="no_robot", message=message)
+            runtime = self._running()
+            stopped = "E-stop" if cause is None else f"E-stop, on {cause}"
+            self.error = f"{stopped}: the arms are frozen where they were, torque on; Release to go on from there"
+            # E-stopped before the freeze, so a run under way sees it and ends instead of going on or undoing the stop;
+            # said after it, so nothing waits on telling anyone.
+            self.phase = Phase.ESTOPPED
+            runtime.freeze()
+        if self.driver is not None:
+            self.driver.pause()
+        self._recording.event(kind="estop")
+        self._enter(phase=Phase.ESTOPPED)
+        self._hub.event(kind="fault", message=self.error)
+        return self.status()
+
+    def release(self) -> RobotStatus:
+        """After the e-stop: the robot active again, holding where the arms froze, with no driver attached, since what
+        drove the arms into the stop should not take them up again unasked. Activate or Deactivate go on from there.
+        Refused after a fault, which only bringing the robot down recovers."""
+        self._take(allowed=(Phase.ESTOPPED,), code="not_stopped", message="the robot is not stopped by the e-stop")
+        try:
+            # Read once, so a hw interface that faulted meanwhile is found here rather than once it is driven.
+            self._running().latest()
+            detached = None if self.driver_module is None else self.driver_module.NAME
+            if self.driver is not None:
+                self._drop_driver()
+            # `joint` warm-starts from the frozen command, so the arms hold where they froze.
+            runtime = self._running()
+            runtime.activate(controller=runtime.controller(kind=anvil.control.JointController))
+            self.error = None
+            self._recording.event(kind="estop.released")
+            self._enter(phase=Phase.UP)
+            said = "" if detached is None else f"; the {detached} driver was detached, so attach it again to drive on"
+            self._hub.event(kind="driver", message=f"released from the e-stop, holding where the arms froze{said}")
+        finally:
+            self._lock.release()
+        return self.status()
+
+    def attach_driver(self, name: str, options: dict[str, Any]) -> None:
+        """Attaches the driver `name`, refused unless it fits the workcell the robot came up with and its
+        preconditions hold. Moves nothing: the arms move once the operator drives them."""
+        module = DRIVERS.get(name)
+        if module is None:
+            message = f"no {name} driver; the drivers are {', '.join(DRIVERS)}"
+            raise ApiError(status_code=404, code="refused", message=message)
+        driver_options = module.Options.model_validate(options)
+        self._take(allowed=(Phase.UP,), code="no_robot", message="the robot is not up; POST /robot first")
+        try:
+            if self.driver_module is not None:
+                message = f"the {self.driver_module.NAME} driver is attached; DELETE /driver first"
+                raise ApiError(status_code=409, code="driver_attached", message=message)
+            if reasons := module.fits(workcell=self.workcell):
+                message = f"the {name} driver cannot drive this workcell: {'; '.join(reasons)}"
+                raise ApiError(status_code=422, code="driver_doesnt_fit", message=message)
+            if reasons := module.preconditions(robot_status=self.status()):
+                message = f"the {name} driver cannot attach yet: {'; '.join(reasons)}"
+                raise ApiError(status_code=422, code="not_homed", message=message)
+            self.driver = module.attach(
+                runtime=self._running(),
+                robot_config=self.robot_config,
+                options=driver_options,
+                requests=self.requests,
+                headset=self._headset,
+                recording=self._recording,
+            )
+            self.driver_module, self.driver_options = module, driver_options.model_dump(mode="json")
+            self.last_driver_options[name] = self.driver_options
+            self._driver_attached_at = time.monotonic()
+            self._recording.event(kind="driver", fields=self.driver_fields())
+            options_said = "".join(f", {key}={value}" for key, value in self.driver_options.items())
+            self._hub.event(kind="driver", message=f"the {name} driver is attached{options_said}")
+            track(event="Driver Attached", properties={"driver": name, "sim": self.sim})
+        finally:
+            self._lock.release()
+
+    def driver_fields(self) -> dict[str, str]:
+        """Who drives the arms, as an episode's `driver` event says it: the driver by name, `none` without one, and
+        the options it was attached with as JSON, a remote client's name among them."""
+        name = "none" if self.driver_module is None else self.driver_module.NAME
+        return {"driver": name, "options": json.dumps(self.driver_options)}
+
+    def detach_driver(self) -> None:
+        """Detaches the driver; the arms hold where they are, under `joint`."""
+        self._take(
+            allowed=(Phase.UP, Phase.ESTOPPED, Phase.FAILED),
+            code="no_robot",
+            message="the robot is not up, so no driver is attached",
+        )
+        try:
+            if self.driver is None:
+                raise ApiError(status_code=404, code="no_driver", message="no driver is attached; PUT /driver first")
+            self._drop_driver()
+        finally:
+            self._lock.release()
+
+    def down(self, dehome: bool) -> None:
+        """Dehomes first when asked and homed, then stops the loop and releases the hardware, disabling the drives."""
+        self._take(
+            allowed=(Phase.UP, Phase.ESTOPPED, Phase.FAILED),
+            code="no_robot",
+            message="the robot is not up, so there is nothing to stop",
+        )
+        self._stopping(taken=self.phase)
+        threading.Thread(target=self._stop, kwargs={"dehome": dehome}, daemon=True).start()
+
+    def close(self) -> None:
+        """Brings the robot down as the backend shuts down, waiting out any motion in progress first."""
+        self._lock.acquire()
+        if self.runtime is None:
+            self._lock.release()
+            return
+        self._stopping(taken=self.phase)
+        self._stop(dehome=True)
+
+    def _stopping(self, taken: Phase) -> None:
+        """Enters `stopping` from `taken`, the phase the transition lock was taken in, holding it. An e-stop that came
+        first wins and the stop is refused, since the arms it froze would drop."""
+        with self._estop_lock:
+            if self.phase == taken:
+                self._enter(phase=Phase.STOPPING)
+                return
+        self._lock.release()
+        message = f"the e-stop froze the robot as it was asked to go down: {self.error}; Deactivate again to disable it"
+        raise ApiError(status_code=409, code="estopped", message=message)
+
+    @contextmanager
+    def held_down(self, doing: str, estop: Callable[[], None] | None = None) -> Generator[None]:
+        """Keeps the robot down, refusing to bring it up, while the caller has the buses to itself for what `doing`
+        says, which a transition refused meanwhile names. `estop` is what the e-stop does meanwhile, for a caller that
+        drives the arms itself."""
+        self._take(
+            allowed=(Phase.DOWN,), code="robot_running", message="the robot is up and has the buses; it reports live"
+        )
+        self._holder, self._holder_estop = doing, estop
+        try:
+            yield
+        finally:
+            self._holder = self._holder_estop = None
+            self._lock.release()
+
+    def _estoppable(self) -> bool:
+        """Whether something moves the arms that the e-stop would stop: anything that drives them while the robot is
+        up, a stop until it starts disabling the drives, its dehome included, and what holds it down driving them
+        itself."""
+        return (
+            self.phase in {Phase.UP, Phase.HOMING, Phase.BURNING_IN}
+            or (self.phase == Phase.STOPPING and not self._disabling)
+            or (self.phase == Phase.DOWN and self._holder_estop is not None)
+        )
+
+    def snapshot(self) -> anvil.control.Snapshot | None:
+        """The loop's latest, `None` while there is no loop to read. A hw fault found here fails the robot, and a failed
+        robot's is the tick the loop faulted on, which names the drive that failed."""
+        runtime = self.runtime
+        if runtime is None:
+            return None
+        if self.phase == Phase.FAILED:
+            return runtime.fault_snapshot()
+        try:
+            return runtime.latest()
+        except anvil.control.HwFaultError as fault:
+            self._fail(error=fault)
+            return runtime.fault_snapshot()
+
+    def status(self) -> RobotStatus:
+        """The phase, and the loop's numbers while there is a loop to read."""
+        return self.status_of(snapshot=self.snapshot())
+
+    def status_of(self, snapshot: anvil.control.Snapshot | None) -> RobotStatus:
+        """The status with the loop's numbers off `snapshot`, read once by a caller that wants it for more."""
+        status = RobotStatus(
+            phase=self.phase,
+            homed=self.homed,
+            sim=self.sim,
+            estoppable=self._estoppable(),
+            up_since=self.up_since,
+            controllers=self.controllers,
+            error=self.error,
+            started_despite=self.started_despite,
+            position_limits=None if self.guards is None else self.guards.position_limits,
+            keep_out=self.keep_out_gaps,
+            collisions=self.collisions,
+        )
+        if snapshot is None:
+            return status
+        status.active = snapshot.active
+        status.rate_hz = snapshot.rate_hz
+        status.achieved_hz = snapshot.achieved_hz
+        status.late_us = snapshot.timing.late_us
+        status.total_us = snapshot.timing.total_us
+        status.most_late_us = snapshot.most_late.late_us
+        status.guards_fired_since_activation = snapshot.guards_fired_since_activation
+        names = snapshot.status_names
+        status.faults = [
+            JointFault(actuator=actuator, arm=arm, joint=joint, status=names[actuator])
+            for actuator, ((arm, joint), fault) in enumerate(zip(self.joints, snapshot.status_faults, strict=False))
+            if fault
+        ]
+        self._report_faults(faults=status.faults)
+        if self.layout is not None:
+            trace = snapshot.trace
+            residuals_m = trace.ik_residual_m if isinstance(trace, anvil.control.EePoseTrace) else None
+            for index, (chain, arm) in enumerate(zip(self.chains, self.layout.arms, strict=True)):
+                pose = chain.fk(q=[snapshot.q[actuator] for actuator in arm.chain_actuators])
+                status.tcp.append(
+                    TcpPose(
+                        position_m=list(pose.position),
+                        orientation=list(pose.orientation),
+                        ik_residual_m=None if residuals_m is None else residuals_m[index],
+                    )
+                )
+        return status
+
+    def _report_faults(self, faults: list[JointFault]) -> None:
+        """Reports and logs each drive fault the first time a status shows it after the robot came up."""
+        for fault in faults:
+            if (fault.actuator, fault.status) in self._faults_reported:
+                continue
+            self._faults_reported.add((fault.actuator, fault.status))
+            logger.warning("%s %s (actuator %d) reports %s", fault.arm, fault.joint, fault.actuator, fault.status)
+            track(
+                event="Hardware Fault",
+                properties={"arm": fault.arm, "joint": fault.joint, "status": fault.status, "sim": self.sim},
+            )
+
+    def active(self) -> str | None:
+        """The active controller right now; `None` is idle."""
+        return self._running().active()
+
+    def settings(self, controller: str) -> Json:
+        """What `controller` is configured with, as the SDK writes it."""
+        return json.loads(self._handle(controller=controller).settings_json())
+
+    def configure(self, controller: str, patch: Json) -> Json:
+        """Merges `patch` over `controller`'s settings and retunes it; the loop runs on them once this returns."""
+        handle = self._handle(controller=controller)
+        merged = merge_patch(target=json.loads(handle.settings_json()), patch=patch)
+        # The guards follow the preferences alone, whatever a tuning edited before they changed carries.
+        merged = _with_guards(settings=merged, guards=self._held_guards())
+        handle.configure_json(settings=json.dumps(merged))
+        self._hub.event(kind="settings", message=f"the {controller} controller was retuned")
+        return merged
+
+    def take_homing(self, workcell: anvil.workcell.WorkcellConfig) -> None:
+        """Has the robot up home through `workcell`'s runs from its next motion, arm by arm by name: a run taught with
+        the arms up is played without bringing them down."""
+        if self.robot_config is None:
+            return
+        homes = {arm.name: arm.description.home for arm in workcell.robot.arms}
+        for arm in self.robot_config.arms:
+            if arm.name in homes:
+                arm.description.home = homes[arm.name]
+
+    def save_settings(self, controller: str) -> anvil.workcell.WorkcellConfig:
+        """Saves what `controller` runs now into the saved workcell's arm descriptions, for its next build."""
+        handle = self._handle(controller=controller)
+        workcell = load_workcell()
+        workcell.robot = handle.tuned_robot(robot=workcell.robot)
+        workcell.save(path=config.WORKCELL_PATH)
+        self._hub.event(kind="settings", message=f"the {controller} controller's tuning was saved into the workcell")
+        return workcell
+
+    def reset_settings(self, controller: str) -> Json:
+        """Retunes `controller` back to what it reported when the robot came up."""
+        handle = self._handle(controller=controller)
+        at_up = _with_guards(settings=json.loads(self._settings_at_up[controller]), guards=self._held_guards())
+        # A reset is of the tuning; engaging or disengaging the followers with it would move them unasked.
+        at_up.pop("engaged", None)
+        handle.configure_json(settings=json.dumps(at_up))
+        self._hub.event(kind="settings", message=f"the {controller} controller was reset to its settings at up")
+        return at_up
+
+    def set_guards(self, guards: Guards) -> None:
+        """Holds every controller with `guards` from the loop's next tick; a no-op while down, since `up` applies the
+        preferences."""
+        held = self.guards
+        if self.runtime is None or held is None or guards == held:
+            return
+        _hold_guards(runtime=self.runtime, controllers=self.controllers, guards=guards)
+        self.guards = guards
+        if guards.position_limits and not held.position_limits:
+            self._hub.event(kind="settings", message="joint limits turned on: every controller holds the arms to them")
+        elif not guards.position_limits and held.position_limits:
+            self._hub.event(
+                kind="settings", message="joint limits turned off: no controller holds a joint to its travel"
+            )
+        if guards.gain_slew_s != held.gain_slew_s:
+            self._hub.event(
+                kind="settings", message=f"every controller's gains now ramp to a retune over {guards.gain_slew_s} s"
+            )
+
+    def set_collisions(self, keep_out: list[anvil.workcell.KeepOutBox] | None, preferences: config.Preferences) -> None:
+        """Takes what happens as the arms close on themselves and on each box as `preferences` set it, over `keep_out`
+        in place of the boxes the robot came up with, `None` keeping them, from the next look; a no-op while down, since
+        `up` reads the saved workcell and the preferences."""
+        workcell, stop = self.workcell, self.collision_stop
+        if workcell is None or stop is None:
+            return
+        if keep_out is not None:
+            workcell.keep_out = keep_out
+        self.collision_preferences = preferences
+        stop.configure(workcell=workcell, **_stop_margins(workcell=workcell, preferences=preferences))
+
+    def _watch(self, clearance: anvil.workcell.Clearance, collision_stop: anvil.control.CollisionStop) -> None:
+        """Starts the watch, which a stop ends."""
+        self._unwatched = threading.Event()
+        threading.Thread(
+            target=self._watch_clearance,
+            kwargs={"clearance": clearance, "collision_stop": collision_stop, "unwatched": self._unwatched},
+            name="clearance",
+            daemon=True,
+        ).start()
+
+    def _watch_clearance(
+        self,
+        clearance: anvil.workcell.Clearance,
+        collision_stop: anvil.control.CollisionStop,
+        unwatched: threading.Event,
+    ) -> None:
+        """While the robot is up: keeps how near the arms stand to each keep-out box, for the page to draw; carries out
+        what each rule asks once the collision stop takes hold of the arms for it; and keeps what the stop holds them
+        for and what each rule that only warns warns of, as the arms come within the margin of a box or of themselves,
+        for the robot's status, buzzing the Quest as each begins. The stop itself is the library's, in every
+        controller."""
+        # When the stop's hold began; `None` while it holds nothing.
+        hold: datetime | None = None
+        # What is warning now, each pair of links or link near a box on its own, so one that never clears hides no
+        # other, and since when. Whatever the arms stand near at the first look is taken as warning, buzzed for only
+        # once it clears and comes back.
+        warning: dict[NearKey, datetime] = {}
+        first_look = True
+        while not unwatched.wait(timeout=CLEARANCE_PERIOD_S):
+            snapshot, workcell = self.snapshot(), self.workcell
+            if snapshot is None or workcell is None or self.phase not in {Phase.UP, Phase.HOMING}:
+                hold, self.collisions = None, []
+                continue
+            gaps = [
+                KeepOutGap(name=keep_out.name, link=nearest.link, distance_m=nearest.distance_m)
+                for keep_out in workcell.keep_out
+                if (nearest := clearance.nearest_to(q=snapshot.q, keep_out=keep_out)) is not None
+            ]
+            self.keep_out_gaps = gaps
+            preferences = self.collision_preferences
+            links = config.link_rules(preferences=preferences)
+            warned = [
+                (keep_out, rule.margin_m)
+                for keep_out in workcell.keep_out
+                if (rule := config.box_rule(preferences=preferences, keep_out=keep_out.name)).action
+                == config.CollisionAction.WARN
+            ]
+            nearness = warn_nearness(
+                clearance=clearance,
+                q=snapshot.q,
+                within_arm_margin_m=_margin_where(rule=links.within_arm, action=config.CollisionAction.WARN),
+                between_arms_margin_m=_margin_where(rule=links.between_arms, action=config.CollisionAction.WARN),
+                boxes=warned,
+            )
+            now = datetime.now(UTC)
+            last_stop = collision_stop.last_stop() or anvil.control.CollisionHold(
+                why="the collision stop held the arms", closing=None
+            )
+            if not collision_stop.holding():
+                hold = None
+            elif hold is None:
+                self._stopped_short(hold=last_stop)
+                hold = now
+            still, entered = still_warning(warning=set(warning), nearness=nearness)
+            if first_look:
+                entered, first_look = [], False
+            warning = {key: warning.get(key, now) for key in still}
+            for _ in entered:
+                self._buzz(cue=anvil.apps.QuestCue.COLLISION_WARNING)
+            closing = last_stop.closing
+            gap = (
+                None
+                if hold is None or closing is None
+                else held_gap(clearance=clearance, q=snapshot.q, closing=closing, workcell=workcell)
+            )
+            held = [] if hold is None else [self._held(hold=last_stop, gap=gap, since=hold)]
+            warned_now = sorted(
+                (nearness[key].near(since=since) for key, since in warning.items()),
+                key=lambda near: near.distance_m,
+            )
+            self.collisions = held + warned_now
+        self.keep_out_gaps, self.collisions = [], []
+
+    def _held(
+        self,
+        hold: anvil.control.CollisionHold,
+        gap: anvil.workcell.NearestPair | anvil.workcell.NearestLink | None,
+        since: datetime,
+    ) -> NearCollision:
+        """What the collision stop holds the arms for, held since `since`, as the robot's status reports it, across
+        `gap` as the watch measured it."""
+        closing = hold.closing
+        points_m = (
+            None
+            if gap is None
+            else (gap.point_a_m, gap.point_b_m)
+            if isinstance(gap, anvil.workcell.NearestPair)
+            else (gap.point_m, gap.box_point_m)
+        )
+        return NearCollision(
+            state=CollisionState.HOLDING,
+            link=None if closing is None else closing.link,
+            other_link=None if closing is None else closing.on_link,
+            keep_out=None if closing is None else closing.keep_out,
+            distance_m=None if gap is None else gap.distance_m,
+            points_m=points_m,
+            margin_m=(
+                config.link_rules(preferences=self.collision_preferences).between_arms.margin_m
+                if closing is None
+                else closing.margin_m
+            ),
+            action=config.CollisionAction.HOLD,
+            since=since,
+            why=hold.why,
+        )
+
+    def _buzz(self, cue: anvil.apps.QuestCue) -> None:
+        """Plays `cue` on the Quest's controllers where the Quest drives, so the operator feels why."""
+        if not isinstance(self.driver, quest.Quest):
+            return
+        try:
+            self.driver.play(cue=cue)
+        except ValueError as refused:
+            logger.warning("the Quest's controllers could not feel the %s: %s", cue, refused)
+
+    def _stopped_short(self, hold: anvil.control.CollisionHold) -> None:
+        """Buzzes the Quest for a hold, which the robot's status says, and ends a replay there, its timeline lost."""
+        self._buzz(cue=anvil.apps.QuestCue.COLLISION_STOP)
+        if isinstance(self.driver, episode_replay.EpisodeReplay):
+            try:
+                self.hold()
+            except ApiError as refused:
+                logger.warning("the collision stop could not end the replay: %s", refused.body.message)
+            self._hub.event(kind="fault", message=f"the replay stopped short: {hold.why}; the arms hold there")
+
+    def burn_in(
+        self,
+        play: Callable[[anvil.control.Runtime, anvil.workcell.RobotConfig], None],
+        abandon: Callable[[str], None],
+    ) -> None:
+        """Hands the robot to a burn-in, on a worker of its own: the driver detached, the arms dehomed to rest first
+        when homed, then `play` under joint_trajectory until it returns, holding the robot all the while, and `joint`
+        holding where it ended after; `abandon`, with why, in place of `play` where the robot never got that far.
+        Refused unless the robot is up."""
+        self._take(allowed=(Phase.UP,), code="no_robot", message="the robot is not up; POST /robot first")
+        self._enter(phase=Phase.BURNING_IN)
+        kwargs = {"play": play, "abandon": abandon}
+        threading.Thread(target=self._burn_in, kwargs=kwargs, name="burn-in", daemon=True).start()
+
+    def _burn_in(
+        self,
+        play: Callable[[anvil.control.Runtime, anvil.workcell.RobotConfig], None],
+        abandon: Callable[[str], None],
+    ) -> None:
+        """The worker a burn-in runs on. Called holding the lock, and releases it."""
+        try:
+            runtime, robot_config = self._running(), self.robot_config
+            try:
+                self._ready_for_burn_in(runtime=runtime, robot_config=robot_config)
+            except Exception as error:
+                abandon(self.error if self.phase == Phase.ESTOPPED and self.error is not None else str(error))
+                raise
+            play(runtime, robot_config)
+            # A run the e-stop ended leaves the robot frozen, not up.
+            if self.phase == Phase.BURNING_IN:
+                runtime.activate(controller=runtime.controller(kind=anvil.control.JointController))
+                self._enter(phase=Phase.UP)
+        except Exception as error:  # noqa: BLE001  whatever stopped the run fails the robot, with its message
+            # The e-stop ends a run by taking its controller, which is no fault.
+            if self.phase != Phase.ESTOPPED:
+                self._fail(error=error)
+        finally:
+            self._lock.release()
+
+    def _ready_for_burn_in(self, runtime: anvil.control.Runtime, robot_config: anvil.workcell.RobotConfig) -> None:
+        """The driver detached and the arms at rest, under joint_trajectory with its gains slewed in."""
+        if self.driver is not None:
+            self._drop_driver()
+        runtime.activate(controller=runtime.controller(kind=anvil.control.JointTrajectoryController))
+        if self.homed:
+            # Not homed from the dehome's start, so one the e-stop freezes partway does not leave the arms homed.
+            self.homed = False
+            dehome = robot_config.dehome_trajectory(from_q=runtime.latest().q)
+            runtime.controller(kind=anvil.control.JointTrajectoryController).play(
+                trajectory=dehome, timeout_s=MOTION_TIMEOUT_S
+            )
+        _wait_for_ramp(runtime=runtime)
+
+    def _move(self, motion: str, trajectory: Callable[..., anvil.workcell.TimedWaypoints], homed: bool) -> None:
+        self._take(allowed=(Phase.UP,), code="no_robot", message="the robot is not up; POST /robot first")
+        self._enter(phase=Phase.HOMING)
+        kwargs = {"motion": motion, "trajectory": trajectory, "homed": homed}
+        threading.Thread(target=self._play, kwargs=kwargs, daemon=True).start()
+
+    def _play(self, motion: str, trajectory: Callable[..., anvil.workcell.TimedWaypoints], homed: bool) -> None:
+        """The worker a motion runs on: `joint_trajectory` for the run, then the attached driver's controller again,
+        told the arms moved under it, or else `joint` holding where the run ended. Reports how `motion` went."""
+        started_at, outcome = time.monotonic(), "failed"
+        try:
+            runtime, robot_config, driver = self._running(), self.robot_config, self.driver
+            if driver is not None:
+                driver.pause()
+            runtime.activate(controller=runtime.controller(kind=anvil.control.JointTrajectoryController))
+            run = trajectory(robot_config=robot_config, q=runtime.latest().q)
+            # A dehome takes the arms out of home from its start, so one the e-stop freezes partway leaves them unhomed.
+            if not homed:
+                self.homed = False
+            try:
+                runtime.controller(kind=anvil.control.JointTrajectoryController).play(
+                    trajectory=run, timeout_s=MOTION_TIMEOUT_S
+                )
+                outcome = "done"
+            except anvil.control.StoppedShortError:
+                # The arms are fine where the stop held them, so the robot stays up, holding there, not homed.
+                homed, outcome = False, "stopped_short"
+                last_stop = None if self.collision_stop is None else self.collision_stop.last_stop()
+                why = "the collision stop held the arms" if last_stop is None else last_stop.why
+                self._hub.event(kind="fault", message=f"the motion stopped short: {why}; the arms hold there")
+            # A motion the e-stop ended leaves the robot frozen, not up.
+            if self.phase != Phase.HOMING:
+                return
+            if driver is None:
+                runtime.activate(controller=runtime.controller(kind=anvil.control.JointController))
+            else:
+                runtime.activate(controller=runtime.controller(kind=driver.kind))
+                driver.reset()
+                driver.resume()
+            self.homed = homed
+            self._enter(phase=Phase.UP)
+        except Exception as error:  # noqa: BLE001  whatever stopped the motion fails the robot, with its message
+            # The e-stop ends a motion by taking its controller, which is no fault.
+            if self.phase != Phase.ESTOPPED:
+                self._fail(error=error)
+        finally:
+            if self.phase == Phase.ESTOPPED:
+                outcome = "estopped"
+            self._lock.release()
+            properties = {"motion": motion, "outcome": outcome, "duration_s": time.monotonic() - started_at}
+            track(event="Homing Finished", properties=properties | {"sim": self.sim})
+
+    def _stop(self, dehome: bool) -> None:
+        """The worker a stop runs on. Called holding the lock, and releases it. An e-stop before it starts disabling
+        the drives, during the dehome say, keeps the robot up, frozen where the arms stopped, for Release or Deactivate
+        to go on from."""
+        runtime, robot_config = self.runtime, self.robot_config
+        estopped = False
+        try:
+            if self.driver is not None:
+                try:
+                    self._drop_driver()
+                except Exception:
+                    logger.exception("detaching the driver before going down failed; going down regardless")
+            if self._recording.recording:
+                try:
+                    self._recording.stop(discard=False)
+                except Exception:
+                    logger.exception("finishing the episode before going down failed; going down regardless")
+            if dehome and self.homed and self.error is None:
+                self._dehome_before_down(runtime=runtime, robot_config=robot_config)
+            with self._estop_lock:
+                estopped = self.phase == Phase.ESTOPPED
+                self._disabling = not estopped
+            if estopped:
+                return
+            self._live.stop()
+            silent = self._silent(runtime=runtime)
+            try:
+                runtime.deactivate()
+            except (ValueError, RuntimeError):
+                logger.exception("idling the loop before going down failed; stopping it regardless")
+            # Joins the loop thread; the hw goes with the runtime, and dropping it disables the drives it reaches.
+            runtime.stop()
+            if silent:
+                message = (
+                    f"{', '.join(silent)} did not answer as the robot went down, so the disable never reached them and"
+                    " they may still be holding with torque on; switch their power off and on"
+                )
+                self._hub.event(kind="fault", message=message)
+        finally:
+            if not estopped:
+                self._unwatched.set()
+                self._down()
+            self._lock.release()
+
+    def _dehome_before_down(self, runtime: anvil.control.Runtime, robot_config: anvil.workcell.RobotConfig) -> None:
+        """Plays the dehome a stop goes down after, which the e-stop may freeze."""
+        self.homed = False
+        try:
+            runtime.activate(controller=runtime.controller(kind=anvil.control.JointTrajectoryController))
+            run = robot_config.dehome_trajectory(from_q=runtime.latest().q)
+            runtime.controller(kind=anvil.control.JointTrajectoryController).play(
+                trajectory=run, timeout_s=MOTION_TIMEOUT_S
+            )
+        except Exception:
+            if self.phase != Phase.ESTOPPED:
+                logger.exception("the dehome before going down failed; going down where the arms are")
+
+    def _down(self) -> None:
+        """Forgets the robot that went down."""
+        self.runtime = self.robot_config = self.layout = self.workcell = None
+        self.controllers, self._settings_at_up, self.aliased, self.joints, self.links = [], {}, [], [], []
+        self.chains = []
+        self.ifindexes = {}
+        self.homed, self.error, self.up_since = False, None, None
+        self.started_despite, self.readiness, self.guards, self.collision_stop = [], None, None, None
+        config.UP_MARKER_PATH.unlink(missing_ok=True)
+        self._disabling = False
+        self._enter(phase=Phase.DOWN)
+
+    def _silent(self, runtime: anvil.control.Runtime) -> list[str]:
+        """Each joint, by arm and name, whose drive was not answering the loop: what going down cannot disable."""
+        try:
+            status_names = runtime.latest().status_names
+        except anvil.control.HwFaultError:
+            return []
+        return [
+            f"{arm} {joint}" for (arm, joint), name in zip(self.joints, status_names, strict=False) if name == SILENT
+        ]
+
+    def _drop_driver(self) -> None:
+        """Detaches the driver, called holding the lock. It is dropped even when detaching raises, since its loop
+        has stopped by then."""
+        driver, module, attached_at = self.driver, self.driver_module, self._driver_attached_at
+        self.driver, self.driver_module, self.driver_options, self._driver_attached_at = None, None, {}, None
+        if module is not None and attached_at is not None:
+            track(
+                event="Driver Detached",
+                properties={"driver": module.NAME, "attached_s": time.monotonic() - attached_at, "sim": self.sim},
+            )
+        if driver is not None:
+            driver.detach()
+            self._recording.event(kind="driver", fields=self.driver_fields())
+            self._hub.event(kind="driver", message="the driver is detached")
+
+    def _fail(self, error: Exception) -> None:
+        """Fails the robot, once: the attached driver stops sending, and every page is told why."""
+        if self.phase == Phase.FAILED:
+            return
+        self.error = f"{error}; bring the robot down (DELETE /robot) and up again to recover"
+        driver = self.driver
+        if driver is not None:
+            driver.pause()
+        # What `anvil` raises is a fault it has said; anything else is a bug here, said with its traceback.
+        traceback = None if isinstance(error, anvil.Error) else error
+        logger.error("the robot failed while %s: %s", self.phase, error, exc_info=traceback)
+        self._hub.event(kind="fault", message=self.error)
+        self._enter(phase=Phase.FAILED)
+
+    def _enter(self, phase: Phase) -> None:
+        self.phase = phase
+        self._hub.event(kind="phase", message=f"the robot is {phase}")
+
+    def _take(self, allowed: tuple[Phase, ...], code: str, message: str) -> None:
+        """Takes the transition lock, refused as busy while another transition holds it, waiting `SETTLING_S` on one
+        whose phase has settled, and refused with `code` unless the robot is in one of the `allowed` phases."""
+        settled = self.phase in {Phase.UP, Phase.DOWN, Phase.ESTOPPED, Phase.FAILED}
+        if not self._lock.acquire(blocking=settled, timeout=SETTLING_S if settled else -1):
+            holder = self._holder or f"the robot is {self.phase}"
+            raise ApiError(status_code=409, code="busy", message=f"{holder}; wait for it to finish")
+        if self.phase not in allowed:
+            self._lock.release()
+            if self.phase == Phase.ESTOPPED:
+                message = self.error or "the robot is e-stopped; Release it first"
+                raise ApiError(status_code=409, code="estopped", message=message)
+            if self.phase == Phase.FAILED:
+                # Whatever was asked, the way on from a fault is down first.
+                message = f"the robot stopped: {self.error}"
+                raise ApiError(status_code=409, code="failed", message=message)
+            raise ApiError(status_code=409, code=code, message=message)
+
+    def _handle(self, controller: str) -> anvil.control.ControllerHandle:
+        """The running robot's handle to the controller named `controller`; a 422 naming the ones it holds."""
+        runtime = self._running()
+        if controller not in self.controllers:
+            message = f"no {controller} controller in this robot; it holds {', '.join(self.controllers)}"
+            raise ApiError(status_code=422, code="refused", message=message)
+        return runtime.controller(kind=CONTROLLERS[controller])
+
+    def _running(self) -> anvil.control.Runtime:
+        runtime = self.runtime
+        if runtime is None:
+            raise ApiError(status_code=409, code="no_robot", message="the robot is not up; POST /robot first")
+        return runtime
+
+    def _held_guards(self) -> Guards:
+        guards = self.guards
+        if guards is None:
+            raise ApiError(status_code=409, code="no_robot", message="the robot is not up; POST /robot first")
+        return guards
+
+
+@dataclass(frozen=True)
+class Nearness:
+    """How near the arms stand to what a rule that only warns watches: `link`, and `other_link` or the box `keep_out`,
+    the gap and its two ends, and the rule's margin."""
+
+    link: str
+    other_link: str | None
+    keep_out: str | None
+    distance_m: float
+    points_m: tuple[tuple[float, float, float], tuple[float, float, float]]
+    margin_m: float
+
+    def near(self, since: datetime) -> NearCollision:
+        """As the robot's status reports it, warning since `since`."""
+        on = self.other_link if self.keep_out is None else f"the keep-out box {self.keep_out}"
+        return NearCollision(
+            state=CollisionState.WARNING,
+            link=self.link,
+            other_link=self.other_link,
+            keep_out=self.keep_out,
+            distance_m=self.distance_m,
+            points_m=self.points_m,
+            margin_m=self.margin_m,
+            action=config.CollisionAction.WARN,
+            since=since,
+            why=f"{self.link} is {self.distance_m * 1000:.0f} mm from {on}"
+            if self.distance_m > 0
+            else f"{self.link} is {-self.distance_m * 1000:.0f} mm inside {on}",
+        )
+
+
+# What a rule that only warns watches: a box by name and one of the robot's links, or `None` and a pair of links.
+type NearKey = tuple[str | None, str]
+
+
+def warn_nearness(
+    clearance: anvil.workcell.Clearance,
+    q: list[float],
+    within_arm_margin_m: float | None,
+    between_arms_margin_m: float | None,
+    boxes: list[tuple[anvil.workcell.KeepOutBox, float]],
+) -> dict[NearKey, Nearness]:
+    """How near the arms at `q` stand, pair by pair and link by link, to what a rule that only warns watches: two links
+    of one arm within `within_arm_margin_m`, a link of one arm and one of another arm or the torso within
+    `between_arms_margin_m`, each `None` where its rule does not warn, and each of `boxes` within its margin. Anything
+    within `CLEAR_BAND_M` past a margin is kept, so a warning goes on until it is cleared."""
+    nearness: dict[NearKey, Nearness] = {}
+    for keep_out, margin_m in boxes:
+        for near in clearance.within_of(q=q, keep_out=keep_out, within_m=margin_m + CLEAR_BAND_M):
+            nearness[keep_out.name, near.link] = Nearness(
+                link=near.link,
+                other_link=None,
+                keep_out=keep_out.name,
+                distance_m=near.distance_m,
+                points_m=(near.point_m, near.box_point_m),
+                margin_m=margin_m,
+            )
+    margins_m = [margin_m for margin_m in (within_arm_margin_m, between_arms_margin_m) if margin_m is not None]
+    if not margins_m:
+        return nearness
+    for pair in clearance.within(q=q, within_m=max(margins_m) + CLEAR_BAND_M):
+        arm = clearance.arm_of(link=pair.link_a)
+        within_arm = arm is not None and arm == clearance.arm_of(link=pair.link_b)
+        margin_m = within_arm_margin_m if within_arm else between_arms_margin_m
+        if margin_m is None or pair.distance_m > margin_m + CLEAR_BAND_M:
+            continue
+        nearness[None, f"{pair.link_a} ~ {pair.link_b}"] = Nearness(
+            link=pair.link_a,
+            other_link=pair.link_b,
+            keep_out=None,
+            distance_m=pair.distance_m,
+            points_m=(pair.point_a_m, pair.point_b_m),
+            margin_m=margin_m,
+        )
+    return nearness
+
+
+def held_gap(
+    clearance: anvil.workcell.Clearance,
+    q: list[float],
+    closing: anvil.control.CollisionClosing,
+    workcell: anvil.workcell.WorkcellConfig,
+) -> anvil.workcell.NearestPair | anvil.workcell.NearestLink | None:
+    """The gap the collision stop held the arms for `closing` across, with the arms at `q`; `None` where it stands
+    more than `HOLD_REACH_M` past the margin."""
+    within_m = closing.margin_m + HOLD_REACH_M
+    if closing.on_link is not None:
+        pairs = clearance.within(q=q, within_m=within_m)
+        return next((pair for pair in pairs if (pair.link_a, pair.link_b) == (closing.link, closing.on_link)), None)
+    boxes = [keep_out for keep_out in workcell.keep_out if keep_out.name == closing.keep_out]
+    links = [link for box in boxes for link in clearance.within_of(q=q, keep_out=box, within_m=within_m)]
+    return next((link for link in links if link.link == closing.link), None)
+
+
+def still_warning[Key](warning: set[Key], nearness: dict[Key, Nearness]) -> tuple[set[Key], list[Key]]:
+    """What is warning after this look, and what came within its margin since the last: each goes on warning until the
+    arms are `CLEAR_BAND_M` past its margin."""
+    entered = [key for key, near in nearness.items() if key not in warning and near.distance_m < near.margin_m]
+    staying = {
+        key for key in warning if key in nearness and nearness[key].distance_m < nearness[key].margin_m + CLEAR_BAND_M
+    }
+    return staying | set(entered), entered
+
+
+def _say_not_up(error: BaseException, elapsed_s: float) -> None:
+    """Logs why the robot did not come up, which otherwise only the page that asked is told: each finding that held a
+    readiness check up, or the refusal; a bug with its traceback."""
+    if isinstance(error, ApiError):
+        held_up = [finding for finding in error.body.findings or [] if finding.holds_up]
+        said = [f"{finding.subject}: {finding.detail} ({finding.severity})" for finding in held_up]
+        reason = "; ".join(said) if said else " ".join(error.body.message.split())
+    # What `anvil` raises is a refusal, as a route maps it.
+    elif isinstance(error, (ValueError, RuntimeError)):
+        reason = str(error)
+    elif isinstance(error, Exception):
+        logger.error("the robot did not come up after %.1f s", elapsed_s, exc_info=error)
+        return
+    else:
+        return
+    logger.warning("the robot did not come up after %.1f s: %s", elapsed_s, reason)
+
+
+def _with_guards(settings: Json, guards: Guards) -> Json:
+    """A controller's settings, as the SDK writes them, with every arm's guards set to `guards`."""
+    for arm_tuning in settings["tuning"]:
+        if arm_tuning is not None:
+            arm_guards = arm_tuning.setdefault("guards", {})
+            arm_guards.setdefault("limits", {})["position"] = guards.position_limits
+            arm_guards["gain_slew_ns"] = round(guards.gain_slew_s * 1e9)
+    return settings
+
+
+def _compose(
+    hw: anvil.hw.SimHw | anvil.hw.DamiaoHw, workcell: anvil.workcell.WorkcellConfig, preferences: config.Preferences
+) -> tuple[anvil.control.Runtime, list[str], anvil.control.CollisionStop]:
+    """The loop over `hw`, holding every controller that can drive the workcell's robot, each held short of a collision
+    by the one stop: the runtime, the controllers' names, and the stop."""
+    robot_config = workcell.robot
+    has_leader = bool(robot_config.arms_where(role=anvil.workcell.Role.LEADER))
+    held = [name for name in CONTROLLERS if has_leader or name != "leader_follower"]
+    collision_stop = anvil.control.CollisionStop(
+        workcell=workcell, **_stop_margins(workcell=workcell, preferences=preferences)
+    )
+    controllers = [CONTROLLERS[name](robot=robot_config, collision_stop=collision_stop) for name in held]
+    return anvil.control.Runtime(hw=hw, controllers=controllers, rate_hz=RATE_HZ), held, collision_stop
+
+
+def _stop_margins(workcell: anvil.workcell.WorkcellConfig, preferences: config.Preferences) -> dict[str, Any]:
+    """The margins the collision stop holds the arms at, as `anvil.control.CollisionStop` takes them: for the robot
+    itself and each of `workcell`'s boxes whose rule holds them, the rest left to the watch or to nothing."""
+    links = config.link_rules(preferences=preferences)
+    return {
+        "within_arm_margin_m": _margin_where(rule=links.within_arm, action=config.CollisionAction.HOLD),
+        "between_arms_margin_m": _margin_where(rule=links.between_arms, action=config.CollisionAction.HOLD),
+        "keep_out_margins_m": {
+            keep_out.name: rule.margin_m
+            for keep_out in workcell.keep_out
+            if (rule := config.box_rule(preferences=preferences, keep_out=keep_out.name)).action
+            == config.CollisionAction.HOLD
+        },
+    }
+
+
+def _margin_where(rule: config.CollisionRule, action: config.CollisionAction) -> float | None:
+    """`rule`'s margin where it does `action`; `None` where it does something else."""
+    return rule.margin_m if rule.action == action else None
+
+
+def _hold_guards(runtime: anvil.control.Runtime, controllers: list[str], guards: Guards) -> None:
+    """Retunes each of `controllers` so it holds the arms with `guards`."""
+    for name in controllers:
+        handle = runtime.controller(kind=CONTROLLERS[name])
+        settings = _with_guards(settings=json.loads(handle.settings_json()), guards=guards)
+        handle.configure_json(settings=json.dumps(settings))
+
+
+def motors(description: anvil.workcell.ArmDescription) -> list[anvil.workcell.JointDescription]:
+    """Every motor of an arm in actuator order: its chain joints, then the gripper the stack drives, where it drives
+    one."""
+    gripper = description.gripper
+    return [*description.joints, *([gripper.joint] if isinstance(gripper, anvil.workcell.Gripper) else [])]
+
+
+def _open_hw(
+    workcell: anvil.workcell.WorkcellConfig, sim: bool
+) -> tuple[anvil.hw.SimHw | anvil.hw.DamiaoHw, anvil.hw.Report | None]:
+    """The hardware the robot comes up on, activated: the sim's, or the drives once the readiness check passes, with
+    its report. Raises the report's findings where it does not."""
+    robot_config = workcell.robot
+    if sim:
+        sim_hw = anvil.hw.SimHw(world=config.SIM_WORLD.world(robot=robot_config))
+        sim_hw.enable()
+        return sim_hw, None
+    # Before the buses are probed: a card off the PCIe bus leaves every link up and every motor silent, and the
+    # readiness check would say so one joint at a time.
+    card = network.can_card()
+    if card is not None and card.lost is not None:
+        raise ApiError(status_code=422, code="can_card_lost", message=card.lost)
+    preferences = config.load_preferences()
+    strict = preferences.strict_start
+    report = anvil.hw.check_readiness(
+        workcell=workcell,
+        configure_buses=True,
+        strict=strict,
+    )
+    if not report.ok:
+        raise ApiError(status_code=422, code="readiness_failed", message=report.summary, findings=report.findings)
+    damiao_hw = anvil.hw.DamiaoHw(buses=anvil.hw.buses(robot=robot_config))
+    try:
+        # Off strict, a drive that will not enable is one of what the robot comes up without.
+        damiao_hw.enable(require_enabled=strict)
+    except BaseException:
+        damiao_hw.close()
+        raise
+    return damiao_hw, report
+
+
+def _wait_for_ramp(runtime: anvil.control.Runtime) -> None:
+    """Blocks until the active controller says every actuator's gains have slewed to its tuning."""
+    deadline_s = time.monotonic() + RAMP_TIMEOUT_S
+    while (trace := runtime.latest().trace) is None or trace.gain_ramp < 1.0:
+        if time.monotonic() > deadline_s:
+            ramp = "no controller active" if trace is None else f"gain_ramp {trace.gain_ramp:.2f}"
+            message = f"the gains did not finish slewing within {RAMP_TIMEOUT_S} s ({ramp})"
+            raise TimeoutError(message)
+        time.sleep(POLL_S)

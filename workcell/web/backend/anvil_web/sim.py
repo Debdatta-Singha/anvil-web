@@ -1,0 +1,59 @@
+"""The sim a robot comes up in when the sim is chosen: a world per robot, each set up as the robot is first wanted in
+it, by Activate or by its cameras, which watch it before anything drives it, in the scene the operator chose, and
+closed as the hardware is chosen."""
+
+import threading
+from collections.abc import Callable
+
+import anvil.sim
+import anvil.workcell
+
+
+def offered_scenes() -> list[str]:
+    """The scenes the page offers to stand the robot in: every one the sim ships but a stand's own, which choosing none
+    already stands a robot on a stand in."""
+    return [scene for scene in anvil.sim.scenes() if scene not in set(anvil.workcell.Stand)]
+
+
+class Sim:
+    """The world each robot the page brings up stands in, on the server at an address or on one of its own."""
+
+    def __init__(self, address: str | None, scene: Callable[[], str | None]) -> None:
+        self.address = address
+        """The server every world is set up on, `"host:port"`, or `None` for one each world starts for itself."""
+        self._scene = scene
+        self._lock = threading.Lock()
+        self._world: anvil.sim.World | None = None
+        self._world_scene: str | None = None
+
+    def world(self, robot: anvil.workcell.RobotConfig) -> anvil.sim.World:
+        """The world `robot` stands in: the one already set up for it, or a new one in place of another robot's, in
+        the scene chosen now."""
+        with self._lock:
+            if self._world is None or self._world.robot.to_json() != robot.to_json():
+                if self._world is not None:
+                    self._world.close()
+                self._world_scene = self._scene()
+                self._world = anvil.sim.World(robot=robot, address=self.address, scene=self._world_scene)
+            return self._world
+
+    def follow(self, robot: anvil.workcell.RobotConfig) -> bool:
+        """Sets up a world standing `robot` in the scene chosen now, in place of one that stands another robot, its
+        lift at another height among them, or another scene, so whatever watches the sim sees it at once; whether it
+        did. Sets none up where none stands."""
+        with self._lock:
+            if self._world is None or (
+                self._world_scene == self._scene() and self._world.robot.to_json() == robot.to_json()
+            ):
+                return False
+            self._world.close()
+            self._world_scene = self._scene()
+            self._world = anvil.sim.World(robot=robot, address=self.address, scene=self._world_scene)
+            return True
+
+    def close(self) -> None:
+        """Closes the world, and with it a server it started once nothing drives it."""
+        with self._lock:
+            if self._world is not None:
+                self._world.close()
+                self._world = None

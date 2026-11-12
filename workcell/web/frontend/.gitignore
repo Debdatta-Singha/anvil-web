@@ -1,0 +1,4 @@
+node_modules/
+dist/
+# What `pnpm gen:api` dumps from the backend on its way to src/api/schema.ts, which is the committed one.
+openapi.json

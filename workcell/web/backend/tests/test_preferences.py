@@ -1,0 +1,269 @@
+"""The backend's preferences over HTTP, the Quest's configuration it keeps, and what it sees of the box's network."""
+
+import json
+import tempfile
+import threading
+from pathlib import Path
+
+import anvil.apps
+import pytest
+from fastapi import Request
+from fastapi.testclient import TestClient
+
+from anvil_web import app, config, network
+from anvil_web.models import NetworkInterface
+
+QUEST_CONFIG = "/api/v1/quest/config"
+# A preferences file of each shape the format has saved, oldest first by name, `01-v5.json` and on: what
+# `changed_preferences` makes, as a release saved it.
+SAVED = Path(__file__).parent / "saved"
+# Changes made at once, each to a key of its own.
+CONCURRENT_CHANGES = 20
+# A change from the box's own screen, for a route called with no HTTP around it.
+BOX_REQUEST = Request(scope={"type": "http", "client": ("127.0.0.1", 50000), "headers": [(b"host", b"localhost:8000")]})
+
+
+def test_a_preferences_patch_leaves_what_it_does_not_name(client: TestClient) -> None:
+    client.post("/api/v1/sessions", json={"name": "folds"})
+    assert client.put("/api/v1/annotation-presets", json=[{"key": "phase"}]).status_code == 200
+    patched = client.patch("/api/v1/preferences", json={"setup_guide": {"hidden": True}})
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["setup_guide"] == {"completed": [], "hidden": True}
+    assert patched.json()["pinned_session"] == "folds"
+    for wrong in (
+        {"driver": "nope"},
+        {"no_such_field": True},
+        {"setup_guide": {"hiden": True}},
+        {"annotation_presets": None},
+        {"episodes_root": ""},
+        {"pinned_session": "../folds"},
+    ):
+        refused = client.patch("/api/v1/preferences", json=wrong)
+        assert refused.status_code in {404, 422}, (wrong, refused.text)
+    assert client.get("/api/v1/preferences").json() == patched.json()
+
+
+def test_the_quest_bindings_are_edited_with_no_robot_up_and_kept_by_family(client: TestClient) -> None:
+    view = client.get(QUEST_CONFIG).json()
+    assert (view["family"], view["attached"]) == ("openyam", False)
+    assert set(view["config"]["bindings"]) == set(view["buttons"])
+    assert {"record_start", "record_stop", "rehome", "switch_profile"} <= set(view["actions"])
+
+    patched = client.patch(QUEST_CONFIG, json={"bindings": {"right_a": "toggle_velocity", "right_b": "toggle_rigid"}})
+    assert patched.status_code == 200, patched.text
+    bindings = client.get(QUEST_CONFIG).json()["config"]["bindings"]
+    assert (bindings["right_a"], bindings["right_b"]) == ("toggle_velocity", "toggle_rigid")
+    assert bindings["left_y"] == "rehome", "a merge-patch leaves the other buttons"
+    refused = client.patch(QUEST_CONFIG, json={"bindings": {"left_trigger": "rehome"}})
+    assert refused.status_code == 422, refused.text
+    assert "no button on a Quest controller" in refused.json()["message"]
+    refused = client.patch(QUEST_CONFIG, json={"position_scale": 50.0})
+    assert refused.status_code == 422, refused.text
+    assert client.get(QUEST_CONFIG).json()["config"]["position_scale"] == 1.0, "a refused one is not kept"
+
+
+def test_the_network_the_box_sees_is_reported(client: TestClient) -> None:
+    reply = client.get("/api/v1/system/network")
+    assert reply.status_code == 200, reply.text
+    network = reply.json()
+    assert isinstance(network["internet"], bool)
+    assert all(interface["kind"] in {"wifi", "ethernet", "can", "virtual"} for interface in network["interfaces"])
+    assert [one["name"] for one in network["interfaces"] if one["default_route"]] == (
+        [network["default_route"]] if network["default_route"] else []
+    )
+
+
+def test_the_page_is_opened_at_the_wifi_address_before_a_cable_and_never_a_tunnels(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def link(name: str, kind: str, addresses: list[str], up: bool = True) -> NetworkInterface:
+        return NetworkInterface(name=name, kind=kind, up=up, addresses=addresses, ssid=None, default_route=False)
+
+    monkeypatch.setattr(
+        network,
+        "_interfaces",
+        lambda: [
+            link(name="enp1", kind="ethernet", addresses=["10.0.0.5"]),
+            link(name="tailscale0", kind="virtual", addresses=["100.67.153.36"]),
+            link(name="wlp1", kind="wifi", addresses=["192.168.0.31", "fd00::31"]),
+            link(name="enp2", kind="ethernet", addresses=["10.0.1.5"], up=False),
+        ],
+    )
+    assert network.page_urls(port=8000) == ["http://192.168.0.31:8000", "http://10.0.0.5:8000"]
+
+
+def test_preferences_that_are_not_json_are_set_aside_by_the_next_save_and_the_defaults_hold(client: TestClient) -> None:
+    config.PREFERENCES_PATH.write_text('{"driver": "quest", "strict_')
+    assert client.get("/api/v1/preferences").json() == config.Preferences().model_dump(mode="json")
+    assert config.PREFERENCES_PATH.read_text() == '{"driver": "quest", "strict_', "a read leaves the file"
+    patched = client.patch("/api/v1/preferences", json={"strict_start": True})
+    assert patched.status_code == 200, patched.text
+    assert config.UNREADABLE_PREFERENCES_PATH.read_text() == '{"driver": "quest", "strict_'
+    assert config.load_preferences().strict_start
+
+
+@pytest.mark.usefixtures("client")
+def test_preferences_changed_at_once_each_keep_the_others() -> None:
+    threads = [
+        threading.Thread(
+            target=app.patch_preferences, kwargs={"patch": {"options": {f"key{index}": index}}, "request": BOX_REQUEST}
+        )
+        for index in range(CONCURRENT_CHANGES)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert config.load_preferences().options == {f"key{index}": index for index in range(CONCURRENT_CHANGES)}
+
+
+def test_preferences_save_only_what_differs_from_the_defaults_and_ones_a_newer_release_saved_are_kept() -> None:
+    """What a rollback finds: preferences of a release it does not know are neither misread nor lost; a save keeps
+    them aside, where that release finds them."""
+    config.PREFERENCES_PATH.unlink(missing_ok=True)
+    config.update_preferences(change=lambda preferences: preferences.model_copy(update={"auto_compress": True}))
+    saved = json.loads(config.PREFERENCES_PATH.read_text())
+    assert saved == {"version": config.PREFERENCES_VERSION, "saved_by": config.SAVED_BY, "auto_compress": True}
+
+    newer = config.PREFERENCES_VERSION + 1
+    config.PREFERENCES_PATH.write_text(json.dumps(saved | {"version": newer}))
+    assert not config.load_preferences().auto_compress, "the defaults hold"
+    config.update_preferences(change=lambda preferences: preferences.model_copy(update={"strict_start": True}))
+    assert json.loads(config.PREFERENCES_PATH.with_suffix(f".json.v{newer}").read_text())["auto_compress"]
+    assert config.load_preferences().strict_start
+
+
+def test_a_field_this_release_cannot_read_or_does_not_know_is_kept_through_a_save_until_it_is_changed() -> None:
+    """A newer release's choice for a field, or a field of its own: the default holds here, and the file still says it
+    when that release runs again."""
+    config.PREFERENCES_PATH.parent.mkdir(parents=True, exist_ok=True)
+    newer = {"version": config.PREFERENCES_VERSION, "health_window": "5m", "auto_compress": True, "fleet_name": "lab"}
+    config.PREFERENCES_PATH.write_text(json.dumps(newer))
+    preferences = config.load_preferences()
+    assert (preferences.health_window, preferences.auto_compress) == (config.HealthWindow.EPISODE, True)
+
+    config.update_preferences(change=lambda preferences: preferences.model_copy(update={"strict_start": True}))
+    assert json.loads(config.PREFERENCES_PATH.read_text()) == newer | {
+        "saved_by": config.SAVED_BY,
+        "strict_start": True,
+    }
+    config.update_preferences(
+        change=lambda preferences: preferences.model_copy(update={"health_window": config.HealthWindow.LAST_60_S})
+    )
+    assert json.loads(config.PREFERENCES_PATH.read_text())["health_window"] == "60s"
+    assert json.loads(config.REPLACED_PREFERENCES_PATH.read_text()) == {"health_window": "5m"}, "never just lost"
+
+
+def changed_preferences() -> config.Preferences:
+    """Preferences with each thing an operator chooses chosen, every value one a default is unlikely ever to become: a
+    driver and its options, where episodes go and the session pinned, the setup guide's progress, the Quest's
+    configuration and the keyboard's each edited, the force feedback turned on, the robot's start and limits, a
+    collision rule and a keep-out box's, a slower gain slew, a tuning profile, an annotation, the alpha features, a
+    glove's calibration, the 3D view's overlays and camera views, the cameras kept to the box, the health window and the
+    sim's scene. A version 5 file holds the first of those, up to the annotation."""
+    quest_config = anvil.apps.QuestConfig.shipped(family="openyam")
+    quest_config.position_scale = 1.7
+    keyboard_config = anvil.apps.KeyboardConfig()
+    keyboard_config.speed_mps = 0.17
+    shipped_quest = json.loads(anvil.apps.QuestConfig.shipped(family="openyam").to_json())
+    shipped_keyboard = json.loads(anvil.apps.KeyboardConfig().to_json())
+    return config.Preferences(
+        driver="quest",
+        options={"arm": "left"},
+        episodes_root=Path("/data/anvil-episodes"),
+        pinned_session="picks",
+        setup_guide=config.SetupGuide(completed=["arms", "cameras"]),
+        quest_configs={
+            "openyam": config.differences(shipped=shipped_quest, kept=json.loads(quest_config.to_json())),
+        },
+        keyboard_config=config.differences(shipped=shipped_keyboard, kept=json.loads(keyboard_config.to_json())),
+        force_feedback={"enabled": True},
+        strict_start=True,
+        position_limits=False,
+        self_collision=config.CollisionRule(action=config.CollisionAction.WARN, margin_m=0.03),
+        keep_out_rules={
+            "table": config.CollisionRule(
+                action=config.CollisionAction.WARN, margin_m=0.02, color="#aa3300", group="bench"
+            )
+        },
+        gain_slew_s=2.5,
+        tuning=config.TuningStore(
+            profiles=[config.TuningProfile(id=2, name="soft", controller="joint", arm_preset=1)],
+            arm_presets=[
+                config.ArmPreset(
+                    id=1,
+                    name="soft",
+                    controller="joint",
+                    arms=[
+                        config.ArmKindGains(
+                            variant="openyam/v2", role="follower", joints=[config.Gains(kp=20.0, kd=1.0)] * 6
+                        )
+                    ],
+                )
+            ],
+            next_id=3,
+            active={"joint": 2},
+        ),
+        annotation_presets=config.AnnotationPresets(
+            presets=[config.AnnotationPreset(id=1, key="phase", value="grasp")], next_id=2
+        ),
+        auto_compress=True,
+        collision_avoidance=True,
+        lerobot_export=True,
+        udcap_gloves=True,
+        glove_calibrations={"left": config.GloveCalibration(flat=[0.1] * 12, bent=[0.9] * 12)},
+        view_reach_envelope=True,
+        view_tint=config.Tint.TEMPERATURE,
+        view_frustums={"head": False},
+        cameras_on_box_only=True,
+        health_window=config.HealthWindow.LAST_10_S,
+        sim_scene="fruit_bowl",
+    )
+
+
+def _saved_files() -> list[Path]:
+    return sorted(SAVED.iterdir())
+
+
+def test_every_preferences_file_a_release_saved_reads_as_it_was_saved() -> None:
+    """Version 5 saved every field, defaults included, which read as not set, so a default changed since reaches
+    them."""
+    config.PREFERENCES_PATH.parent.mkdir(parents=True, exist_ok=True)
+    for saved in _saved_files():
+        config.PREFERENCES_PATH.write_text(saved.read_text())
+        preferences = config.load_preferences()
+        assert (preferences.driver, preferences.auto_compress, preferences.health_window) == (
+            "quest",
+            True,
+            config.HealthWindow.LAST_10_S,
+        ), saved.name
+        assert preferences.setup_guide.completed == ["arms", "cameras"]
+        assert preferences.keep_out_rules["table"].action == config.CollisionAction.WARN
+        assert preferences.annotation_presets.presets[0].value == "grasp"
+        assert preferences.tuning.profiles[0].name == "soft"
+        assert preferences.tuning.arm_presets[0].arms[0].joints[0].kp == pytest.approx(20.0)
+        config.update_preferences(change=lambda preferences: preferences)
+        resaved = json.loads(config.PREFERENCES_PATH.read_text())
+        assert {"view_target_ghost", "port", "sim"}.isdisjoint(resaved), f"{saved.name}'s defaults stayed"
+
+
+def _shape(text: str) -> dict[str, object]:
+    """A preferences file's fields but the release that saved it, which is no part of its shape."""
+    return {name: value for name, value in json.loads(text).items() if name != config.SAVED_BY_KEY}
+
+
+def test_the_newest_preferences_file_is_what_this_release_saves() -> None:
+    newest = _saved_files()[-1]
+    config.PREFERENCES_PATH.unlink(missing_ok=True)
+    config.update_preferences(change=lambda _: changed_preferences())
+    saved = config.PREFERENCES_PATH.read_text()
+    if _shape(text=saved) != _shape(text=newest.read_text()):
+        follows = Path(tempfile.gettempdir()) / "anvil-saved-preferences.json"
+        follows.write_text(saved)
+        message = (
+            f"what the preferences save is no longer tests/saved/{newest.name}. If that is meant, keep {newest.name} "
+            f"and add {follows} to tests/saved as the next file; and if a file a release saved would no longer read as "
+            "it meant, add the step that reads it"
+        )
+        raise AssertionError(message)
+    assert config.load_preferences() == changed_preferences(), "it changed through the file"

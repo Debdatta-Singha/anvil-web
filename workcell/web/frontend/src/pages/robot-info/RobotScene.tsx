@@ -1,0 +1,308 @@
+import { LocateFixed } from 'lucide-react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
+
+import { cameraStream, type Frame } from '@/api/cameras'
+import { call, client } from '@/api/client'
+import type { NearCollision } from '@/api/collisions'
+import type { Health, UrdfJoint } from '@/api/motors'
+import type { MountChange, PlacedMount } from '@/api/placement'
+import { useTopic, type StateData } from '@/api/stream'
+import { driverStatusOf } from '@/api/teleop'
+import { Button } from '@/components/ui/Button'
+
+import type { FrustumCamera } from './cameraFrustums'
+import type { Tone } from './clearance'
+import type { DrawnBox, EditMode, KeepOutBox } from './keepOutScene'
+import { wornHead } from './operator'
+import { PlacementScene, type PlaceMode } from './placementScene'
+import type { ReachEnvelope } from './reachCloud'
+import type { ArmLabel, SceneView } from './scene'
+import { sharesOf, actuatorLimitsOf, type Tint } from './tint'
+import { useViewFrames } from './useViewFrames'
+
+/** What the 3D view draws over the robot, each its own switch in Settings. */
+export interface Overlays {
+  tint: Tint
+  clampFlash: boolean
+  targetGhost: boolean
+  gripperTrails: boolean
+}
+
+// How often the operator is redrawn: the headset sends at its display rate, far more than a figure needs.
+const OPERATOR_RATE_HZ = 30
+// How long the operator has, once Reset is pressed on the screen, to turn and face the way the robot does, seconds.
+const RESET_COUNTDOWN_S = 3
+// How often a camera's image on its frustum is refreshed: enough to see it live, a fraction of what the camera sends.
+const FRUSTUM_IMAGE_RATE_HZ = 5
+// A frustum's image is decoded no wider than this, pixels: it is drawn a few centimeters across.
+const FRUSTUM_IMAGE_WIDTH_PX = 320
+
+/**
+ * The robot drawn from its URDF, posed by `state` and tinted by each actuator's health; a tap on a joint selects its
+ * actuator. Each of `overlays` switched on draws off the same `state`: the links tinted by how near each motor stands
+ * to the limit `tint` names, a flash on each joint a guard or a limit clamps, the commanded pose while a controller is
+ * active, and a trail behind each of `tcpLinks`.
+ * Each of `collisions` lights the links it names, with a line across its gap. The workcell's keep-out boxes stand
+ * around it, each in its color and tone; with `editing`, a tap on one selects it,
+ * and its handles drag it as `mode` says. With `placing`, each unit stands at its mount and the selected one's handles
+ * slide or turn it. With `operator`, the Quest's operator stands across from it; with `reach`,
+ * where each follower's gripper can reach, fetched once per URDF. Each of `cameras` draws its field of view on its
+ * link, its live image on the far plane. The meshes are fetched once per mount and revalidated by the browser.
+ */
+export default function RobotScene({
+  urdf,
+  joints,
+  labels,
+  state,
+  overlays,
+  tcpLinks,
+  health,
+  selected,
+  onSelect,
+  keepOut,
+  editing,
+  placing,
+  operator,
+  reach,
+  cameras,
+  collisions,
+}: {
+  urdf: string
+  joints: UrdfJoint[]
+  labels: ArmLabel[]
+  state: StateData | undefined
+  overlays: Overlays
+  tcpLinks: string[] | undefined
+  health: Map<number, Health>
+  selected: number | null
+  onSelect: (actuator: number | null) => void
+  keepOut: { boxes: DrawnBox[]; tones: Map<string, Tone> }
+  editing?: {
+    selectedBox: string | null
+    mode: EditMode
+    onSelectBox: (name: string | null) => void
+    onMoveBox: (box: KeepOutBox) => void
+  }
+  placing?: {
+    mounts: PlacedMount[]
+    selected: string | null
+    mode: PlaceMode
+    onPlace: (mount: MountChange) => void
+    onPick: (prefix: string | null) => void
+  }
+  operator: boolean
+  reach: boolean
+  cameras: FrustumCamera[]
+  collisions?: NearCollision[]
+}) {
+  const selectedBox = editing?.selectedBox ?? null
+  const mode = editing?.mode ?? 'translate'
+  const container = useRef<HTMLDivElement>(null)
+  const scene = useRef<PlacementScene | null>(null)
+  // Where the operator left the camera, so a scene built again after a save looks where they were looking.
+  const view = useRef<SceneView | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [envelope, setEnvelope] = useState<ReachEnvelope | null>(null)
+  const frames = useViewFrames(scene)
+  // What the scene reads from its callbacks, which outlive the render that made them.
+  const latest = useRef({
+    state,
+    health,
+    selected,
+    onSelect,
+    keepOut,
+    selectedBox,
+    mode,
+    editing,
+    placing,
+    cameras,
+  })
+  useLayoutEffect(() => {
+    latest.current = { state, health, selected, onSelect, keepOut, selectedBox, mode, editing, placing, cameras }
+  })
+
+  useEffect(() => {
+    if (container.current === null) return
+    const built = new PlacementScene(
+      container.current,
+      (actuator) => latest.current.onSelect(actuator),
+      (name) => latest.current.editing?.onSelectBox(name),
+      (box) => latest.current.editing?.onMoveBox(box),
+      (mount) => latest.current.placing?.onPlace(mount),
+      (prefix) => latest.current.placing?.onPick(prefix)
+    )
+    scene.current = built
+    if (view.current) built.keepView(view.current)
+    built.showFrames(frames.current)
+    const shown = latest.current
+    built.showKeepOut(shown.keepOut.boxes, shown.keepOut.tones, shown.selectedBox, shown.mode)
+    built.load(urdf, joints, labels, () => {
+      setLoading(false)
+      built.tint(latest.current.health, latest.current.selected)
+    })
+    built.showCameras(latest.current.cameras)
+    const placed = latest.current.placing
+    if (placed) built.showMounts(placed.mounts, placed.selected, placed.mode)
+    if (latest.current.state) built.pose(latest.current.state.q)
+    return () => {
+      view.current = built.view()
+      built.dispose()
+      scene.current = null
+    }
+  }, [urdf, joints, labels, frames])
+
+  useEffect(() => {
+    if (!reach) return
+    let current = true
+    call(client.GET('/api/v1/workcell/reach-envelope')).then(
+      (fetched) => current && setEnvelope(fetched),
+      () => current && setEnvelope(null)
+    )
+    return () => {
+      current = false
+    }
+  }, [urdf, reach])
+
+  // After the scene is built, so a scene built again draws it too.
+  useEffect(() => {
+    scene.current?.showReach(reach ? envelope : null)
+  }, [reach, envelope, urdf, joints, labels])
+
+  const { tint, clampFlash, targetGhost, gripperTrails } = overlays
+  const limits = useMemo(() => actuatorLimitsOf(joints), [joints])
+  // The actuators clamped since activation as the last message had them, so one clamped between two messages flashes
+  // too; `null` until a message has said, so what clamped before the page opened does not flash.
+  const clampedBefore = useRef<Set<number> | null>(null)
+  useEffect(() => {
+    const built = scene.current
+    if (built === null) return
+    if (state) built.pose(state.q)
+    built.showShares(state ? sharesOf(tint, state, limits) : null)
+    if (clampFlash && state) {
+      const since = state.clamped_since_activation
+      const before = clampedBefore.current ?? new Set(since)
+      built.flash([...state.clamped, ...since.filter((actuator) => !before.has(actuator))], performance.now())
+      clampedBefore.current = new Set(since)
+    } else built.flash(null, performance.now())
+    // With no controller active nothing is commanded, whatever the last command's positions were.
+    built.showGhost(targetGhost && state?.active ? state.q_commanded : null)
+    // After the pose, so each gripper is where this message has it.
+    built.trace(gripperTrails && state && tcpLinks ? tcpLinks : null)
+  }, [state, tint, limits, clampFlash, targetGhost, gripperTrails, tcpLinks, loading])
+
+  useEffect(() => {
+    scene.current?.tint(health, selected)
+  }, [health, selected])
+
+  useEffect(() => {
+    scene.current?.showKeepOut(keepOut.boxes, keepOut.tones, selectedBox, mode)
+  }, [keepOut, selectedBox, mode])
+
+  useEffect(() => {
+    scene.current?.showCameras(cameras)
+  }, [cameras])
+
+  // Once the meshes are in, whose materials it lights.
+  useEffect(() => {
+    if (!loading) scene.current?.showCollisions(collisions ?? [])
+  }, [collisions, loading])
+
+  const { mounts, selected: selectedMount, mode: placeMode } = placing ?? {}
+  useEffect(() => {
+    if (mounts !== undefined) scene.current?.showMounts(mounts, selectedMount ?? null, placeMode ?? 'translate')
+  }, [mounts, selectedMount, placeMode])
+
+  return (
+    <div ref={container} className="relative size-full overflow-hidden">
+      {operator && !loading && <OperatorFeed scene={scene} />}
+      {!loading && cameras.map((camera) => <CameraFeed key={camera.name} scene={scene} camera={camera.name} />)}
+      {loading && (
+        <span className="absolute inset-x-0 bottom-3 text-center text-sm text-muted">Loading the robot's meshes…</span>
+      )}
+    </div>
+  )
+}
+
+/**
+ * The Quest driver's newest reading of the operator, handed to the scene as it comes; the figure goes with this. While
+ * it is drawn, Reset counts down long enough to turn from the screen to face the way the robot does, then stands the
+ * figure beside the robot again from where the operator is then.
+ */
+function OperatorFeed({ scene }: { scene: RefObject<PlacementScene | null> }) {
+  const driver = driverStatusOf(useTopic('driver', OPERATOR_RATE_HZ)?.data)
+  const operator = driver?.kind === 'quest' ? driver.status.operator : null
+  const [countdown, setCountdown] = useState<number | null>(null)
+  useEffect(() => {
+    scene.current?.showOperator(operator)
+  }, [scene, operator])
+  useEffect(() => () => scene.current?.showOperator(null), [scene])
+  useEffect(() => {
+    if (countdown === null) return
+    const tick = setTimeout(() => {
+      if (countdown > 1) setCountdown(countdown - 1)
+      else {
+        scene.current?.recenterOperator()
+        setCountdown(null)
+      }
+    }, 1000)
+    return () => clearTimeout(tick)
+  }, [scene, countdown])
+  if (wornHead(operator) === null) return null
+  return (
+    <Button
+      size="sm"
+      className="absolute bottom-2.5 left-26 z-10 bg-card/85"
+      disabled={countdown !== null}
+      onClick={() => setCountdown(RESET_COUNTDOWN_S)}
+      title="Stands the operator beside the robot again: press, then face the way the robot faces before the count ends"
+    >
+      <LocateFixed className="size-4" />
+      {countdown === null ? 'Reset operator' : `Face the robot's way… ${countdown}`}
+    </Button>
+  )
+}
+
+/**
+ * One camera's frames, a few a second, decoded newest-wins and handed to the scene for its frustum: a frame that
+ * arrives while the last is still decoding replaces any waiting.
+ */
+function CameraFeed({ scene, camera }: { scene: RefObject<PlacementScene | null>; camera: string }) {
+  useEffect(() => {
+    let decoding = false
+    let waiting: Frame | null = null
+    let stopped = false
+
+    async function decode(frame: Frame) {
+      decoding = true
+      const { width_px: width, height_px: height } = frame.header
+      const scale = Math.min(1, FRUSTUM_IMAGE_WIDTH_PX / width)
+      try {
+        const image = await createImageBitmap(new Blob([frame.jpeg], { type: 'image/jpeg' }), {
+          resizeWidth: Math.max(1, Math.round(width * scale)),
+          resizeHeight: Math.max(1, Math.round(height * scale)),
+        })
+        if (stopped || scene.current === null) image.close()
+        else scene.current.showCameraImage(camera, image)
+      } catch {
+        // A frame that will not decode leaves the last one shown.
+      }
+      decoding = false
+      const next = waiting
+      waiting = null
+      if (next !== null && !stopped) void decode(next)
+    }
+
+    const unsubscribe = cameraStream.subscribe(camera, FRUSTUM_IMAGE_RATE_HZ, {
+      frame: (frame) => {
+        if (decoding) waiting = frame
+        else void decode(frame)
+      },
+      error: () => undefined,
+    })
+    return () => {
+      stopped = true
+      unsubscribe()
+    }
+  }, [scene, camera])
+  return null
+}

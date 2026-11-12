@@ -1,0 +1,224 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+
+import { call, client, type Schemas } from '@/api/client'
+import {
+  presets as fetchPresets,
+  presetControl,
+  FAMILY_ORDER,
+  keepExternalGrippers,
+  savedWorkcell,
+  type ArmWire,
+  type CameraConfig,
+  type Control,
+  type Mode,
+  type Preset,
+  type RemoteController,
+  type WorkcellWire,
+} from '@/api/workcell'
+import { useAction } from '@/lib/useAction'
+
+type Report = Schemas['Report']
+
+/** What the fit check of one candidate came to: the readiness report, or why the backend would not run it. */
+type CheckResult = { report: Report } | { refused: unknown }
+
+// The presets, fetched once per page load: they are compiled into the SDK and do not change while it runs.
+let presetsOnce: Promise<Preset[]> | null = null
+
+/** Every preset the SDK ships, fetched once per page load; asked again after a failure. */
+export function sharedPresets(): Promise<Preset[]> {
+  presetsOnce ??= fetchPresets().catch((error: unknown) => {
+    presetsOnce = null
+    throw error
+  })
+  return presetsOnce
+}
+
+/**
+ * A robot and a control, which name a preset, whether Activate brings it up in the sim or on the hardware and the scene
+ * the sim stands it in, checked against the hardware while the robot is down, and applied by saving that preset as the
+ * workcell with the saved cameras, the control as the driver offered first, the scene for the next Activate, and
+ * switching to the sim or the hardware where `currentSim` is the other. `armsOf` places the preset's arms on this host's links first; without it they keep the preset's buses. No
+ * check is asked of a preset `heldFor` holds, whose arms are not placed yet, nor in the sim, which has no motors.
+ */
+export function useModeChoice({
+  current,
+  initial,
+  currentSim,
+  initialSim,
+  saved,
+  robotDown,
+  armsOf,
+  heldFor,
+}: {
+  current: Mode | null
+  initial: { robot: string | null; control: Control; remote?: RemoteController | null } | null
+  currentSim: boolean
+  initialSim: boolean
+  saved: WorkcellWire | null
+  robotDown: boolean
+  armsOf?: (preset: Preset) => ArmWire[]
+  heldFor?: (preset: Preset) => boolean
+}) {
+  const [presets, setPresets] = useState<Preset[] | null>(null)
+  const [loadError, setLoadError] = useState<unknown>(null)
+  const [robot, setRobot] = useState<string | null>(initial?.robot ?? null)
+  const [control, setControl] = useState<Control>(initial?.control ?? 'quest')
+  const [remote, setRemote] = useState<RemoteController>(initial?.remote ?? 'ee_pose')
+  const [sim, setSim] = useState(initialSim)
+  // The scenes the sim offers, and the one chosen: `null` is the robot's stand's; `undefined` until read.
+  const [scenes, setScenes] = useState<string[]>([])
+  const [currentScene, setCurrentScene] = useState<string | null | undefined>(undefined)
+  const [scene, setScene] = useState<string | null>(null)
+  const [checks, setChecks] = useState<Record<string, CheckResult>>({})
+  // The preset whose check is under way: one at a time, since the backend holds the robot down for each.
+  const inFlight = useRef<string | null>(null)
+  const apply = useAction()
+
+  useEffect(() => {
+    sharedPresets().then(setPresets, setLoadError)
+    call(client.GET('/api/v1/robot/sim/scenes')).then(setScenes, () => setScenes([]))
+    call(client.GET('/api/v1/preferences')).then(
+      (preferences) => {
+        setCurrentScene(preferences.sim_scene ?? null)
+        setScene(preferences.sim_scene ?? null)
+      },
+      () => setCurrentScene(null)
+    )
+  }, [])
+
+  // By family, then the newest version first, so with nothing detected the first robot is the newest of the first family.
+  const robots = useMemo(() => {
+    const byRobot = new Map<string, Mode>()
+    for (const preset of presets ?? []) byRobot.set(preset.mode.robot, preset.mode)
+    const rank = (family: string) =>
+      FAMILY_ORDER.includes(family) ? FAMILY_ORDER.indexOf(family) : FAMILY_ORDER.length
+    return [...byRobot.values()].sort(
+      (a, b) => rank(a.family) - rank(b.family) || b.version - a.version || a.followers - b.followers
+    )
+  }, [presets])
+
+  const chosenRobot = robot ?? robots[0]?.robot ?? null
+  const presetOf = (robotKey: string | null, controlId: Control) =>
+    presets?.find((preset) => preset.mode.robot === robotKey && preset.mode.control === presetControl(controlId))
+  const preset = presetOf(chosenRobot, control)
+  const placedArms = preset && armsOf ? armsOf(preset) : preset?.wire.robot.arms
+  const arms = placedArms && keepExternalGrippers(placedArms, saved)
+  const placed = preset && arms ? { ...preset.wire, robot: { ...preset.wire.robot, arms } } : null
+  // The saved cameras stay, as an external gripper does: a mode is the arms and how they are driven, not what looks at
+  // them or what someone bolted on.
+  const candidate = placed ? { ...placed, cameras: saved?.cameras ?? placed.cameras } : null
+  // A check is of the preset with its arms where they were placed, so moving one asks again.
+  const key = preset && arms ? `${preset.name} ${JSON.stringify(arms.map(busOf))}` : null
+  const unchanged =
+    current !== null &&
+    sim === currentSim &&
+    (!sim || scene === currentScene) &&
+    current.robot === chosenRobot &&
+    current.control === control &&
+    (control !== 'remote' || current.remote === remote) &&
+    (armsOf === undefined || JSON.stringify(saved?.robot.arms.map(busOf)) === JSON.stringify(arms?.map(busOf)))
+  const result = key === null ? undefined : checks[key]
+  const held = !sim && preset !== undefined && heldFor !== undefined && heldFor(preset)
+
+  useEffect(() => {
+    if (key === null || !candidate || !robotDown || sim || held || key in checks || inFlight.current !== null) return
+    const name = key
+    inFlight.current = name
+    const done = (checked: CheckResult) => {
+      inFlight.current = null
+      setChecks((results) => ({ ...results, [name]: checked }))
+    }
+    call(client.POST('/api/v1/workcell/check', { body: candidate })).then(
+      (report) => done({ report }),
+      (refused: unknown) => done({ refused })
+    )
+    // `candidate` is rebuilt every render; `key` says when it is a different one.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, robotDown, sim, held, checks])
+
+  function recheck() {
+    if (key === null) return
+    setChecks((results) => {
+      const rest = { ...results }
+      delete rest[key]
+      return rest
+    })
+  }
+
+  /** Saves the chosen mode; whether it was saved, else `apply.error` says why not. */
+  async function applyMode(): Promise<boolean> {
+    if (!placed || !preset) return false
+    return apply.run('apply', async () => {
+      // First, so a robot brought up meanwhile refuses the whole mode rather than half of it.
+      if (sim !== currentSim) await call(client.PUT('/api/v1/robot/sim', { body: { sim } }))
+      // Read again rather than taken from when the page loaded, so cameras set up since are what is kept.
+      const kept = ((await savedWorkcell())?.cameras ?? placed.cameras) as CameraConfig[]
+      const links = await call(
+        client.GET('/api/v1/workcell/presets/{name}/camera-links', { params: { path: { name: preset.name } } })
+      )
+      const cameras = camerasFor(kept, links)
+      await call(client.PUT('/api/v1/workcell', { body: { ...placed, cameras } }))
+      // A driver's options are its own: switching drivers starts the new one on its defaults, but for the remote
+      // driver's, which say which controller it commands.
+      const patch =
+        control === 'remote'
+          ? { driver: control, options: { controller: remote } }
+          : current?.control === control
+            ? { driver: control }
+            : { driver: control, options: null }
+      // Only in the sim, and then as chosen, so the hardware chosen keeps the scene the sim last stood the robot in.
+      const sceneChange = sim && scene !== currentScene ? { sim_scene: scene } : {}
+      await call(client.PATCH('/api/v1/preferences', { body: { ...patch, ...sceneChange } }))
+      if (sim) setCurrentScene(scene)
+    })
+  }
+
+  const checking = robotDown && !sim && !held && key !== null && result === undefined
+  const failed = !sim && result !== undefined && 'report' in result && !result.report.ok
+
+  return {
+    presets,
+    loadError,
+    robots,
+    chosenRobot,
+    setRobot,
+    control,
+    setControl,
+    remote,
+    setRemote,
+    sim,
+    setSim,
+    scenes,
+    scene,
+    setScene,
+    presetOf,
+    preset,
+    unchanged,
+    result,
+    held,
+    checking,
+    failed,
+    recheck,
+    apply,
+    applyMode,
+  }
+}
+
+export type ModeChoice = ReturnType<typeof useModeChoice>
+
+/**
+ * The cameras kept across a change of robot to one whose camera links are `links`: one on a link the new robot lacks
+ * stays on its device, on no link, and one the sim rendered from that link, on no device, goes with it.
+ */
+export function camerasFor(cameras: CameraConfig[], links: string[]): CameraConfig[] {
+  return cameras.flatMap((camera) => {
+    if (camera.link === null || links.includes(camera.link)) return [camera]
+    return camera.device === '' ? [] : [{ ...camera, link: null }]
+  })
+}
+
+/** What of an arm saving it changes: its name, the bus it is declared on and whether someone put it there. */
+function busOf(arm: ArmWire) {
+  return [arm.name, arm.bus, arm.bus_overridden ?? false]
+}

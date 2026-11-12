@@ -1,0 +1,213 @@
+/* The web app's look over Material's: its fonts, its tokens from web/frontend/src/index.css, its flat cards. */
+
+@font-face {
+  font-family: 'Geist';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url('fonts/geist-latin-wght-normal.woff2') format('woff2-variations');
+}
+
+@font-face {
+  font-family: 'Geist Mono';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url('fonts/geist-mono-latin-wght-normal.woff2') format('woff2-variations');
+}
+
+:root {
+  --anvil-ink: #0a0a0a;
+  --anvil-ink-2: #2e2e2d;
+  --anvil-muted: #5e5e5b;
+  --anvil-subtle: #8f8f8b;
+  --anvil-surface: #f4f4f2;
+  --anvil-surface-2: #efefed;
+  --anvil-card: #ffffff;
+  --anvil-line: #e3e3e0;
+  --anvil-accent: #ff5b1a;
+
+  --md-text-font: 'Geist';
+  --md-code-font: 'Geist Mono';
+  --md-primary-fg-color: var(--anvil-card);
+  --md-primary-fg-color--light: var(--anvil-card);
+  --md-primary-fg-color--dark: var(--anvil-ink);
+  --md-primary-bg-color: var(--anvil-ink);
+  --md-primary-bg-color--light: var(--anvil-muted);
+  --md-accent-fg-color: var(--anvil-accent);
+  --md-accent-fg-color--transparent: #ff5b1a1a;
+  --md-default-bg-color: var(--anvil-surface);
+  --md-default-fg-color: var(--anvil-ink);
+  --md-default-fg-color--light: var(--anvil-muted);
+  --md-default-fg-color--lighter: var(--anvil-subtle);
+  --md-default-fg-color--lightest: var(--anvil-line);
+  --md-typeset-color: var(--anvil-ink-2);
+  --md-typeset-a-color: var(--anvil-ink);
+  --md-code-bg-color: var(--anvil-surface-2);
+  --md-code-fg-color: var(--anvil-ink);
+  --md-typeset-table-color: var(--anvil-line);
+  --md-footer-bg-color: var(--anvil-card);
+  --md-footer-bg-color--dark: var(--anvil-surface);
+  --md-footer-fg-color: var(--anvil-ink);
+  --md-footer-fg-color--light: var(--anvil-muted);
+  --md-footer-fg-color--lighter: var(--anvil-subtle);
+}
+
+/* A step up from Material's sizes, which read small on the box's screen and in the web app's frame. */
+html {
+  font-size: 137.5%;
+}
+
+@media screen and (min-width: 100em) {
+  html {
+    font-size: 150%;
+  }
+}
+
+body {
+  -webkit-font-smoothing: antialiased;
+}
+
+/* The header as the web app's bar: white, a hairline under it, the wordmark bold and tight. */
+.md-header {
+  border-bottom: 1px solid var(--anvil-line);
+  box-shadow: none;
+}
+
+.md-header--shadow {
+  box-shadow: none;
+}
+
+.md-header__topic:first-child {
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  font-size: 1.1rem;
+}
+
+.md-header__button.md-logo img {
+  height: 1.6rem;
+}
+
+.md-search__form {
+  background-color: var(--anvil-surface);
+  border-radius: 10px;
+}
+
+.md-search__form:hover {
+  background-color: var(--anvil-surface-2);
+}
+
+/* The page's content on a card, as every panel of the web app is. */
+.md-content__inner {
+  background: var(--anvil-card);
+  border-radius: 20px;
+  padding: 1.6rem 2rem 2rem;
+  margin-top: 1.2rem;
+}
+
+.md-content__inner::before {
+  display: none;
+}
+
+.md-typeset h1 {
+  color: var(--anvil-ink);
+  font-weight: 700;
+  letter-spacing: -0.03em;
+}
+
+.md-typeset h2,
+.md-typeset h3 {
+  color: var(--anvil-ink);
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.md-typeset a {
+  text-decoration: underline;
+  text-decoration-color: var(--anvil-line);
+  text-underline-offset: 3px;
+}
+
+.md-typeset a:hover,
+.md-typeset a:focus {
+  color: var(--anvil-accent);
+  text-decoration-color: currentColor;
+}
+
+.md-typeset code {
+  border-radius: 6px;
+}
+
+.md-typeset pre > code {
+  border-radius: 14px;
+}
+
+/* The nav: the section chosen inked, as Settings marks its section. */
+.md-nav__item .md-nav__link--active {
+  color: var(--anvil-ink);
+  font-weight: 650;
+}
+
+.md-nav__link:hover,
+.md-nav__link:focus {
+  color: var(--anvil-accent);
+}
+
+.md-nav__title {
+  color: var(--anvil-muted);
+  font-size: 0.65rem;
+  font-weight: 650;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+/* Tables, the reference's parameters among them, flat with hairlines. */
+.md-typeset table:not([class]) {
+  border: 1px solid var(--anvil-line);
+  border-radius: 14px;
+  box-shadow: none;
+  font-size: 0.75rem;
+}
+
+.md-typeset table:not([class]) th {
+  background: var(--anvil-surface);
+  color: var(--anvil-muted);
+  font-weight: 650;
+}
+
+.md-typeset .admonition,
+.md-typeset details {
+  border-width: 1px;
+  border-radius: 14px;
+  box-shadow: none;
+  font-size: 0.75rem;
+}
+
+/* The reference: each class or call's heading in mono, its signature on the surface. */
+.md-typeset .doc-heading code {
+  background: none;
+  font-weight: 650;
+}
+
+.md-typeset .doc-signature {
+  border-radius: 14px;
+}
+
+.md-typeset .doc-object {
+  border-top: 1px solid var(--anvil-line);
+  padding-top: 0.4rem;
+}
+
+.md-typeset .doc-label {
+  border-radius: 6px;
+}
+
+/* Inside the web app's Developer page, whose own bar already says what this is: the header keeps only its search. */
+.anvil-embedded .md-header__button.md-logo,
+.anvil-embedded .md-header__title {
+  visibility: hidden;
+}
+
+.anvil-embedded .md-footer {
+  display: none;
+}

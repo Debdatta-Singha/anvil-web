@@ -1,0 +1,36 @@
+"""The drivers: what feeds the active controller while the robot is up, one module each.
+
+A driver module states its `NAME`, its `TITLE`, its `Options`, why it cannot run on a workcell (`fits`), what it
+waits on before it is attached (`preconditions`), and `attach`, which hands back the running `Driver`, given the
+headset to take the Quest's manager from. Attaching moves nothing; detaching hands the arms
+back to `joint`, holding where they are.
+
+What the operator asks of the robot through a driver, a headset button asking for a rehome or a recording, goes on
+the requests queue as the action's name. The backend does those on the routes' own path; a driver never does.
+"""
+
+from typing import Any, Protocol
+
+from . import episode_replay, floating, keyboard, leader_follower, quest, remote
+
+DRIVERS = {module.NAME: module for module in (quest, leader_follower, remote, episode_replay, keyboard, floating)}
+
+
+class Driver(Protocol):
+    """A driver attached to the robot."""
+
+    kind: type
+    """The controller class it drives through, made active again after a motion pauses it."""
+
+    def detach(self) -> None:
+        """Stops driving and hands the arms to `joint`."""
+
+    def pause(self) -> None:
+        """Stops sending commands until `resume`, while something else moves the arms; returns once none will go."""
+
+    def resume(self) -> None: ...
+
+    def reset(self) -> None:
+        """Takes in that something else moved the arms since the driver last drove them."""
+
+    def status(self) -> dict[str, Any]: ...
