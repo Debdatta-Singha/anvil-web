@@ -132,7 +132,9 @@ export function NoticeBell() {
               </button>
             )}
           </div>
-          {notices.length === 0 && <p className="px-4 py-6 text-center text-sm text-muted">Nothing off-nominal.</p>}
+          {notices.length === 0 && (
+            <p className="px-4 py-6 text-center text-sm text-muted">All clear: nothing needs your attention.</p>
+          )}
           <div className="overflow-y-auto">
             {notices.map((notice) => (
               <DropdownMenu.Item

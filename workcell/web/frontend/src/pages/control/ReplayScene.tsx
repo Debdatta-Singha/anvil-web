@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import type { UrdfJoint } from '@/api/motors'
+import { Loading } from '@/components/Loading'
 import { Scene, type ArmLabel } from '@/pages/robot-info/scene'
 import { useViewFrames } from '@/pages/robot-info/useViewFrames'
 
@@ -44,9 +45,7 @@ export default function ReplayScene({
 
   return (
     <div ref={container} className="relative size-full overflow-hidden">
-      {loading && (
-        <span className="absolute inset-x-0 bottom-3 text-center text-sm text-muted">Loading the robot's meshes…</span>
-      )}
+      {loading && <Loading label="Loading the robot's meshes…" className="pointer-events-none absolute inset-0" />}
     </div>
   )
 }

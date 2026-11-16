@@ -56,7 +56,7 @@ function useHardwareRows(run: number, robot: RobotStatus | undefined, saved: Wor
     call(client.GET('/api/v1/hardware')).then(
       (report) => answer(canRows(report, saved)),
       (refused: unknown) =>
-        answer([{ ...RUNNING_CAN, state: 'fail', result: 'Not checked', lines: [errorText(refused)] }])
+        answer([{ ...RUNNING_CAN, state: 'warn', result: 'Not checked', lines: [errorText(refused)] }])
     )
     return () => {
       stale = true
@@ -88,7 +88,7 @@ function useCameraRow(run: number, saved: WorkcellWire | null): CheckRow {
     }
     void (async () => {
       const devices = await call(client.GET('/api/v1/cameras/devices')).catch(() => [])
-      const devicesLine = `Video devices on this box: ${devices.map((device) => device.name || device.device).join(', ') || 'none'}`
+      const devicesLine = `Video devices on this machine: ${devices.map((device) => device.name || device.device).join(', ') || 'none'}`
       if (wanted.length === 0) {
         const help = 'The workcell names no camera, so teleop shows and records none.'
         show({ ...CAMERAS_ROW, state: 'pass', result: 'None in the workcell', lines: [devicesLine], help })
@@ -102,7 +102,7 @@ function useCameraRow(run: number, saved: WorkcellWire | null): CheckRow {
         const help = 'Check each camera’s cable, then re-run the checks.'
         show({
           ...CAMERAS_ROW,
-          state: 'fail',
+          state: 'warn',
           result: 'Did not open',
           lines: [errorText(refused), devicesLine],
           help,
@@ -111,8 +111,8 @@ function useCameraRow(run: number, saved: WorkcellWire | null): CheckRow {
       }
       const chips = wanted.map((camera): Chip => {
         const status = open.find((candidate) => candidate.name === camera.name)
-        if (status === undefined) return { label: camera.name, detail: 'not open', state: 'fail' }
-        if (status.error !== null) return { label: camera.name, detail: status.error, state: 'fail' }
+        if (status === undefined) return { label: camera.name, detail: 'not open', state: 'warn' }
+        if (status.error !== null) return { label: camera.name, detail: status.error, state: 'warn' }
         return {
           label: camera.name,
           detail: `${status.role} · ${status.width_px}×${status.height_px} @ ${status.fps}`,
@@ -120,10 +120,10 @@ function useCameraRow(run: number, saved: WorkcellWire | null): CheckRow {
         }
       })
       const openCount = chips.filter((chip) => chip.state === 'pass').length
-      const state = openCount === wanted.length ? 'pass' : 'fail'
+      const state = openCount === wanted.length ? 'pass' : 'warn'
       show({ ...CAMERAS_ROW, state, result: `${openCount} of ${wanted.length} open`, chips, lines: [] })
     })().catch((refused: unknown) =>
-      show({ ...CAMERAS_ROW, state: 'fail', result: 'Not checked', lines: [errorText(refused)] })
+      show({ ...CAMERAS_ROW, state: 'warn', result: 'Not checked', lines: [errorText(refused)] })
     )
     return () => {
       stale = true

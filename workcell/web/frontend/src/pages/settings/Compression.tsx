@@ -39,8 +39,8 @@ export function Compression() {
             </span>
             <p className="max-w-150 text-sm leading-5 text-muted">
               Compression re-encodes an episode&rsquo;s cameras as H.264 video, a fraction of their size, and replaces
-              the recording on the box. It is lossy: the original frames are gone for good. It runs only while the robot
-              is idle and pauses when you record, drive or home it.
+              the recording on the machine. It is lossy: the original frames are gone for good. It runs only while the
+              robot is idle and pauses when you record, drive or home it.
             </p>
             <div className="mt-1">
               <SetUp what="ffmpeg" />

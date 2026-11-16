@@ -3,13 +3,18 @@ import { useState, type ReactNode } from 'react'
 
 import { keyLabel, keysFor } from '@/api/keyboard'
 import { ErrorNote } from '@/components/ErrorNote'
+import { FullscreenToggle } from '@/components/Fullscreen'
+import { useSteady } from '@/lib/useSteady'
 import { cn } from '@/lib/utils'
+import { useRobotRun } from '@/components/robotRunContext'
 import { armLabel } from '@/pages/robot-info/data'
 
 import type { Drive } from './drive'
 import { DriveControls } from './DriveControls'
 import type { Glance } from './glance'
 
+// How long a line about what to do stays before the next replaces it: long enough to read.
+const STEADY_MS = 1500
 // Where the browser keeps whether the key legend is open, for the next visit.
 const LEGEND_KEY = 'anvil.drive.keys'
 
@@ -51,14 +56,15 @@ function keepLegend(open: boolean): void {
 /**
  * What rides over a view the keyboard driver drives in: the arms to pick from, what the driven one is doing, the
  * on-screen controls, and the keys that do the same, in a legend that opens on asking, `hint` under its keys. `beside`
- * rides after the Keys button, and `corner` top right, above the driven arm's readout. In full screen, the top right
- * is left to the way back.
+ * rides after the Keys button, `corner` top right beside the way in and out of full screen, and `gizmo`, the world's
+ * axes, bottom left as in every view, above the controls there while they show. In full screen, the top is left to the robot's controls.
  */
 export function DriveOverlay({
   glance,
   drive,
   fullscreen,
   corner,
+  gizmo,
   beside,
   hint,
 }: {
@@ -66,11 +72,25 @@ export function DriveOverlay({
   drive: Drive
   fullscreen: boolean
   corner?: ReactNode
+  gizmo?: ReactNode
   beside?: ReactNode
   hint?: string
 }) {
   const { robot, saved } = glance
   const { status, config, keys, down, send, stopKeys } = drive
+  const { run } = useRobotRun()
+  const phase = robot?.phase
+  // What to do before the controls are on, in the operator's words, held long enough to read.
+  const waiting = useSteady(
+    (run !== null && run.failed === null) || phase === 'starting' || phase === 'homing'
+      ? 'Getting the robot ready…'
+      : phase !== 'up'
+        ? 'Activate the robot to drive it from here'
+        : robot?.homed === false
+          ? 'Home the robot to drive it from here'
+          : 'Return to home pose to drive from here',
+    STEADY_MS
+  )
   const [legend, setLegend] = useState(readLegend)
   const arms = status?.arms ?? []
   const driven = arms.find((arm) => arm.name === status?.driven)
@@ -79,17 +99,13 @@ export function DriveOverlay({
     <>
       <div
         className={cn(
-          'pointer-events-none absolute top-3 left-3 z-20 flex flex-wrap items-start justify-between gap-2',
-          fullscreen ? 'right-16' : 'right-3'
+          'pointer-events-none absolute right-3 left-3 z-20 flex flex-wrap items-start justify-between gap-2',
+          fullscreen ? 'top-16' : 'top-3'
         )}
       >
         <div className="flex flex-col items-start gap-2">
           {status === null ? (
-            <span className="rounded-sm bg-card/90 px-2.5 py-1.5 text-sm text-muted">
-              {robot?.phase !== 'up'
-                ? 'Activate the robot to drive it from here'
-                : 'The keyboard driver is not attached'}
-            </span>
+            <span className="rounded-sm bg-card/90 px-2.5 py-1.5 text-sm text-muted">{waiting}</span>
           ) : (
             <div className="pointer-events-auto flex flex-wrap gap-1.5">
               {arms.map((arm, index) => (
@@ -140,7 +156,10 @@ export function DriveOverlay({
         </div>
 
         <div className="ml-auto flex flex-col items-end gap-1.5 font-mono text-xs">
-          {corner}
+          <span className="flex items-center gap-1.5 font-sans">
+            {corner}
+            <FullscreenToggle />
+          </span>
           {driven !== undefined && (
             <span className="rounded-sm bg-card/90 px-2.5 py-1">
               {(driven.speed_mps * 100).toFixed(1)} cm/s · grip {((driven.grip_m ?? 0) * 1000).toFixed(0)} mm
@@ -167,8 +186,10 @@ export function DriveOverlay({
           onAxes={drive.setAxes}
           onHold={drive.holdKey}
           onPress={(key) => send({ pressed: [key] })}
+          gizmo={gizmo}
         />
       )}
+      {(status === null || config === null) && <div className="absolute bottom-3 left-3 z-20">{gizmo}</div>}
       {drive.error !== null && (
         <div className="absolute inset-x-3 bottom-3 z-40">
           <ErrorNote error={drive.error} />

@@ -15,6 +15,29 @@ import { Trail } from './trail'
 
 // Where the URDF's mesh filenames resolve: `GET /workcell/urdf/files/{filename}`, the meshes the SDK carries.
 const MESHES = '/api/v1/workcell/urdf/files/'
+// Each mesh read once per page load and kept, so a robot drawn again, or another of the same arms, draws at once: a mesh
+// changes only with an update, which reloads the page.
+THREE.Cache.enabled = true
+
+// Each OBJ mesh parsed once per page load, every robot drawn after taking a copy that shares its geometry: parsing
+// them is most of what drawing a robot again costs.
+const objs = new Map<string, Promise<THREE.Group>>()
+
+/** The OBJ at `url`, parsed, its normals faceted as urdf-loader draws an STL rather than the CAD's smooth ones. */
+function parsedObj(url: string): Promise<THREE.Group> {
+  let parsed = objs.get(url)
+  if (parsed === undefined) {
+    parsed = new OBJLoader().loadAsync(url).then((group) => {
+      group.traverse((part) => {
+        if (part instanceof THREE.Mesh) (part.geometry as THREE.BufferGeometry).computeVertexNormals()
+      })
+      return group
+    })
+    parsed.catch(() => objs.delete(url))
+    objs.set(url, parsed)
+  }
+  return parsed
+}
 // The touch screen draws at its own density; a laptop's retina screen is held to this, since every pose redraws.
 const MAX_PIXEL_RATIO = 1.5
 // A tap moves the pointer less than this, in CSS pixels; more is the view being turned.
@@ -40,8 +63,7 @@ const PLAIN_TONES: Record<string, number> = {
   anodized_black: PLAIN_DARK,
   dark_60: PLAIN_DARK,
 }
-// An actuator whose drive faults or stops replying is drawn in this, over any selection, with a ball of it on its
-// joint, drawn through whatever hides it, so which cable to check shows from any angle.
+// An actuator whose drive faults or stops replying is drawn in this, over any selection.
 const SICK = 0xe0141e
 const TINTS: Record<Health, number | null> = {
   ok: null,
@@ -50,7 +72,6 @@ const TINTS: Record<Health, number | null> = {
   fault: SICK,
   unreachable: SICK,
 }
-const SICK_BALL_M = 0.035
 const SELECTED = 0xff5b1a
 // A link turns toward this as its motor nears the limit the tint measures.
 const STRAINED = new THREE.Color(0xe02424)
@@ -201,11 +222,6 @@ export class Scene {
   private tinted = ''
   private actuatorHealth = new Map<number, Health>()
   private selectedActuator: number | null = null
-  private readonly sickBalls = new Map<number, THREE.Mesh>()
-  private readonly sickBall = {
-    geometry: new THREE.SphereGeometry(SICK_BALL_M, 24, 16),
-    material: new THREE.MeshBasicMaterial({ color: SICK, depthTest: false, transparent: true, opacity: 0.85 }),
-  }
   // How near each actuator stands to the limit the tint measures, in steps of `SHARE_STEPS`.
   private readonly shareSteps = new Map<number, number>()
   // When each actuator was last seen clamped, `performance.now()` ms, and how bright it glows now, in `FLASH_STEPS`.
@@ -256,7 +272,7 @@ export class Scene {
     this.frames = new Frames(container)
     this.scene.add(this.frames.group)
     this.gizmo = new ViewGizmo((direction) => this.lookAlong(direction))
-    this.placeGizmo('bottom-1.5 left-1.5')
+    this.gizmo.element.setAttribute('class', 'group absolute bottom-1.5 left-1.5 z-10 select-none')
     container.append(this.gizmo.element)
     // A drag takes the view from a turn the gizmo started.
     this.controls.addEventListener('start', () => cancelAnimationFrame(this.turning))
@@ -282,19 +298,21 @@ export class Scene {
         defaultMeshLoader(url, meshManager, material, drawn)
         return
       }
-      new OBJLoader(meshManager).load(
-        url,
-        (group) => {
+      // Counted by the manager as urdf-loader's own loads are, so it says when every mesh is in, parsed or kept.
+      meshManager.itemStart(url)
+      parsedObj(url).then(
+        (parsed) => {
+          const group = parsed.clone()
           group.traverse((part) => {
-            if (!(part instanceof THREE.Mesh)) return
-            part.material = material
-            // Faceted, as urdf-loader draws an STL, rather than the CAD's smooth normals
-            ;(part.geometry as THREE.BufferGeometry).computeVertexNormals()
+            if (part instanceof THREE.Mesh) part.material = material
           })
           drawn(group)
+          meshManager.itemEnd(url)
         },
-        undefined,
-        (error) => drawn(new THREE.Group(), error instanceof Error ? error : new Error(String(error)))
+        (error: unknown) => {
+          drawn(new THREE.Group(), error instanceof Error ? error : new Error(String(error)))
+          meshManager.itemEnd(url)
+        }
       )
     }
     manager.onLoad = () => {
@@ -349,7 +367,6 @@ export class Scene {
     this.tinted = tinted
     this.actuatorHealth = health
     this.selectedActuator = selected
-    this.markSick()
     this.paint()
   }
 
@@ -519,8 +536,6 @@ export class Scene {
     cancelAnimationFrame(this.frame)
     // Out of the scene they are not reached by the walk below; the ghost's geometry is the robot's, disposed with it.
     this.ghost?.material.dispose()
-    this.sickBall.geometry.dispose()
-    this.sickBall.material.dispose()
     this.clearTrails()
     this.clearGaps()
     this.frustums.dispose()
@@ -603,9 +618,10 @@ export class Scene {
     })
   }
 
-  /** Stands the gizmo where the Tailwind `classes` put it, for a view whose own controls take its corner. */
-  protected placeGizmo(classes: string): void {
-    this.gizmo.element.setAttribute('class', `group absolute z-10 select-none ${classes}`)
+  /** Moves the gizmo into `host`, for a view whose own controls take its corner and say where it goes instead. */
+  mountGizmo(host: HTMLElement): void {
+    this.gizmo.element.setAttribute('class', 'group pointer-events-auto select-none')
+    host.append(this.gizmo.element)
   }
 
   /** Draws the coordinate frames `shown` asks for, now or once the robot is in. */
@@ -700,24 +716,6 @@ export class Scene {
     this.render()
   }
 
-  /** A ball on the first joint of each actuator whose drive faults or stops replying, and none on any other. */
-  private markSick(): void {
-    for (const [actuator, ofActuator] of this.actuatorJoints) {
-      const sick = TINTS[this.actuatorHealth.get(actuator) ?? 'off'] !== null
-      const ball = this.sickBalls.get(actuator)
-      if (sick && ball === undefined) {
-        const added = new THREE.Mesh(this.sickBall.geometry, this.sickBall.material)
-        added.renderOrder = 1
-        added.userData.sickBall = true
-        ;(this.gripperBodies.get(actuator) ?? ofActuator[0]?.joint)?.add(added)
-        this.sickBalls.set(actuator, added)
-      } else if (!sick && ball !== undefined) {
-        ball.removeFromParent()
-        this.sickBalls.delete(actuator)
-      }
-    }
-  }
-
   /** Every mesh material on the link `name`, down to the next joint; none for `null` or a link the URDF lacks. */
   private linkMaterials(name: string | null): THREE.Material[] {
     const link = name === null ? undefined : this.robot?.links[name]
@@ -767,12 +765,9 @@ export class Scene {
       polygonOffsetUnits: 1,
     })
     const copy = robot.clone()
-    const balls: THREE.Object3D[] = []
     copy.traverse((object) => {
-      if (object.userData.sickBall === true) balls.push(object)
-      else if (object instanceof THREE.Mesh) object.material = material
+      if (object instanceof THREE.Mesh) object.material = material
     })
-    for (const ball of balls) ball.removeFromParent()
     const specs = [...this.actuatorJoints.values()].flat().map(({ spec }) => spec)
     return { robot: copy, joints: actuatorJointsOf(copy, specs), material }
   }

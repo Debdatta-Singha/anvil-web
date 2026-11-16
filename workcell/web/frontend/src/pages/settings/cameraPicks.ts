@@ -187,3 +187,9 @@ export async function saveCameras(saved: WorkcellWire, picks: CameraPick[]): Pro
   const cameras = camerasOf(picks, (device) => modes[device] ?? defaultMode([]))
   await call(client.PUT('/api/v1/workcell', { body: { ...saved, cameras } }))
 }
+
+/** A camera on each of `links`, as the sim renders them: what the robot carries, seen as a real one would be. */
+export function simCameras(links: string[]): CameraConfig[] {
+  const picks = initialPicks([], [], links).map((pick) => ({ ...pick, included: true }))
+  return camerasOf(picks, () => defaultMode([]))
+}

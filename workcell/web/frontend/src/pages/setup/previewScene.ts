@@ -44,12 +44,16 @@ export class PreviewScene extends Scene {
     this.scene.add(this.world)
   }
 
-  /** Draws the table under the robot as it stands now, its top at the robot's lowest point. */
-  showTable(): void {
+  /**
+   * Draws the table under the robot as it stands now, its top at the robot's lowest point and its edge just behind the
+   * bases of `axes`, each an arm's first joint, as arms clamped at the edge stand; behind the whole robot without one.
+   */
+  showTable(axes: string[]): void {
     const box = this.urdfBox()
     if (box === null) return
     this.tableTopZ = box.min.z
-    const edgeX = box.min.x - EDGE_GAP_M
+    const bases = this.urdfBox(this.baseOf(axes))
+    const edgeX = (bases ?? box).min.x - EDGE_GAP_M
     const width = box.max.y - box.min.y + 2 * TABLE_SIDE_M
     const centerY = (box.max.y + box.min.y) / 2
     const top = new THREE.Mesh(
@@ -112,13 +116,7 @@ export class PreviewScene extends Scene {
    * base sits shows wherever the arm lies over it.
    */
   markBase(axes: string[]): void {
-    const base = new Set<THREE.Object3D>()
-    for (const name of axes) {
-      const link = this.robot?.joints[name]?.parent
-      for (const child of link?.children ?? []) {
-        if (!(child as URDFJoint).isURDFJoint) child.traverse((object) => base.add(object))
-      }
-    }
+    const base = this.baseOf(axes)
     this.robot?.traverse((object) => {
       if (!(object instanceof THREE.Mesh)) return
       const [first] = [object.material].flat() as THREE.MeshPhongMaterial[]
@@ -156,11 +154,25 @@ export class PreviewScene extends Scene {
     super.dispose()
   }
 
-  /** The robot's bounding box in the URDF's frame, `null` before it has a mesh. */
-  private urdfBox(): THREE.Box3 | null {
+  /** What each of `axes` turns on, the arm's base: the link's own meshes, not the arm past its joints. */
+  private baseOf(axes: string[]): Set<THREE.Object3D> {
+    const base = new Set<THREE.Object3D>()
+    for (const name of axes) {
+      const link = this.robot?.joints[name]?.parent
+      for (const child of link?.children ?? []) {
+        if (!(child as URDFJoint).isURDFJoint) child.traverse((object) => base.add(object))
+      }
+    }
+    return base
+  }
+
+  /** The bounding box of `only`'s meshes, else the whole robot's, in the URDF's frame; `null` with no mesh. */
+  private urdfBox(only?: Set<THREE.Object3D>): THREE.Box3 | null {
     if (this.robot === null) return null
     this.scene.updateMatrixWorld(true)
-    const box = new THREE.Box3().setFromObject(this.robot)
+    const box = new THREE.Box3()
+    if (only === undefined) box.setFromObject(this.robot)
+    else for (const object of only) if (object instanceof THREE.Mesh) box.expandByObject(object, false)
     return box.isEmpty() ? null : box.applyMatrix4(this.world.matrixWorld.clone().invert())
   }
 

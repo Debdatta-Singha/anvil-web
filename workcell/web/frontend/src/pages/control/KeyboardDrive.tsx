@@ -1,9 +1,9 @@
-import { LoaderCircle } from 'lucide-react'
-import { lazy, Suspense, useCallback, useMemo, useRef } from 'react'
+import { lazy, Suspense, useCallback, useMemo, useRef, useState } from 'react'
 
 import { armsOf } from '@/api/motors'
 import { useTopic } from '@/api/stream'
 import { ErrorNote } from '@/components/ErrorNote'
+import { Loading } from '@/components/Loading'
 import { useHealth } from '@/health/context'
 import { cn } from '@/lib/utils'
 import { armLabel } from '@/pages/robot-info/data'
@@ -34,6 +34,7 @@ export function KeyboardDrive({ glance, fullscreen = false }: { glance: Glance; 
   // A click that brings the view into focus only focuses it: the clicks after it send the gripper.
   const view = useRef<HTMLDivElement>(null)
   const clicksSend = useRef(false)
+  const [gizmoHost, setGizmoHost] = useState<HTMLDivElement | null>(null)
 
   const labels = useMemo(
     () =>
@@ -57,7 +58,7 @@ export function KeyboardDrive({ glance, fullscreen = false }: { glance: Glance; 
         'relative flex-1 overflow-hidden bg-[#f7f7f5] outline-none focus-within:ring-2 focus-within:ring-accent/60',
         // Tall enough that the controls clear the arm buttons above them, the taller on a phone held upright, where
         // the buttons wrap into rows above the sliders. Full screen is the screen's height instead, so a phone held
-        // sideways, shorter than that, still shows Stop.
+        // sideways, shorter than that, still shows them.
         fullscreen ? 'rounded-none' : 'min-h-[36rem] rounded-lg sm:min-h-96'
       )}
       data-testid="keyboard-drive"
@@ -65,14 +66,7 @@ export function KeyboardDrive({ glance, fullscreen = false }: { glance: Glance; 
       <div className="absolute inset-0">
         {urdf.error !== null && <ErrorNote error={urdf.error} className="m-10" />}
         {urdf.value !== undefined && joints !== undefined && (
-          <Suspense
-            fallback={
-              <span className="flex size-full items-center justify-center gap-2 text-sm text-muted">
-                <LoaderCircle className="size-4 animate-spin" />
-                Loading the 3D view…
-              </span>
-            }
-          >
+          <Suspense fallback={<Loading label="Loading the 3D view…" className="absolute inset-0" />}>
             <DriveScene
               urdf={urdf.value}
               joints={joints}
@@ -82,6 +76,7 @@ export function KeyboardDrive({ glance, fullscreen = false }: { glance: Glance; 
               arms={status?.arms ?? []}
               driven={status?.driven ?? null}
               headingRef={headingRef}
+              gizmoHost={gizmoHost}
               onClick={(goal) => live && clicksSend.current && send({ goal })}
               onArm={(arm) => live && clicksSend.current && send({ drive: arm })}
             />
@@ -92,6 +87,7 @@ export function KeyboardDrive({ glance, fullscreen = false }: { glance: Glance; 
         glance={glance}
         drive={drive}
         fullscreen={fullscreen}
+        gizmo={<div ref={setGizmoHost} />}
         hint="Click: send the gripper across the grid · Shift-click: up and down"
       />
     </div>

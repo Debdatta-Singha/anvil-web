@@ -4,6 +4,7 @@ Every route is a plain `def`, which FastAPI runs on its threadpool, so the event
 """
 
 import asyncio
+import functools
 import hashlib
 import importlib.metadata
 import json
@@ -105,7 +106,7 @@ from .models import (
     Event,
     FaultReplay,
     ForceFeedback,
-    GlovesDriving,
+    GloveModeChange,
     GloveSide,
     GlovesStatus,
     GoodShares,
@@ -226,7 +227,9 @@ motor_details = motors.Motors()
 headset = Headset()
 live = Live(cameras=cameras)
 robot = Robot(recording=recording, live=live, hub=hub, headset=headset)
-gloves = Gloves(switch_quest=lambda side, on: _switch_quest_by_glove(side=side, on=on))
+gloves = Gloves(
+    switch_quest=lambda side, on: _switch_quest(hand=anvil.apps.QuestHand(side.value), on=on, by="its glove")
+)
 compressor = Compressor(hub=hub, robot=robot, recording=recording, zeroing=zeroings)
 exporter = Exporter(hub=hub, compressor=compressor)
 fault_replays = FaultReplays(robot=robot)
@@ -245,6 +248,8 @@ _ANSWERED: tuple[tuple[type[anvil.Error], int, str], ...] = (
 
 # What a headset's outcome buttons say an episode went as.
 MARKS = {"mark_success": anvil.recorder.Outcome.SUCCESS, "mark_failure": anvil.recorder.Outcome.FAILURE}
+# What a headset's controller buttons switch their controller to: on, off, or the other way for `None`.
+SWITCHES = {"controller_on": True, "controller_off": False, "toggle_controller": None}
 
 logger = logging.getLogger(__name__)
 
@@ -253,18 +258,7 @@ def _serve_requests() -> None:
     """Does what a driver asks for on the path the routes take, so a headset button is refused as a click would be."""
     while (request := robot.requests.get()) is not None:
         try:
-            if request == "rehome":
-                robot.rehome()
-            elif request == "record_start":
-                _start_recording(body=RecordingStart())
-            elif request.startswith("switch_profile:"):
-                _apply_profile(profile_id=int(request.removeprefix("switch_profile:")))
-            elif request in MARKS:
-                _mark(outcome=MARKS[request])
-            elif request.startswith("annotate:"):
-                _annotate(preset_id=int(request.removeprefix("annotate:")))
-            else:
-                recording.stop(discard=False)
+            _serve(request=request)
         except ApiError as error:
             hub.event(kind="refused", message=f"{request}: {error.body.message}")
         # What `anvil` raises is a refusal, as a route maps it; anything else is a bug, said with its traceback. Left
@@ -274,6 +268,25 @@ def _serve_requests() -> None:
         except Exception as error:
             logger.exception("%s failed", request)
             hub.event(kind="fault", message=f"{request} failed: {type(error).__name__}: {error}")
+
+
+def _serve(request: str) -> None:
+    """One request a driver made, by its name and, after a colon, what it names."""
+    verb, _, argument = request.partition(":")
+    if verb == "rehome":
+        robot.rehome()
+    elif verb == "record_start":
+        _start_recording(body=RecordingStart())
+    elif verb == "switch_profile":
+        _apply_profile(profile_id=int(argument))
+    elif verb in MARKS:
+        _mark(outcome=MARKS[verb])
+    elif verb == "annotate":
+        _annotate(preset_id=int(argument))
+    elif verb in SWITCHES:
+        _switch_quest(hand=anvil.apps.QuestHand(argument), on=SWITCHES[verb], by="its headset button")
+    else:
+        recording.stop(discard=False)
 
 
 def _sample(topics: frozenset[str]) -> tuple[int | None, dict[str, Any]]:
@@ -1035,8 +1048,14 @@ def get_workcell_preset_camera_links(name: str) -> list[str]:
     return _preset(name=name).robot.camera_links()
 
 
+@functools.cache
+def _presets() -> dict[str, anvil.workcell.WorkcellConfig]:
+    """Every shipped workcell, read once: they are compiled into the SDK, and reading them all takes some 300 ms."""
+    return anvil.workcell.WorkcellConfig.presets()
+
+
 def _preset(name: str) -> anvil.workcell.WorkcellConfig:
-    presets = anvil.workcell.WorkcellConfig.presets()
+    presets = _presets()
     if name not in presets:
         message = f"no {name} preset; the presets are {', '.join(presets)}"
         raise ApiError(status_code=404, code="refused", message=message)
@@ -1372,49 +1391,49 @@ def put_quest_enabled(body: QuestEnabled) -> QuestEnabled:
     return get_quest_enabled()
 
 
-def _switch_quest_by_glove(side: anvil.workcell.Side, on: bool | None) -> None:
-    """Sets the Quest controller on a glove's side on or off, or flips it for `None`, as `PUT /quest/enabled` does."""
-    hand = anvil.apps.QuestHand(side.value)
+def _switch_quest(hand: anvil.apps.QuestHand, on: bool | None, by: str) -> None:
+    """Sets `hand`'s Quest controller on or off, or flips it for `None`, as `PUT /quest/enabled` does; `by` says what
+    asked."""
     was = quest.enabled()[hand]
     now = not was if on is None else on
     if now == was:
         return
     quest.set_enabled(hand=hand, enabled=now, driver=_quest_driver())
     switched = "on" if now else "off"
-    hub.event(kind="settings", message=f"the {hand} Quest controller was switched {switched} by its glove")
+    hub.event(kind="settings", message=f"the {hand} Quest controller was switched {switched} by {by}")
 
 
 def _gloves_shown() -> None:
-    """Refuses a glove route while the gloves are not turned on in the alpha preferences."""
+    """Refuses a glove route while the gloves are not turned on among the experimental features."""
     if not config.load_preferences().udcap_gloves:
-        message = "the UDCap gloves are off; turn them on under Settings, Alpha"
+        message = "the UDCap gloves are off; turn them on under Settings, Experimental"
         raise ApiError(status_code=409, code="alpha_off", message=message)
 
 
 @api.get("/gloves")
 def get_gloves() -> GlovesStatus:
-    """The glove receiver's slots and each glove's calibration, the RealHands found on the CAN links and whether the arm
-    on each one's side is set up as carrying it, whether they are driven, and the pairing or calibration under way."""
+    """The glove receiver's slots and each glove's calibration and mode, the RealHands found on the CAN links, whether
+    each is driven and whether the arm on its side is set up as carrying it, and the pairing or calibration under
+    way."""
     _gloves_shown()
     return GlovesStatus.model_validate(gloves.status(workcell=load_workcell()))
 
 
 @api.post("/gloves/scan")
 def post_gloves_scan() -> GlovesStatus:
-    """Finds which CAN links a RealHand answers on, asking each without moving it; a second or two."""
+    """Finds which CAN links a RealHand answers on, asking each without moving it; a second or two. Each one found is
+    driven from then on, in its glove's mode."""
     _gloves_shown()
     gloves.scan()
     return get_gloves()
 
 
-@api.put("/gloves/driving")
-def put_gloves_driving(body: GlovesDriving) -> GlovesStatus:
-    """Starts sending each RealHand found its glove's angles, or stops, the hands holding their last. Activate takes the
-    CAN links down and up and drops a hand being driven, so start driving after it."""
+@api.put("/gloves/mode")
+def put_gloves_mode(body: GloveModeChange) -> GlovesStatus:
+    """Puts one RealHand in a mode, as its glove's B would: off, holding where it is, following the glove's fingers, or
+    grasping. Refused for a glove with no calibration, and while pairing or calibrating."""
     _gloves_shown()
-    gloves.set_driving(driving=body.driving)
-    following = "are driven from" if body.driving else "stopped following"
-    hub.event(kind="settings", message=f"the RealHands {following} the gloves")
+    gloves.set_mode(side=body.side, mode=body.mode)
     return get_gloves()
 
 
@@ -2228,9 +2247,10 @@ def delete_zeroing() -> ZeroingStatus:
 
 @api.get("/system")
 def get_system() -> SystemInfo:
+    # As PyPI spells each release, `2.0.0b5`: a build from the source records the crate's `2.0.0-b5`.
     return SystemInfo(
-        anvil_version=importlib.metadata.version("anvil-robotics"),
-        backend_version=importlib.metadata.version("anvil-web"),
+        anvil_version=str(Version(importlib.metadata.version("anvil-robotics"))),
+        backend_version=str(Version(importlib.metadata.version("anvil-web"))),
         hostname=socket.gethostname(),
         page_build=PAGE_BUILD,
         can_card=network.can_card(),

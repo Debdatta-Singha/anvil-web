@@ -1,4 +1,4 @@
-import { Check, Circle, Gamepad2, LoaderCircle, Video, X } from 'lucide-react'
+import { Check, Circle, Gamepad2, Video, X } from 'lucide-react'
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 
 import { call, client, type RobotStatus, type Schemas } from '@/api/client'
@@ -6,20 +6,18 @@ import { useEvents, type StreamEvent } from '@/api/stream'
 import { parseBinding, buttonLabel, episodeLabel, type EpisodeReplayStatus } from '@/api/teleop'
 import { ErrorNote } from '@/components/ErrorNote'
 import { Button } from '@/components/ui/Button'
+import { Spinner } from '@/components/ui/Spinner'
 import { useAction } from '@/lib/useAction'
 import { cn, sentence } from '@/lib/utils'
 
 import { SessionMenu } from '../TeleopSessions'
 import { CameraStage } from './CameraStage'
-import { DriverSwitch } from './DriverSwitch'
 import { Episodes } from './Episodes'
 import { Engage } from './Engage'
 import { GlovesPanel } from './GlovesPanel'
 import type { Glance } from './glance'
 import { KeyboardDrive } from './KeyboardDrive'
-import { QuestControllers } from './QuestControllers'
 import { RemoteHelp } from './RemoteHelp'
-import { SwapArms } from './SwapArms'
 import { clockText } from './time'
 
 /** The robot is up for teleop: a recording or a home may start. */
@@ -33,20 +31,10 @@ const STAGES = [
   { id: 'cameras', label: 'Cameras', Icon: Video },
 ] as const
 
-/** Teleop: the cameras, or under the keyboard on the hardware the robot it drives as a view of its own beside them, and
- *  the session, the record button and its episodes beside. In the sim the robot is driven on the Sim tab, so Teleop is
- *  the cameras alone. In full screen, the view chosen alone. */
-export function TeleopTab({
-  glance,
-  onRestart,
-  fullscreen,
-  idle,
-}: {
-  glance: Glance
-  onRestart: () => void
-  fullscreen: boolean
-  idle: boolean
-}) {
+/** Control on the hardware, driven by the Quest, leader arms or the keyboard: the cameras, or under the keyboard the
+ *  robot it drives as a view of its own beside them, and the session, the record button and its episodes beside. In
+ *  full screen, the view chosen alone. */
+export function TeleopTab({ glance, fullscreen, idle }: { glance: Glance; fullscreen: boolean; idle: boolean }) {
   const [stage, setStage] = useState<(typeof STAGES)[number]['id']>('drive')
   const keyboard = glance.mode?.control === 'keyboard' && glance.robot?.sim !== true
   if (fullscreen) {
@@ -59,7 +47,7 @@ export function TeleopTab({
   return (
     // Side by side, each column fits the height left and scrolls its own; stacked, on a phone, each keeps its own
     // height and the page scrolls, or the view would shrink to nothing under the session panel.
-    <div className="flex shrink-0 flex-col gap-3 md:min-h-0 md:flex-1 md:shrink md:flex-row">
+    <div className="flex shrink-0 flex-col gap-2 md:min-h-0 md:flex-1 md:shrink md:flex-row">
       <div className="flex min-w-0 flex-col gap-2.5 md:min-h-0 md:flex-1">
         {keyboard && (
           <div role="tablist" aria-label="View" className="flex shrink-0 gap-1 self-start rounded-md bg-surface p-1">
@@ -83,38 +71,37 @@ export function TeleopTab({
         )}
         {keyboard && stage === 'drive' ? <KeyboardDrive glance={glance} /> : <CameraStage glance={glance} />}
       </div>
-      <TeleopAside glance={glance} onRestart={onRestart} />
+      <TeleopAside glance={glance} />
     </div>
   )
 }
 
 /** Beside a view of the robot: the session, the record button and its episodes, and what drives the robot; `children`
- *  right under the record button. */
+ *  right under the record button, `below` under the episodes. */
 export function TeleopAside({
   glance,
-  onRestart,
   children,
+  below,
 }: {
   glance: Glance
-  onRestart: () => void
   children?: ReactNode
+  /** Under the episodes, sharing the column's height with them. */
+  below?: ReactNode
 }) {
   const action = useAction()
   const isRecording = glance.recording?.recording === true
   return (
-    <aside className="flex min-h-0 w-full shrink-0 flex-col gap-2.5 md:w-80">
+    <aside className="flex min-h-0 w-full shrink-0 flex-col gap-2 md:w-80">
       <SessionMenu sessions={glance.sessions} recording={isRecording} action={action} />
       <RecordButton glance={glance} action={action} />
       {children}
-      <DriverSwitch glance={glance} />
       <Hint glance={glance} />
       {glance.driver?.kind === 'leader_follower' && <Engage />}
-      {glance.mode?.control === 'quest' && <QuestControllers />}
       <GlovesPanel />
       <ErrorNote error={action.error ?? glance.sessions.error} />
       {glance.recording?.error && <ErrorNote error={new Error(sentence(glance.recording.error))} />}
       <Episodes glance={glance} />
-      <SwapArms glance={glance} onRestart={onRestart} />
+      {below}
     </aside>
   )
 }
@@ -145,7 +132,7 @@ function RecordButton({ glance, action }: { glance: Glance; action: ReturnType<t
               action.run(outcome, () => call(client.DELETE('/api/v1/recording', { body: { discard: false, outcome } })))
             }
           >
-            {action.pending === outcome ? <LoaderCircle className="animate-spin" /> : <Icon />}
+            {action.pending === outcome ? <Spinner /> : <Icon />}
             {label}
           </Button>
         ))}
@@ -161,7 +148,7 @@ function RecordButton({ glance, action }: { glance: Glance; action: ReturnType<t
       disabled={busy || starting || !isUp(glance.robot)}
       onClick={() => action.run('start', () => call(client.POST('/api/v1/recording', { body: {} })))}
     >
-      {starting ? <LoaderCircle className="animate-spin" /> : <Circle className="fill-ink" />}
+      {starting ? <Spinner /> : <Circle className="fill-ink" />}
       Start recording
     </Button>
   )
@@ -216,7 +203,7 @@ function useHeadsetSaid(): StreamEvent | null {
 }
 
 /** Under the button: what a headset button just did, else what else starts and stops an episode, as the Quest's
- *  bindings have it, or why it cannot yet. */
+ *  bindings have it. */
 function Hint({ glance }: { glance: Glance }) {
   const questConfig = useQuestConfig(glance.mode?.control === 'quest')
   const said = useHeadsetSaid()
@@ -243,12 +230,13 @@ function Hint({ glance }: { glance: Glance }) {
     )
   }
   let text: string
-  if (!isUp(glance.robot)) text = 'Activate the robot to record'
-  else if (glance.driver === null) return null
+  if (!isUp(glance.robot) || glance.driver === null) return null
   else if (glance.driver.kind === 'episode_replay') text = replayText(glance.driver.status)
   else if (glance.driver?.kind === 'leader_follower') return null
   else if (glance.mode?.control === 'keyboard') {
-    text = `The controls and the keys on ${glance.robot?.sim ? 'Sim' : 'Drive'} move the arms`
+    text = glance.robot?.sim
+      ? 'The controls over the view and the keys move the arms'
+      : 'The controls and the keys on Drive move the arms'
   } else {
     const bindings = (questConfig?.config.bindings ?? {}) as Record<string, string>
     const holds = (questConfig?.config.holds ?? {}) as Record<string, string>

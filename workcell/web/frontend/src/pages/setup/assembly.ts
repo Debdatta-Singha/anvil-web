@@ -52,10 +52,10 @@ const camera: MechStep = {
 const can = (leaderPorts: string): MechStep => ({
   title: 'Plug the robot into the Devbox',
   body:
-    'Plug each arm’s CAN cable into its orange Robot CAN port: the left arm into the left follower port, the right ' +
+    'Plug each arm’s CAN cable into its orange Robot CAN interface: the left arm into the left follower port, the right ' +
     `arm into the right. ${leaderPorts}`,
   warn: 'Plug in the CAN cables before you turn on the Devbox. Plugging in while it’s on can disable the CAN bus until you reboot.',
-  photo: { src: devboxCanPorts, alt: 'Devbox rear, follower and leader CAN ports' },
+  photo: { src: devboxCanPorts, alt: 'Devbox rear, follower and leader CAN interfaces' },
 })
 
 const power: MechStep = {
@@ -69,10 +69,15 @@ const clamp = {
   label: 'Base clamped down',
   detail: 'C-clamps on the base plate. Arms can tip while moving.',
 }
-const canFirst = {
-  id: 'can',
-  label: 'CAN in before power-on',
-  detail: 'Hot-plugging can disable the CAN bus until reboot.',
+const clearance = {
+  id: 'clearance',
+  label: 'Room to move',
+  detail: 'Nothing within the arms’ reach, people included.',
+}
+const powerSwitch = {
+  id: 'switch',
+  label: 'Power switch in reach',
+  detail: 'The red switch cuts every motor. Keep it where you can hit it.',
 }
 const LEADERS = 'Leader arms go into the leader ports; leave those empty for Quest teleop.'
 
@@ -104,7 +109,7 @@ export const MECH_ROBOTS: MechRobot[] = [
       can(LEADERS),
       power,
     ],
-    manual: [clamp, canFirst],
+    manual: [clamp, clearance, powerSwitch],
   },
   {
     robots: ['openyam-1-1', 'openyam-2-1'],
@@ -137,7 +142,7 @@ export const MECH_ROBOTS: MechRobot[] = [
         label: 'Arm facing the workspace',
         detail: 'Bracket arrow points at the workspace. Camera cable tightened.',
       },
-      canFirst,
+      clearance,
     ],
   },
   {
@@ -179,7 +184,7 @@ export const MECH_ROBOTS: MechRobot[] = [
         label: 'Arms on the bracket',
         detail: 'Bracket arrow points at the workspace. Camera cable tightened.',
       },
-      canFirst,
+      clearance,
     ],
   },
 ]
@@ -192,15 +197,15 @@ export function mechOf(robot: string | null | undefined): MechRobot | undefined 
 /** How an OpenYAM's base plate goes on the table in each mount, by the `id` of `OPENYAM_MOUNTS`. */
 export const MOUNT_STEPS: Record<'parallel' | 'perpendicular', { title: string; body: string }> = {
   parallel: {
-    title: 'Base plate parallel to the table edge',
+    title: 'Base plate along the table edge',
     body:
-      'Lay the base plate along the table edge, its long side parallel to the edge, with the arm reaching out over ' +
-      'the table. Clamp both ends. This is the mount we recommend.',
+      'Lay the base plate along the table edge, its long side against the edge, with the arm reaching out over ' +
+      'the table. Clamp both ends.',
   },
   perpendicular: {
-    title: 'Base plate perpendicular to the table edge',
+    title: 'Base plate pointing into the table',
     body:
-      'Set the base plate square to the table edge, its long side pointing into the table, with the arm reaching ' +
+      'Set the base plate with its short side against the table edge and its long side pointing into the table, with the arm reaching ' +
       'out along it. Clamp it at both ends.',
   },
 }

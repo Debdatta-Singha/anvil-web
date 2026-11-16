@@ -1,11 +1,13 @@
-import { ArrowRightLeft, LoaderCircle } from 'lucide-react'
+import { ArrowRightLeft } from 'lucide-react'
 import { useState } from 'react'
 
 import { call, client } from '@/api/client'
 import type { WorkcellWire } from '@/api/workcell'
 import { ErrorNote } from '@/components/ErrorNote'
 import { Button } from '@/components/ui/Button'
+import { useRobotRun } from '@/components/robotRunContext'
 import { Dialog, DialogClose, DialogContent, DialogTrigger } from '@/components/ui/Dialog'
+import { Spinner } from '@/components/ui/Spinner'
 import { useAction } from '@/lib/useAction'
 
 import type { Glance } from './glance'
@@ -26,12 +28,13 @@ function swappable(saved: WorkcellWire | null | undefined): boolean {
 }
 
 /**
- * The quick fix for arms plugged back in crossed: a small link on Teleop that trades the two arms' sides in the saved
+ * The quick fix for arms plugged back in crossed: a small link on Robot that trades the two arms' sides in the saved
  * workcell, and restarts the robot when it is up so the fix shows at once. Picking which arm is which in the first place
  * is the setup guide's, by lighting each up.
  */
-export function SwapArms({ glance, onRestart }: { glance: Glance; onRestart: () => void }) {
+export function SwapArms({ glance }: { glance: Glance }) {
   const action = useAction()
+  const { start } = useRobotRun()
   const [open, setOpen] = useState(false)
   if (!swappable(glance.saved)) return null
   const phase = glance.robot?.phase
@@ -42,7 +45,7 @@ export function SwapArms({ glance, onRestart }: { glance: Glance; onRestart: () 
   async function swap() {
     if (!(await action.run('swap', () => call(client.POST('/api/v1/workcell/swap'))))) return
     setOpen(false)
-    if (up) onRestart()
+    if (up) start('restart')
   }
 
   return (
@@ -75,11 +78,7 @@ export function SwapArms({ glance, onRestart }: { glance: Glance; onRestart: () 
             <Button variant="quiet">Cancel</Button>
           </DialogClose>
           <Button variant="dark" disabled={action.pending !== null} onClick={() => void swap()}>
-            {action.pending === 'swap' ? (
-              <LoaderCircle className="size-4 animate-spin" />
-            ) : (
-              <ArrowRightLeft className="size-4" />
-            )}
+            {action.pending === 'swap' ? <Spinner className="size-4" /> : <ArrowRightLeft className="size-4" />}
             {up ? 'Swap and restart' : 'Swap'}
           </Button>
         </div>

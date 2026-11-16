@@ -24,20 +24,30 @@ export function externalGripperOf(arm: ArmWire): ExternalGripper | null {
   return (arm.description.gripper as { external?: ExternalGripper } | undefined)?.external ?? null
 }
 
+/** Whether `wire`'s followers end in an external gripper: something the customer's own code drives, a hand say. */
+export function hasExternalGripper(wire: WorkcellWire | null | undefined): boolean {
+  return (wire?.robot.arms ?? []).some((arm) => arm.role === 'follower' && externalGripperOf(arm) !== null)
+}
+
 /**
- * `arms` carrying the external gripper the `saved` arm of the same name and model carries, so a robot or its ports
- * chosen again keeps a gripper bolted onto it, as it keeps the cameras.
+ * `arms` as the preset ships them, or with every follower ending in an external gripper: the one the `saved` arm of
+ * the same name and model carries, with its CAN IDs and weight, else one of neither until they are given.
  */
-export function keepExternalGrippers(arms: ArmWire[], saved: WorkcellWire | null): ArmWire[] {
+export function withGripper(arms: ArmWire[], saved: WorkcellWire | null, external: boolean): ArmWire[] {
+  if (!external) return arms
   return arms.map((arm) => {
+    if (arm.role !== 'follower') return arm
     const kept = saved?.robot.arms.find(
       (candidate) =>
         candidate.name === arm.name &&
         candidate.description.family === arm.description.family &&
         candidate.description.version === arm.description.version
     )
-    const external = kept && externalGripperOf(kept)
-    return external ? { ...arm, description: { ...arm.description, gripper: { external } } } : arm
+    const gripper: ExternalGripper = (kept && externalGripperOf(kept)) ?? {
+      can_ids: [],
+      inertial: { mass_kg: 0, com_m: [0, 0, 0], inertia_kgm2: [0, 0, 0, 0, 0, 0] },
+    }
+    return { ...arm, description: { ...arm.description, gripper: { external: gripper } } }
   })
 }
 
@@ -79,14 +89,18 @@ export type Control = 'quest' | 'leader_follower' | 'remote' | 'keyboard'
 /** Each control as Change mode offers it. */
 export const CONTROLS: { id: Control; label: string; description: string }[] = [
   { id: 'quest', label: 'Quest teleop', description: 'Meta Quest headset and controllers' },
-  { id: 'leader_follower', label: 'Leader–follower', description: 'Leader arms moved by hand' },
-  { id: 'remote', label: 'Remote', description: 'A program on another machine sends commands' },
-  { id: 'keyboard', label: 'Keyboard & mouse', description: 'Fly the gripper from this page' },
+  {
+    id: 'leader_follower',
+    label: 'Leader–Follower',
+    description: 'Move the leader arms by hand, and the followers mirror them',
+  },
+  { id: 'remote', label: 'Deploy a policy', description: 'Your program sends commands, from this machine or another' },
+  { id: 'keyboard', label: 'Web controls', description: 'Keyboard, mouse or touchscreen, right in the web app' },
 ]
 
 /** What Activate brings the robot up on, as Change mode offers it: the drives on the CAN ports, or the sim. */
 export const SOURCES: { sim: boolean; label: string; description: string }[] = [
-  { sim: false, label: 'Hardware', description: 'The arms on this box’s CAN ports' },
+  { sim: false, label: 'Hardware', description: 'The arms on this machine’s CAN interfaces' },
   { sim: true, label: 'Sim', description: 'The robot in a simulated world; nothing real moves' },
 ]
 
@@ -115,11 +129,15 @@ export interface DriverPreference {
   options?: Record<string, unknown> | null
 }
 
-/** What the page calls each family of arms, in the order Change mode offers them, and how it writes a version of one.
- * `arrangements` where the family stands as a single arm or a pair, so a robot's name says which. */
-const FAMILIES: Record<string, { label: string; version: (version: number) => string; arrangements: boolean }> = {
+/** What the page calls each family of arms, in the order Change mode offers them, and how it writes a version of one:
+ * `null` where its versions are not what a customer knows it by, as the OpenYAM's, which are its base plate's two
+ * orientations. `arrangements` where the family stands as a single arm or a pair, so a robot's name says which. */
+const FAMILIES: Record<
+  string,
+  { label: string; version: ((version: number) => string) | null; arrangements: boolean }
+> = {
   openarm: { label: 'OpenARM', version: (version) => `${version}.0`, arrangements: false },
-  openyam: { label: 'OpenYAM', version: (version) => `v${version}`, arrangements: true },
+  openyam: { label: 'OpenYAM', version: null, arrangements: true },
 }
 
 /** The families in the order Change mode offers them; one not named here comes last. */
@@ -130,28 +148,29 @@ export function familyLabel(family: string): string {
   return FAMILIES[family]?.label ?? family
 }
 
-/** A version of a family as the page writes it, e.g. `2.0` of the OpenARM and `v2` of the OpenYAM. */
-export function versionLabel(family: string, version: number): string {
-  return FAMILIES[family]?.version(version) ?? `v${version}`
+/** A version of a family as the page writes it, e.g. `2.0` of the OpenARM; `null` for a family not known by its
+ * versions, as the OpenYAM. */
+export function versionLabel(family: string, version: number): string | null {
+  const known = FAMILIES[family]
+  if (known === undefined) return `v${version}`
+  return known.version === null ? null : known.version(version)
+}
+
+/** A family and version as a customer knows it, e.g. `OpenARM 2.0` or `OpenYAM`. */
+export function robotName(family: string, version: number): string {
+  return [familyLabel(family), versionLabel(family, version)].filter((part) => part !== null).join(' ')
 }
 
 // TODO: confirm the parallel/perpendicular naming against a v1 and a v2 unit on the bench; read off the URDFs only.
 /**
  * How an OpenYAM's base plate sits on the table, by the version its motors are flashed as: v2's plate runs across the
- * arm's reach at zero, so with the arm reaching in from the table's edge the plate lies along that edge; v1's runs
- * along the reach, square to it. Parallel is the mount we recommend.
+ * arm's reach at zero, so with the arm reaching in from the table's edge the plate's long side lies along that edge;
+ * v1's runs along the reach, pointing into the table. Along the edge is the mount we recommend. `short` is its chip.
  */
-export const OPENYAM_MOUNTS: { version: number; id: 'parallel' | 'perpendicular'; label: string }[] = [
-  { version: 2, id: 'parallel', label: 'Parallel to the table edge' },
-  { version: 1, id: 'perpendicular', label: 'Perpendicular to the table edge' },
+export const OPENYAM_MOUNTS: { version: number; id: 'parallel' | 'perpendicular'; label: string; short: string }[] = [
+  { version: 2, id: 'parallel', label: "Along the table's edge", short: "Along table's edge" },
+  { version: 1, id: 'perpendicular', label: 'Pointing into the table', short: 'Into table' },
 ]
-
-/** The mount a version of a family stands for, as the page writes it; `null` for a family whose versions are not
- * mounts. */
-export function mountLabel(family: string, version: number): string | null {
-  if (family !== 'openyam') return null
-  return OPENYAM_MOUNTS.find((mount) => mount.version === version)?.label ?? null
-}
 
 /** How many followers a robot stands, as the page writes it. */
 export function arrangementLabel(followers: number): string {
@@ -180,13 +199,14 @@ export function modeOf(wire: WorkcellWire, preference: DriverPreference = {}): M
   const first = followers[0] ?? wire.robot.arms[0]
   const family = first?.description.family ?? 'unknown'
   const version = first?.description.version ?? 0
-  const arrangement = FAMILIES[family]?.arrangements ? ` ${arrangementLabel(followers.length).toLowerCase()}` : ''
+  // A pair of a family that also stands alone is named a bimanual one; one arm, or a family always a pair, by its name.
+  const bimanual = FAMILIES[family]?.arrangements === true && followers.length === 2
   return {
     robot: `${family}-${version}-${followers.length}`,
     family,
     version,
     followers: followers.length,
-    robotLabel: `${familyLabel(family)} ${versionLabel(family, version)}${arrangement}`,
+    robotLabel: `${bimanual ? 'Bimanual ' : ''}${robotName(family, version)}`,
     robotDescription: armsDescription(wire),
     ...controlOf(wire, preference),
   }
@@ -243,4 +263,25 @@ export async function presets(): Promise<Preset[]> {
       return { name: shape.name, shape, wire, mode: modeOf(wire) }
     })
   )
+}
+
+// Each preset's robot as the page draws it, asked once per page load: presets are compiled into the SDK.
+const presetRobots = new Map<string, Promise<{ urdf: string; joints: Schemas['UrdfJoint'][] }>>()
+
+/** The preset `name`'s composed URDF and its moving joints, fetched once per page load; asked again after a failure. */
+export function presetRobot(name: string): Promise<{ urdf: string; joints: Schemas['UrdfJoint'][] }> {
+  let robot = presetRobots.get(name)
+  if (robot === undefined) {
+    const path = { params: { path: { name } } }
+    robot = Promise.all([
+      fetch(`/api/v1/workcell/presets/${name}/urdf`).then(async (reply) => {
+        if (!reply.ok) throw new Error(`GET /workcell/presets/${name}/urdf answered ${reply.status}`)
+        return reply.text()
+      }),
+      call(client.GET('/api/v1/workcell/presets/{name}/urdf/joints', path)),
+    ]).then(([urdf, joints]) => ({ urdf, joints }))
+    robot.catch(() => presetRobots.delete(name))
+    presetRobots.set(name, robot)
+  }
+  return robot
 }

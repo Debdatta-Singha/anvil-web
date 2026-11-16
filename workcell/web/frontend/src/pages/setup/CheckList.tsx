@@ -2,20 +2,29 @@ import { Bot, Camera, Cable, Check, Glasses, ListChecks, type LucideIcon } from 
 import type { ReactNode } from 'react'
 
 import type { Schemas } from '@/api/client'
+import { SetUp } from '@/components/SetUp'
 import { cn } from '@/lib/utils'
 import { QuestHealth } from '@/quest/QuestHealth'
 
 import type { CheckKind, CheckRow, CheckState, Chip } from './checks'
 
-/** The checks, a card each, the headset's stages drawn under its own card while it is watched. */
+/**
+ * The checks, a card each. The headset's card carries the button that sets this computer up for one, and its stages
+ * while it is watched.
+ */
 export function CheckList({ rows, headset }: { rows: CheckRow[]; headset: Schemas['HeadsetStatus'] | undefined }) {
   return (
     <div className="flex flex-col gap-2.5" data-testid="checks">
       <Progress rows={rows} />
       {rows.map((row) => (
         <CheckCard key={row.id} row={row}>
-          {row.kind === 'quest' && headset && headset.checks.length > 0 && (
-            <QuestHealth checks={headset.checks} batteries={headset.batteries} hands={null} />
+          {row.kind === 'quest' && (
+            <div className="flex flex-col items-start gap-3">
+              <SetUp what="quest" />
+              {headset && headset.checks.length > 0 && (
+                <QuestHealth checks={headset.checks} batteries={headset.batteries} hands={null} />
+              )}
+            </div>
           )}
         </CheckCard>
       ))}
@@ -34,19 +43,19 @@ const KIND_ICONS: Record<CheckKind, LucideIcon> = {
 // Each state's tile behind a card's icon, and its chips.
 const TILES: Record<CheckState, string> = {
   pass: 'bg-ok-bg text-ok-ink',
-  fail: 'bg-bad text-white',
+  warn: 'bg-warn text-white',
   running: 'bg-surface text-muted',
   skipped: 'bg-surface text-subtle',
 }
 const CHIPS: Record<CheckState, string> = {
   pass: 'border-ok-line bg-ok-bg text-ok-ink',
-  fail: 'border-bad-line bg-bad-bg text-bad-ink',
+  warn: 'border-warn bg-warn-bg text-warn',
   running: 'border-line bg-surface text-muted',
   skipped: 'border-line bg-surface text-subtle',
 }
 const BAR: Record<CheckState, string> = {
   pass: 'bg-ok',
-  fail: 'bg-bad',
+  warn: 'bg-warn',
   running: 'bg-line animate-pulse',
   skipped: 'bg-line',
 }
@@ -65,12 +74,12 @@ function Progress({ rows }: { rows: CheckRow[] }) {
 /** One check: what it looked at and how it came out, then each thing it found, the problems and what to do. */
 function CheckCard({ row, children }: { row: CheckRow; children?: ReactNode }) {
   const Icon = KIND_ICONS[row.kind]
-  const bad = row.state === 'fail'
+  const warn = row.state === 'warn'
   return (
     <div
       className={cn(
         'flex flex-col gap-2.5 rounded-[14px] border px-4 py-3',
-        bad ? 'border-bad-line bg-bad-bg' : 'border-line bg-card'
+        warn ? 'border-warn bg-warn-bg' : 'border-line bg-card'
       )}
       data-state={row.state}
     >
@@ -85,7 +94,7 @@ function CheckCard({ row, children }: { row: CheckRow; children?: ReactNode }) {
         </span>
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="text-base font-semibold">{row.label}</span>
-          <span className={cn('text-sm', bad ? 'font-semibold text-bad-ink' : 'text-muted')}>{row.result}</span>
+          <span className={cn('text-sm', warn ? 'font-semibold text-warn' : 'text-muted')}>{row.result}</span>
         </span>
         {row.state === 'pass' && <Check className="size-5 shrink-0 text-ok" />}
       </div>

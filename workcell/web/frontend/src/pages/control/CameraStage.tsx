@@ -5,6 +5,7 @@ import type { Schemas } from '@/api/client'
 import { gapLabel, holdOf, pairLabel } from '@/api/collisions'
 import type { CameraConfig, WorkcellWire } from '@/api/workcell'
 import { CameraView } from '@/components/CameraView'
+import { FullscreenToggle } from '@/components/Fullscreen'
 import { cn } from '@/lib/utils'
 
 import { camerasOf, type Glance } from './glance'
@@ -99,7 +100,7 @@ export function CameraStage({
           )}
         />
       )}
-      <div className={cn('absolute top-3 z-20 flex items-center gap-2', fullscreen ? 'right-16' : 'right-3')}>
+      <div className={cn('absolute right-3 z-20 flex items-center gap-2', fullscreen ? 'top-16' : 'top-3')}>
         {cameras.length > 1 && (
           <div
             className={cn(
@@ -129,6 +130,12 @@ export function CameraStage({
             <span className="font-mono text-[26px] font-medium">{clockText(elapsed)}</span>
           </div>
         )}
+        <FullscreenToggle
+          className={cn(
+            'size-12 rounded-md bg-ink/70 text-white transition-opacity duration-300 hover:bg-ink hover:text-white',
+            idle && 'opacity-0'
+          )}
+        />
       </div>
       <div className="pointer-events-none absolute bottom-3 left-3 z-20 flex flex-col items-start gap-1.5">
         {hold !== null && (

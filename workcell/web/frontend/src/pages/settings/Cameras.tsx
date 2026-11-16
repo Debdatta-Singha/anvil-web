@@ -1,4 +1,4 @@
-import { CameraOff, Check, ChevronDown, LoaderCircle, Maximize2, Plus, RefreshCw, Save, Undo2, X } from 'lucide-react'
+import { CameraOff, Check, ChevronDown, Maximize2, Plus, RefreshCw, Save, Undo2, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { call, client, type Schemas } from '@/api/client'
@@ -6,6 +6,7 @@ import { defaultMode, type CameraConfig, type WorkcellWire } from '@/api/workcel
 import { ErrorNote } from '@/components/ErrorNote'
 import { Button } from '@/components/ui/Button'
 import { Dialog, DialogContent, DialogTrigger } from '@/components/ui/Dialog'
+import { Spinner } from '@/components/ui/Spinner'
 import { useHealth } from '@/health/context'
 import { useAction } from '@/lib/useAction'
 import { cn } from '@/lib/utils'
@@ -114,9 +115,9 @@ export function CameraEditor({ saved, onSaved }: { saved: WorkcellWire; onSaved:
     <section className="flex flex-col gap-3" data-testid="camera-editor">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="max-w-160 text-[13px] leading-[18px] text-muted">
-          The workcell&apos;s cameras, then every other camera on this box: Add brings one into the workcell, X takes it
-          out. Name each; the scene camera is the big one on Teleop, wrist cameras the small ones. A change applies at
-          once where the cameras are open.
+          The workcell&apos;s cameras, then every other camera on this machine: Add brings one into the workcell, X
+          takes it out. Name each; the scene camera is the big one on Teleop, wrist cameras the small ones. A change
+          applies at once where the cameras are open.
         </p>
         <Button variant="ghost" size="sm" onClick={lookForDevices} disabled={devices === null}>
           <RefreshCw className="size-4" />
@@ -125,7 +126,7 @@ export function CameraEditor({ saved, onSaved }: { saved: WorkcellWire; onSaved:
       </div>
       {devices === null ? (
         <p className="flex items-center gap-2 text-sm text-muted">
-          <LoaderCircle className="size-4 animate-spin" />
+          <Spinner className="size-4" />
           Looking for cameras…
         </p>
       ) : (
@@ -146,10 +147,12 @@ export function CameraEditor({ saved, onSaved }: { saved: WorkcellWire; onSaved:
               ))}
             </div>
           )}
-          <h4 className="mt-2 text-[13px] font-semibold text-muted">Other cameras on this box</h4>
+          <h4 className="mt-2 text-[13px] font-semibold text-muted">Other cameras on this machine</h4>
           {detected.length === 0 ? (
             <p className="text-sm text-muted">
-              {picks.length === 0 ? 'No camera on this box: plug one in and look again.' : 'None: every camera is in.'}
+              {picks.length === 0
+                ? 'No camera on this machine: plug one in and look again.'
+                : 'None: every camera is in.'}
             </p>
           ) : (
             <div className="flex flex-col divide-y divide-line rounded-md border border-line bg-card">
@@ -178,7 +181,7 @@ export function CameraEditor({ saved, onSaved }: { saved: WorkcellWire; onSaved:
           disabled={!dirty || problem !== null || action.pending !== null}
           onClick={save}
         >
-          {action.pending === 'save' ? <LoaderCircle className="size-4 animate-spin" /> : <Save className="size-4" />}
+          {action.pending === 'save' ? <Spinner className="size-4" /> : <Save className="size-4" />}
           Save cameras to the workcell
         </Button>
       </div>
@@ -408,11 +411,11 @@ function Preview({ device, name, plugged }: { device: string; name: string; plug
               setWhy(null)
               fetch(frame).then(
                 async (response) => setWhy(((await response.json()) as { message?: string }).message ?? null),
-                () => setWhy('the box did not answer')
+                () => setWhy('the machine did not answer')
               )
             }}
           />
-          {state === 'loading' && <LoaderCircle className="absolute size-5 animate-spin text-faint" />}
+          {state === 'loading' && <Spinner className="absolute size-5 text-faint" />}
           {state === 'failed' && (
             <span className="absolute px-2 text-center text-[11px] leading-tight text-faint" title={why ?? undefined}>
               No frame{why !== null && ': tap for why'}
@@ -432,7 +435,7 @@ function Preview({ device, name, plugged }: { device: string; name: string; plug
             alt={`What ${device} sees`}
             className={cn('max-h-[70dvh] w-full object-contain', state !== 'shown' && 'invisible')}
           />
-          {state === 'loading' && <LoaderCircle className="absolute size-6 animate-spin text-faint" />}
+          {state === 'loading' && <Spinner className="absolute size-6 text-faint" />}
           {state === 'failed' && (
             <span className="absolute px-4 text-center text-sm text-faint">
               No frame from {device}

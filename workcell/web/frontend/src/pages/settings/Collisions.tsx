@@ -13,6 +13,7 @@ import {
   type Collisions as CollisionSettings,
 } from '@/api/collisions'
 import { ErrorNote } from '@/components/ErrorNote'
+import { Loading } from '@/components/Loading'
 import { Button } from '@/components/ui/Button'
 import { Card, CardLabel } from '@/components/ui/Card'
 import { useHealth } from '@/health/context'
@@ -407,7 +408,7 @@ function BoxEditor({
       <div className="relative h-[28rem] overflow-hidden rounded-md bg-[#f7f7f5]">
         {urdf.error !== null && <ErrorNote error={urdf.error} className="m-10" />}
         {urdf.value !== undefined && joints !== undefined && (
-          <Suspense fallback={<p className="p-6 text-center text-sm text-muted">Loading the 3D view…</p>}>
+          <Suspense fallback={<Loading label="Loading the 3D view…" className="absolute inset-0" />}>
             <RobotScene
               urdf={urdf.value}
               joints={joints}

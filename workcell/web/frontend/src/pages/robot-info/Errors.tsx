@@ -1,5 +1,5 @@
-import { LoaderCircle, Square } from 'lucide-react'
-import { useCallback, type ReactNode } from 'react'
+import { Check, Copy, Square } from 'lucide-react'
+import { useCallback, useState, type ReactNode } from 'react'
 
 import { call, client } from '@/api/client'
 import { faultOf } from '@/api/robot'
@@ -7,11 +7,13 @@ import { statusAdvice, statusLabel } from '@/api/motors'
 import { useEvents } from '@/api/stream'
 import { ErrorNote } from '@/components/ErrorNote'
 import { Button } from '@/components/ui/Button'
+import { Spinner } from '@/components/ui/Spinner'
+import { copyText } from '@/lib/copyText'
 import { useAction } from '@/lib/useAction'
 import { usePoll } from '@/lib/usePoll'
 import { cn } from '@/lib/utils'
 
-import { camerasOf, loopSlow, problemsOf, questProblemOf, type Glance } from '../control/glance'
+import { camerasOf, jointLabel, loopSlow, problemsOf, questProblemOf, type Glance } from '../control/glance'
 import { armLabel, useLoaded } from './data'
 
 // The backend's log changes without an event, so it is read again this often while the view is open.
@@ -24,7 +26,7 @@ function clock(iso: string): string {
   return new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
 }
 
-/** Errors: the fault the robot is in with what to do, every stop explained, and the backend's events and log. */
+/** The error log: the fault the robot is in with what to do, the backend's events and log, and how to get help. */
 export function Errors({ glance, onShow }: { glance: Glance; onShow: (actuator: number) => void }) {
   const { robot, motors, saved } = glance
   const events = useLoaded(fetchEvents)
@@ -38,21 +40,26 @@ export function Errors({ glance, onShow }: { glance: Glance; onShow: (actuator: 
   const problems = problemsOf(glance)
   const camera = camerasOf(glance.cameras)
   const quest = questProblemOf(glance.driver)
+  const logText = [
+    ...[...(events.value ?? [])].map((event) => `${event.at} ${event.kind} ${event.message}`),
+    '',
+    ...(logs.value ?? []).map((line) => `${line.at} ${line.level} ${line.message}`),
+  ].join('\n')
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto px-6 py-5">
       <div className="flex flex-col gap-1">
-        <h2 className="text-[22px] font-semibold">Errors &amp; warnings</h2>
+        <h2 className="text-[22px] font-semibold">Error log</h2>
         <span className="text-sm text-muted">
           {problems === 0 ? 'Nothing wrong right now' : `${problems} ${problems === 1 ? 'problem' : 'problems'} now`}
-          {robot === undefined && ' · not connected to the box'}
+          {robot === undefined && ' · not connected to the machine'}
         </span>
       </div>
       {fault !== null && <HwFault fault={fault} />}
       {glance.canCard?.lost && (
         <Problem title="The CAN card has dropped off the PCIe bus" badge="reboot">
           <span>{glance.canCard.lost}</span>
-          <Steps steps={['Deactivate', 'Reboot the box', 'Activate again']} />
+          <Steps steps={['Deactivate', 'Reboot the machine', 'Activate again']} />
         </Problem>
       )}
       {drives.map((joint) => {
@@ -60,7 +67,7 @@ export function Errors({ glance, onShow }: { glance: Glance; onShow: (actuator: 
         return (
           <Problem
             key={joint.actuator}
-            title={`${armLabel(saved, joint.arm)} ${joint.joint}: ${statusLabel(joint.status)}`}
+            title={`${armLabel(saved, joint.arm)} ${jointLabel(joint.joint)}: ${statusLabel(joint.status)}`}
             badge={joint.status}
           >
             <span>
@@ -89,7 +96,7 @@ export function Errors({ glance, onShow }: { glance: Glance; onShow: (actuator: 
               'Stop recording',
               'Check the CAN cable to each arm, at both ends',
               'Keep the cables away from the power supply',
-              'Restart stack',
+              'Deactivate, then Activate again',
             ]}
           />
         </Problem>
@@ -100,14 +107,14 @@ export function Errors({ glance, onShow }: { glance: Glance; onShow: (actuator: 
           badge={`${Math.round(camera.worst.achieved_fps ?? 0)} of ${camera.worst.fps} fps · ${camera.dropped.toLocaleString('en-US')} dropped`}
         >
           <span>
-            Frames are being lost between the camera and the box. Episodes recorded now have gaps in their video.
+            Frames are being lost between the camera and the machine. Episodes recorded now have gaps in their video.
           </span>
           <Steps
             steps={[
               'Stop recording',
               'Tighten the screw-lock camera cable',
-              'Use a USB 3 port on the box',
-              'Restart stack',
+              'Use a USB 3 port on the machine',
+              'Deactivate, then Activate again',
             ]}
           />
         </Problem>
@@ -141,7 +148,7 @@ export function Errors({ glance, onShow }: { glance: Glance; onShow: (actuator: 
           {events.value?.length === 0 && <li className="px-3 py-2 text-muted">No events since the backend started.</li>}
         </ul>
       </Section>
-      <Stops />
+      <Help text={logText} />
       <Section title="Backend log">
         <ErrorNote error={logs.error} />
         <pre className="max-h-80 overflow-auto rounded-[12px] bg-ink px-3.5 py-3 font-mono text-xs leading-[19px] whitespace-pre-wrap text-[#d6d6d2]">
@@ -223,7 +230,7 @@ function HwFault({ fault }: { fault: string }) {
         disabled={action.pending !== null}
         onClick={() => action.run('deactivate', () => call(client.DELETE('/api/v1/robot', { body: { dehome: true } })))}
       >
-        {action.pending ? <LoaderCircle className="size-4 animate-spin" /> : <Square className="size-4 fill-current" />}
+        {action.pending ? <Spinner className="size-4" /> : <Square className="size-4 fill-current" />}
         Deactivate
       </Button>
       <ErrorNote error={action.error} />
@@ -231,66 +238,16 @@ function HwFault({ fault }: { fault: string }) {
   )
 }
 
-const STOPS: { name: string; where: string; does: string; recover: string }[] = [
-  {
-    name: 'Hold',
-    where: 'Robot info',
-    does: 'Detaches the driver and holds the arms where they are, torque on. A recording carries on.',
-    recover:
-      'Nothing to recover: the robot stays active. Activate takes it back to the home pose and attaches the driver again.',
-  },
-  {
-    name: 'Deactivate',
-    where: 'the header',
-    does: 'Detaches the driver, finishes the episode being recorded, plays the homing run backwards to rest when the robot is homed, then turns the torque off.',
-    recover: 'Activate: it homes and attaches the driver again.',
-  },
-  {
-    name: 'Restart stack',
-    where: 'Robot info',
-    does: 'Deactivate, then Activate: back to rest and the torque off, then up again, homed and driven.',
-    recover: 'Nothing to recover once it finishes; a step that fails says why.',
-  },
-  {
-    name: 'Disable',
-    where: 'Robot info',
-    does: 'The same as Deactivate without the dehome: the torque goes off where the arms stand, so they drop.',
-    recover: 'Support the arms first, then Activate.',
-  },
-  {
-    name: 'A hardware fault',
-    where: 'the robot itself',
-    does: 'The loop lost the hardware: the driver stops sending and the drives hold their last command. The header turns red.',
-    recover: 'Support the arms, Deactivate (no dehome after a fault), fix the cause, Activate.',
-  },
-  {
-    name: 'A motor fault',
-    where: 'one drive',
-    does: 'One drive reports a fault or stops replying. The robot stays active and the other motors carry on.',
-    recover: 'A reply coming back clears it. Otherwise Deactivate, check that joint, and Activate again.',
-  },
-]
-
-function Stops() {
+/** The way to help: the events and the log copied as text for a message to support. */
+function Help({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false)
   return (
-    <Section title="What each stop does">
-      <div className="overflow-hidden rounded-[12px] border border-line text-[13px] leading-[18px]">
-        {STOPS.map((stop) => (
-          <div
-            key={stop.name}
-            className="grid grid-cols-1 gap-x-4 gap-y-1 border-t border-line px-3.5 py-2.5 first:border-t-0 sm:grid-cols-[150px_1fr_1fr]"
-          >
-            <span className="flex flex-col">
-              <b className="text-sm">{stop.name}</b>
-              <span className="text-muted">{stop.where}</span>
-            </span>
-            <span>{stop.does}</span>
-            <span className="text-ink-2">
-              <b className="font-semibold">To recover:</b> {stop.recover}
-            </span>
-          </div>
-        ))}
-      </div>
-    </Section>
+    <div className="flex flex-wrap items-center gap-3 rounded-[12px] bg-surface px-4 py-3 text-sm">
+      <span className="min-w-0 flex-1 text-ink-2">Stuck? Copy the log and send it to support.</span>
+      <Button variant="quiet" size="sm" onClick={() => void copyText(text).then(() => setCopied(true))}>
+        {copied ? <Check className="size-4 text-ok" /> : <Copy className="size-4" />}
+        {copied ? 'Copied' : 'Copy the log'}
+      </Button>
+    </div>
   )
 }

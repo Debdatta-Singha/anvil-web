@@ -11,6 +11,7 @@ import {
 } from '@/api/placement'
 import type { WorkcellWire } from '@/api/workcell'
 import { ErrorNote } from '@/components/ErrorNote'
+import { Loading } from '@/components/Loading'
 import { Button } from '@/components/ui/Button'
 import { Card, CardLabel } from '@/components/ui/Card'
 import { useHealth } from '@/health/context'
@@ -186,7 +187,7 @@ function MountEditor({
         {urdf.error !== null && <ErrorNote error={urdf.error} className="m-10" />}
         <Overlap placement={placement} />
         {urdf.value !== undefined && joints !== undefined && (
-          <Suspense fallback={<p className="p-6 text-center text-sm text-muted">Loading the 3D view…</p>}>
+          <Suspense fallback={<Loading label="Loading the 3D view…" className="absolute inset-0" />}>
             <RobotScene
               urdf={urdf.value}
               joints={joints}

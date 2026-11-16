@@ -6,8 +6,9 @@ import { track } from '@/api/analytics'
 import { call, client } from '@/api/client'
 import { useRobot } from '@/api/robot'
 import { CONTROLS, modeOf, savedWorkcell, type DriverPreference, type WorkcellWire } from '@/api/workcell'
-import { Logo } from '@/components/Logo'
-import { Page } from '@/components/Page'
+import { RunNotes } from '@/components/RobotRun'
+import { useHealth } from '@/health/context'
+import { StatusStrip } from '@/health/Notices'
 import { Button } from '@/components/ui/Button'
 import { ErrorNote } from '@/components/ErrorNote'
 import { cn } from '@/lib/utils'
@@ -17,6 +18,7 @@ import { HardwareChecks, type ChecksOutcome } from './setup/HardwareChecks'
 import { Internet, type NetworkStatus } from './setup/Internet'
 import { Mechanical } from './setup/Mechanical'
 import { Ready } from './setup/Ready'
+import { ControlHeader } from './control/ControlHeader'
 import { YourSystem } from './setup/YourSystem'
 
 /** The guide's steps, by the names `preferences.setup_guide.completed` keeps the finished ones under. */
@@ -34,6 +36,7 @@ function patchGuide(guide: { completed?: StepId[]; hidden?: boolean }) {
 export function SetupGuide() {
   const navigate = useNavigate()
   const robot = useRobot()
+  const { glance, reloadWorkcell } = useHealth()
   // `null` until what the box says is done has been read, then the step shown.
   const [step, setStep] = useState<StepId | null>(null)
   // The steps the operator finished, `undefined` until the preferences are read.
@@ -102,13 +105,13 @@ export function SetupGuide() {
   // the step; Ready is where the guide ends, never a step to do.
   const online = network?.internet === true
   const finished = completed ?? []
-  // The checks as this visit ran them, else as a run before left them: kept done only while they pass.
+  // The checks as this visit ran them, else as a run before left them.
   const checksNow: ChecksOutcome = checks ?? (finished.includes('checks') ? 'passed' : null)
   const done: Record<StepId, boolean> = {
     internet: online || finished.includes('internet'),
     system: (saved !== null && saved !== undefined) || finished.includes('system'),
     mechanical: finished.includes('mechanical'),
-    checks: checksNow === 'passed',
+    checks: checksNow !== null,
     cameras: finished.includes('cameras'),
     ready: false,
   }
@@ -126,12 +129,12 @@ export function SetupGuide() {
     setStep(nextToDo(STEPS.indexOf(id)))
   }
 
-  /** What a run of the checks came to: shown, and kept as the step done only while they pass. */
+  /** What a run of the checks came to: shown, and kept as the step done, reminders and all, since none holds it up. */
   const checksRan = useCallback(
-    (outcome: 'passed' | 'failed') => {
+    (outcome: 'passed' | 'reminders') => {
       setChecks(outcome)
-      if (completed === undefined || completed.includes('checks') === (outcome === 'passed')) return
-      const now = outcome === 'passed' ? [...completed, 'checks' as const] : completed.filter((id) => id !== 'checks')
+      if (completed === undefined || completed.includes('checks')) return
+      const now = [...completed, 'checks' as const]
       setCompleted(now)
       if (!progressUnread) void patchGuide({ completed: now }).catch(() => undefined)
     },
@@ -153,23 +156,29 @@ export function SetupGuide() {
       network === undefined
         ? 'Checking…'
         : online
-          ? `Online · ${defaultLink?.ssid ?? network.default_route}`
+          ? `Online · ${defaultLink?.ssid ?? (defaultLink?.kind === 'ethernet' ? 'Ethernet' : network.default_route)}`
           : 'Offline',
     system: mode
       ? `${mode.robotLabel} · ${CONTROLS.find((control) => control.id === mode.control)?.label}`
       : 'Robot and control',
     mechanical: 'Mounting, cables, power',
     checks:
-      checksNow === 'passed' ? 'All passed' : checksNow === 'failed' ? 'Some failed' : 'CAN, motors, cameras, headset',
+      checksNow === 'passed'
+        ? 'All passed'
+        : checksNow === 'reminders'
+          ? 'Passed, with reminders'
+          : 'CAN, motors, cameras, headset',
     cameras: 'Place and focus',
     ready: 'Open Command Center',
   }
   // What the banner on a done step says made it done.
   const doneWhy: Record<StepId, string> = {
-    internet: online ? `The box is online, ${subs.internet.replace('Online · ', 'on ')}.` : 'You finished this step.',
+    internet: online
+      ? `This machine is online, ${subs.internet.replace('Online · ', 'on ')}.`
+      : 'You finished this step.',
     system: mode ? `Saved: ${subs.system}.` : 'You finished this step.',
     mechanical: 'You finished this step.',
-    checks: 'Every check passed.',
+    checks: checksNow === 'reminders' ? 'The checks ran, with a few reminders below.' : 'Every check passed.',
     cameras: 'You finished this step.',
     ready: '',
   }
@@ -183,148 +192,162 @@ export function SetupGuide() {
   }
 
   return (
-    <Page title="Setup guide" className="p-3">
-      <div className="flex min-h-0 flex-1 overflow-hidden rounded-lg bg-card max-md:flex-col">
-        <nav
-          aria-label="Setup steps"
-          className="flex w-62 shrink-0 flex-col gap-7 overflow-y-auto bg-ink px-5 py-6 text-white max-md:w-full max-md:p-2"
-        >
-          <div className="flex flex-col gap-1 max-md:hidden">
-            <Logo className="text-white" />
-            <span className="text-sm text-[#a8a8a4]">Setup guide</span>
-          </div>
-          <ol className="flex flex-col gap-1.5 max-md:flex-row max-md:justify-between">
-            {STEPS.map((id, i) => {
-              const active = id === step
-              const stepDone = done[id]
-              return (
-                <li key={id}>
-                  <button
-                    type="button"
-                    aria-current={active ? 'step' : undefined}
-                    aria-label={`Step ${i + 1}: ${labels[id]}${stepDone ? ', done' : ''}`}
-                    onClick={() => go(id)}
-                    className={cn(
-                      'flex min-h-14 w-full cursor-pointer items-center gap-3.5 rounded-[12px] px-3 py-2.5 text-left max-md:min-h-0 max-md:p-1.5',
-                      active ? 'bg-[#1e1e1e] ring-2 ring-accent' : 'hover:bg-[#1e1e1e]'
-                    )}
-                  >
-                    <span
+    <div className="flex h-full min-h-0 flex-col">
+      {/* The Command Center's header, as Settings has it: the robot's buttons where they always are. */}
+      <ControlHeader
+        withTiles={false}
+        glance={glance}
+        onWorkcellChanged={() => {
+          reloadWorkcell()
+          void loadSaved()
+        }}
+      />
+      <main className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-3">
+        <StatusStrip />
+        <RunNotes />
+        <div className="flex min-h-0 flex-1 overflow-hidden rounded-lg bg-card max-md:flex-col">
+          <nav
+            aria-label="Setup steps"
+            className="flex w-62 shrink-0 flex-col gap-7 overflow-y-auto bg-ink px-5 py-6 text-white max-md:w-full max-md:p-2"
+          >
+            <span className="text-lg font-semibold max-md:hidden">Setup guide</span>
+            <ol className="flex flex-col gap-1.5 max-md:flex-row max-md:justify-between">
+              {STEPS.map((id, i) => {
+                const active = id === step
+                const stepDone = done[id]
+                return (
+                  <li key={id}>
+                    <button
+                      type="button"
+                      aria-current={active ? 'step' : undefined}
+                      aria-label={`Step ${i + 1}: ${labels[id]}${stepDone ? ', done' : ''}`}
+                      onClick={() => go(id)}
                       className={cn(
-                        'flex size-7.5 shrink-0 items-center justify-center rounded-full text-sm font-bold',
-                        stepDone
-                          ? 'bg-ok text-white'
-                          : active
-                            ? 'bg-accent text-ink'
-                            : 'border-[1.5px] border-[#8c8c88] text-white'
+                        'flex min-h-14 w-full cursor-pointer items-center gap-3.5 rounded-[12px] px-3 py-2.5 text-left max-md:min-h-0 max-md:p-1.5',
+                        active ? 'bg-[#1e1e1e] ring-2 ring-accent' : 'hover:bg-[#1e1e1e]'
                       )}
                     >
-                      {stepDone ? <Check className="size-4.5" strokeWidth={3} /> : i + 1}
-                    </span>
-                    <span className="flex min-w-0 flex-1 flex-col gap-0.5 max-md:hidden">
-                      <span className="flex items-center justify-between gap-2">
-                        <span className={cn('text-base font-semibold', stepDone ? 'text-[#a8a8a4]' : 'text-white')}>
-                          {labels[id]}
-                        </span>
-                        {stepDone ? (
-                          <span className="rounded-full bg-ok/25 px-2 py-0.5 text-xs font-bold text-[#7ee2a8]">
-                            Done
-                          </span>
-                        ) : (
-                          id !== 'ready' && (
-                            <span className="shrink-0 rounded-full bg-accent/20 px-2 py-0.5 text-xs font-bold whitespace-nowrap text-accent">
-                              To do
-                            </span>
-                          )
+                      <span
+                        className={cn(
+                          'flex size-7.5 shrink-0 items-center justify-center rounded-full text-sm font-bold',
+                          stepDone
+                            ? 'bg-ok text-white'
+                            : active
+                              ? 'bg-accent text-ink'
+                              : 'border-[1.5px] border-[#8c8c88] text-white'
                         )}
+                      >
+                        {stepDone ? <Check className="size-4.5" strokeWidth={3} /> : i + 1}
                       </span>
-                      <span className="text-[13px] leading-[17px] text-[#8c8c88]">{subs[id]}</span>
-                    </span>
-                  </button>
-                </li>
-              )
-            })}
-          </ol>
-          <div className="flex-1 max-md:hidden" />
-          <div className="flex flex-col gap-2.5 text-[13px] max-md:hidden leading-[18px] text-[#a8a8a4]">
-            <span className="flex items-center gap-2 text-white">
-              <span className={cn('size-2 rounded-full', online ? 'bg-accent' : 'bg-[#8c8c88]')} />
-              {network === undefined ? 'Checking the network…' : online ? 'The box is online' : 'The box is offline'}
-            </span>
-            <span>Exit anytime. Reopen it from Setup guide at the top of the command center.</span>
+                      <span className="flex min-w-0 flex-1 flex-col gap-0.5 max-md:hidden">
+                        <span className="flex items-center justify-between gap-2">
+                          <span className={cn('text-base font-semibold', stepDone ? 'text-[#a8a8a4]' : 'text-white')}>
+                            {labels[id]}
+                          </span>
+                          {stepDone ? (
+                            <span className="rounded-full bg-ok/25 px-2 py-0.5 text-xs font-bold text-[#7ee2a8]">
+                              Done
+                            </span>
+                          ) : (
+                            id !== 'ready' && (
+                              <span className="shrink-0 rounded-full bg-accent/20 px-2 py-0.5 text-xs font-bold whitespace-nowrap text-accent">
+                                To do
+                              </span>
+                            )
+                          )}
+                        </span>
+                        <span className="text-[13px] leading-[17px] text-[#8c8c88]">{subs[id]}</span>
+                      </span>
+                    </button>
+                  </li>
+                )
+              })}
+            </ol>
+            <div className="flex-1 max-md:hidden" />
+            <div className="flex flex-col gap-2.5 text-[13px] max-md:hidden leading-[18px] text-[#a8a8a4]">
+              <span className="flex items-center gap-2 text-white">
+                <span className={cn('size-2 rounded-full', online ? 'bg-accent' : 'bg-[#8c8c88]')} />
+                {network === undefined
+                  ? 'Checking the network…'
+                  : online
+                    ? 'This machine is online'
+                    : 'This machine is offline'}
+              </span>
+              <span>Exit anytime. Reopen it from Setup guide at the top of the command center.</span>
+            </div>
+          </nav>
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+            <div className="flex items-center justify-between pt-4 pr-5 pl-9 max-md:pl-4">
+              <span className="font-mono text-[13px] tracking-[0.08em] text-muted">
+                STEP {index + 1} OF {STEPS.length}
+                {step !== null && step !== 'ready' && (done[step] ? ' · DONE' : ' · TO DO')}
+              </span>
+              <button
+                type="button"
+                onClick={exit}
+                className="flex h-11 cursor-pointer items-center gap-2 rounded-[12px] bg-surface px-3.5 text-[15px] font-medium hover:bg-surface-2"
+              >
+                Exit setup
+                <X className="size-4" />
+              </button>
+            </div>
+            {loadError !== null && <ErrorNote error={loadError} className="mx-9 mt-3 max-md:mx-4" />}
+            {step === null && (
+              <span className="m-auto text-sm text-muted">Finding the first step that still needs you…</span>
+            )}
+            {step !== null && step !== 'ready' && done[step] && (step !== 'checks' || checks !== null) && (
+              <DoneBanner why={doneWhy[step]} next={labels[nextToDo(index)]} onNext={() => go(nextToDo(index))} />
+            )}
+            {step === 'internet' && (
+              <Internet
+                network={network}
+                error={networkError}
+                checking={checkingNetwork}
+                onCheck={checkNetwork}
+                // Offline, on to the next step with this one still to do.
+                onNext={() => (online ? finish('internet') : go(nextToDo(STEPS.indexOf('internet'))))}
+              />
+            )}
+            {step === 'system' && saved !== undefined && (
+              <YourSystem
+                robot={robot}
+                saved={saved}
+                mode={mode}
+                onBack={() => go('internet')}
+                onSaved={() => void loadSaved().then(() => finish('system'))}
+                onReload={loadSaved}
+              />
+            )}
+            {step === 'mechanical' && (
+              <Mechanical
+                yourRobot={mode?.robot ?? null}
+                onBack={() => go('system')}
+                onNext={() => finish('mechanical')}
+              />
+            )}
+            {step === 'checks' && saved !== undefined && (
+              <HardwareChecks
+                robot={robot}
+                saved={saved}
+                mode={mode}
+                onBack={() => go('cameras')}
+                onOutcome={checksRan}
+                onNext={() => go(nextToDo(STEPS.indexOf('checks')))}
+              />
+            )}
+            {step === 'cameras' && saved !== undefined && (
+              <Cameras
+                saved={saved}
+                onBack={() => go('mechanical')}
+                onNext={() => finish('cameras')}
+                onSaved={loadSaved}
+              />
+            )}
+            {step === 'ready' && <Ready mode={mode} online={online} checks={checksNow} onFinish={finishGuide} />}
           </div>
-        </nav>
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-          <div className="flex items-center justify-between pt-4 pr-5 pl-9 max-md:pl-4">
-            <span className="font-mono text-[13px] tracking-[0.08em] text-muted">
-              STEP {index + 1} OF {STEPS.length}
-              {step !== null && step !== 'ready' && (done[step] ? ' · DONE' : ' · TO DO')}
-            </span>
-            <button
-              type="button"
-              onClick={exit}
-              className="flex h-11 cursor-pointer items-center gap-2 rounded-[12px] bg-surface px-3.5 text-[15px] font-medium hover:bg-surface-2"
-            >
-              Exit setup
-              <X className="size-4" />
-            </button>
-          </div>
-          {loadError !== null && <ErrorNote error={loadError} className="mx-9 mt-3 max-md:mx-4" />}
-          {step === null && (
-            <span className="m-auto text-sm text-muted">Finding the first step that still needs you…</span>
-          )}
-          {step !== null && step !== 'ready' && done[step] && (step !== 'checks' || checks !== null) && (
-            <DoneBanner why={doneWhy[step]} next={labels[nextToDo(index)]} onNext={() => go(nextToDo(index))} />
-          )}
-          {step === 'internet' && (
-            <Internet
-              network={network}
-              error={networkError}
-              checking={checkingNetwork}
-              onCheck={checkNetwork}
-              onNext={() => finish('internet')}
-              onSkip={exit}
-            />
-          )}
-          {step === 'system' && saved !== undefined && (
-            <YourSystem
-              robot={robot}
-              saved={saved}
-              mode={mode}
-              onBack={() => go('internet')}
-              onSaved={() => void loadSaved().then(() => finish('system'))}
-              onReload={loadSaved}
-            />
-          )}
-          {step === 'mechanical' && (
-            <Mechanical
-              yourRobot={mode?.robot ?? null}
-              onBack={() => go('system')}
-              onNext={() => finish('mechanical')}
-            />
-          )}
-          {step === 'checks' && saved !== undefined && (
-            <HardwareChecks
-              robot={robot}
-              saved={saved}
-              mode={mode}
-              onBack={() => go('cameras')}
-              onOutcome={checksRan}
-              onNext={() => go(nextToDo(STEPS.indexOf('checks')))}
-            />
-          )}
-          {step === 'cameras' && saved !== undefined && (
-            <Cameras
-              saved={saved}
-              onBack={() => go('mechanical')}
-              onNext={() => finish('cameras')}
-              onSaved={loadSaved}
-            />
-          )}
-          {step === 'ready' && <Ready mode={mode} online={online} checks={checksNow} onFinish={finishGuide} />}
         </div>
-      </div>
-    </Page>
+      </main>
+    </div>
   )
 }
 

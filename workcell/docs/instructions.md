@@ -27,6 +27,12 @@ loop is Rust; Python composes it. These docs are of the exact version installed 
 
 Use the `with` blocks the quickstart uses: leaving them stops the loop and closes the hardware.
 
+## The web app
+
+The web app serving these docs has an HTTP API at the same address, under `/api/v1/`, described by `/openapi.json`.
+Read it to see the state of the robot, its driver and the faults they report, such as whether the robot is up before a
+script brings it up. Ask before a call that changes anything.
+
 ## Rules
 
 - **Sim first.** Run a new script against the sim before real drives. Ask before running anything that moves a real

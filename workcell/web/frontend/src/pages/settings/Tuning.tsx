@@ -1,4 +1,4 @@
-import { Check, LoaderCircle, RotateCcw, Save, Undo2 } from 'lucide-react'
+import { Check, RotateCcw, Save, Undo2 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { call, client, type RobotStatus } from '@/api/client'
@@ -22,12 +22,14 @@ import type { WorkcellWire } from '@/api/workcell'
 import { ErrorNote } from '@/components/ErrorNote'
 import { Button } from '@/components/ui/Button'
 import { Card, CardLabel } from '@/components/ui/Card'
+import { Spinner } from '@/components/ui/Spinner'
 import { useAction } from '@/lib/useAction'
 import { cn } from '@/lib/utils'
 
 import { armLabel } from '../robot-info/data'
 import { NumberField } from './NumberField'
 import { Profiles } from './Profiles'
+import { jointLabel } from '@/pages/control/glance'
 
 /** Whether the robot has a loop whose controllers take settings. */
 function isLive(robot: RobotStatus | undefined): boolean {
@@ -202,11 +204,7 @@ export function Tuning({
                 Discard
               </Button>
               <Button variant="primary" size="sm" disabled={changes === 0 || action.pending !== null} onClick={apply}>
-                {action.pending === 'apply' ? (
-                  <LoaderCircle className="size-4 animate-spin" />
-                ) : (
-                  <Check className="size-4" />
-                )}
+                {action.pending === 'apply' ? <Spinner className="size-4" /> : <Check className="size-4" />}
                 Apply{changes > 0 ? ` ${changes} ${changes === 1 ? 'change' : 'changes'}` : ''}
               </Button>
               <Button
@@ -227,11 +225,7 @@ export function Tuning({
                   })
                 }
               >
-                {action.pending === 'reset' ? (
-                  <LoaderCircle className="size-4 animate-spin" />
-                ) : (
-                  <RotateCcw className="size-4" />
-                )}
+                {action.pending === 'reset' ? <Spinner className="size-4" /> : <RotateCcw className="size-4" />}
                 Reset
               </Button>
               <Button
@@ -256,11 +250,7 @@ export function Tuning({
                   })
                 }
               >
-                {action.pending === 'save' ? (
-                  <LoaderCircle className="size-4 animate-spin" />
-                ) : (
-                  <Save className="size-4" />
-                )}
+                {action.pending === 'save' ? <Spinner className="size-4" /> : <Save className="size-4" />}
                 Save to workcell
               </Button>
             </div>
@@ -380,7 +370,7 @@ function ArmCard({
           {arm.joints.map((_, joint) => (
             <tr key={joint}>
               <td className="truncate font-mono text-[13px]" title={names[joint]}>
-                {names[joint]}
+                {jointLabel(names[joint] ?? '')}
               </td>
               {JOINT_COLUMNS.map((column) => {
                 const field: TuningField = { joint, key: column.key }

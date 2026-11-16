@@ -192,6 +192,7 @@ function Hands({ status, robot, pending, run }: CardProps & { robot: RobotStatus
                       ? `No RealHand mass is described for the ${hand.arm} arm; set its gripper by hand`
                       : `No ${hand.side} arm in the workcell`}
               </span>
+              {hand.error !== null && <span className="text-sm text-bad-ink">Not answering: {hand.error}</span>}
             </div>
           </div>
         ))

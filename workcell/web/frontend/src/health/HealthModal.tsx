@@ -16,6 +16,7 @@ import { useAction } from '@/lib/useAction'
 import { cn } from '@/lib/utils'
 import { episodeNow, type Glance } from '@/pages/control/glance'
 import { armLabel } from '@/pages/robot-info/data'
+import { QuestControllers } from '@/pages/control/QuestControllers'
 import { HeadsetHealth } from '@/quest/QuestHealth'
 
 import { WINDOW_TEXT, type Problem } from './categories'
@@ -51,7 +52,7 @@ export function HealthModal() {
           {category.id === 'episode' && <EpisodeDetails glance={glance} />}
           <div className="flex justify-end">
             <Button variant="quiet" size="sm" onClick={() => deepDive('/info?view=errors')}>
-              Everything on Robot info
+              Everything on Robot
             </Button>
           </div>
         </DialogContent>
@@ -103,7 +104,7 @@ function Facts({ rows }: { rows: [string, ReactNode][] }) {
 
 function ControlDetails({ glance }: { glance: Glance }) {
   const { robot, state } = glance
-  if (robot === undefined) return <p className="text-sm text-muted">The page is not connected to the box.</p>
+  if (robot === undefined) return <p className="text-sm text-muted">The page is not connected to the machine.</p>
   return (
     <>
       <FaultNotice robot={robot} />
@@ -134,6 +135,9 @@ function pctText(shares: Glance['shares'], pct: number | null | undefined): stri
 }
 
 function CanDetails({ glance, canDrops }: { glance: Glance; canDrops: number | null }) {
+  if (glance.robot?.sim === true) {
+    return <p className="text-sm text-muted">The sim has no CAN interfaces: the arms answer the loop directly.</p>
+  }
   const report = glance.hardware.report
   const links = report?.links ?? []
   const card = glance.canCard
@@ -148,7 +152,7 @@ function CanDetails({ glance, canDrops }: { glance: Glance; canDrops: number | n
     return (
       <>
         <Facts rows={[answered, ...cardRow]} />
-        <p className="text-sm text-muted">No CAN links while the robot is inactive, or in the sim.</p>
+        <p className="text-sm text-muted">No CAN interfaces to show while the robot is inactive.</p>
       </>
     )
   }
@@ -158,7 +162,7 @@ function CanDetails({ glance, canDrops }: { glance: Glance; canDrops: number | n
         <table className="w-full text-left text-sm">
           <thead className="text-[13px] text-muted">
             <tr>
-              {['Arm', 'Port', 'State', 'Error counters (rx / tx)', 'Dropped', 'Packets (rx / tx)'].map((head) => (
+              {['Arm', 'Interface', 'State', 'Error counters (rx / tx)', 'Dropped', 'Packets (rx / tx)'].map((head) => (
                 <th key={head} className="py-1.5 pr-3 font-semibold">
                   {head}
                 </th>
@@ -190,7 +194,7 @@ function CanDetails({ glance, canDrops }: { glance: Glance; canDrops: number | n
           answered,
           ...cardRow,
           ['Dropped since Activate', canDrops ?? '—'],
-          ['Ports standing in', (report?.aliased ?? []).join(', ') || 'none: every arm on its own port'],
+          ['Interfaces standing in', (report?.aliased ?? []).join(', ') || 'none: every arm on its own interface'],
         ]}
       />
     </>
@@ -202,6 +206,7 @@ function QuestDetails({ glance }: { glance: Glance }) {
   if (driver?.kind !== 'quest') {
     return (
       <>
+        <QuestControllers />
         <p className="text-sm text-muted">The Quest driver is not attached: Activate attaches it.</p>
         <HeadsetHealth />
       </>
@@ -210,6 +215,7 @@ function QuestDetails({ glance }: { glance: Glance }) {
   const status = driver.status
   return (
     <>
+      <QuestControllers />
       <Facts
         rows={[
           ['Headset', status.connected ? 'tracking' : status.ready ? 'ready, no poses yet' : 'checking'],

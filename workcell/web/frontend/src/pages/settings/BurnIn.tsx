@@ -1,4 +1,4 @@
-import { Flame, LoaderCircle, Pause, Play, Square } from 'lucide-react'
+import { Flame, Pause, Play, Square } from 'lucide-react'
 import { useCallback, useState, type ReactNode } from 'react'
 
 import { call, client, type Schemas } from '@/api/client'
@@ -7,6 +7,7 @@ import { ErrorNote } from '@/components/ErrorNote'
 import { Button } from '@/components/ui/Button'
 import { Card, CardLabel } from '@/components/ui/Card'
 import { Dialog, DialogClose, DialogContent } from '@/components/ui/Dialog'
+import { Spinner } from '@/components/ui/Spinner'
 import { Switch } from '@/components/ui/Switch'
 import { useAction } from '@/lib/useAction'
 import { usePoll } from '@/lib/usePoll'
@@ -149,7 +150,7 @@ export function BurnIn() {
         ) : (
           <Dialog open={confirming} onOpenChange={setConfirming}>
             <Button variant="primary" size="sm" disabled={busy || !startable} onClick={() => setConfirming(true)}>
-              {action.pending === 'start' ? <LoaderCircle className="animate-spin" /> : <Flame className="size-4" />}
+              {action.pending === 'start' ? <Spinner /> : <Flame className="size-4" />}
               Start burn-in
             </Button>
             {confirming && (

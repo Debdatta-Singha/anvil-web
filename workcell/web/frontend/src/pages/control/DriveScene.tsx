@@ -3,6 +3,7 @@ import * as THREE from 'three'
 
 import type { KeyboardArm } from '@/api/teleop'
 import type { UrdfJoint } from '@/api/motors'
+import { Loading } from '@/components/Loading'
 import { Scene, type ArmLabel } from '@/pages/robot-info/scene'
 import { useViewFrames } from '@/pages/robot-info/useViewFrames'
 
@@ -62,8 +63,6 @@ class DriveScene extends Scene {
     private readonly onArm: (arm: string) => void
   ) {
     super(container)
-    // Clear of the badge and readouts along the top, and of the key legend and the sticks along the bottom.
-    this.placeGizmo('top-1/2 right-1.5 -translate-y-1/2')
     this.world.rotation.x = -Math.PI / 2
     this.scene.add(this.world)
     this.grid = new THREE.PolarGridHelper(GRID_RADIUS_M, 12, 5, 48, DRIVEN, 0xb9b9b4)
@@ -163,6 +162,7 @@ export default function DriveSceneView({
   arms,
   driven,
   headingRef,
+  gizmoHost,
   onClick,
   onArm,
 }: {
@@ -175,6 +175,8 @@ export default function DriveSceneView({
   driven: string | null
   /** Set to read the way the view faces, for the keys. */
   headingRef: React.RefObject<(() => number) | null>
+  /** Where the world axes stand, clear of the sticks in the bottom corners; until it is mounted, nowhere. */
+  gizmoHost: HTMLElement | null
   onClick: (click: Click) => void
   onArm: (arm: string) => void
 }) {
@@ -214,14 +216,16 @@ export default function DriveSceneView({
   }, [q])
 
   useEffect(() => {
+    if (gizmoHost !== null) scene.current?.mountGizmo(gizmoHost)
+  }, [gizmoHost, urdf, joints, labels, actuatorArm, headingRef, frames])
+
+  useEffect(() => {
     scene.current?.show(arms, driven)
   }, [arms, driven])
 
   return (
     <div ref={container} className="relative size-full overflow-hidden">
-      {loading && (
-        <span className="absolute inset-x-0 bottom-3 text-center text-sm text-muted">Loading the robot's meshes…</span>
-      )}
+      {loading && <Loading label="Loading the robot's meshes…" className="pointer-events-none absolute inset-0" />}
     </div>
   )
 }

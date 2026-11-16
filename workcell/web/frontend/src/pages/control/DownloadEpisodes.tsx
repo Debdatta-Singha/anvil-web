@@ -49,7 +49,7 @@ export function DownloadEpisodes({
       {open && (
         <DialogContent
           title="Download episodes"
-          description="Pick whole sessions or single episodes. They download as one .tar, laid out by session as the box keeps them."
+          description="Pick whole sessions or single episodes. They download as one .tar, laid out by session as the machine keeps them."
           className="max-w-2xl"
         >
           <EpisodePick

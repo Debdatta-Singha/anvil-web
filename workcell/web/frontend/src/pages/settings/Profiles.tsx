@@ -1,4 +1,4 @@
-import { Check, ChevronDown, ChevronRight, LoaderCircle, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { Check, ChevronDown, ChevronRight, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 
 import { call, client } from '@/api/client'
@@ -22,6 +22,7 @@ import { ErrorNote } from '@/components/ErrorNote'
 import { Button } from '@/components/ui/Button'
 import { Card, CardLabel } from '@/components/ui/Card'
 import { Dialog, DialogClose, DialogContent } from '@/components/ui/Dialog'
+import { Spinner } from '@/components/ui/Spinner'
 import { useAction } from '@/lib/useAction'
 import { cn } from '@/lib/utils'
 
@@ -288,7 +289,7 @@ function ProfileRow({
           title={profile.active ? 'The controller runs this profile' : (runningWhy ?? profile.unfit ?? undefined)}
           onClick={onSwitch}
         >
-          {switching ? <LoaderCircle className="size-4 animate-spin" /> : <Check className="size-4" />}
+          {switching ? <Spinner className="size-4" /> : <Check className="size-4" />}
           {profile.active ? 'Running' : 'Switch'}
         </Button>
       </div>
@@ -753,7 +754,7 @@ function NewProfile({
           disabled={name.trim() === '' || arm === null || action.pending !== null}
           onClick={() => void make()}
         >
-          {action.pending === null ? <Plus className="size-4" /> : <LoaderCircle className="size-4 animate-spin" />}
+          {action.pending === null ? <Plus className="size-4" /> : <Spinner className="size-4" />}
           Make profile
         </Button>
       </div>

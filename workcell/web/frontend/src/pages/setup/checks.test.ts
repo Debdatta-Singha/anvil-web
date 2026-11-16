@@ -64,12 +64,13 @@ describe('canRows', () => {
     }
     const rows = canRows(hardware, wire)
     const [left, right] = rows as [CheckRow, CheckRow]
-    expect(left).toMatchObject({ state: 'fail', result: '1/2 motors pass' })
+    expect(left).toMatchObject({ state: 'warn', result: '1/2 motors answering' })
     expect(left.chips?.map((chip) => [chip.label, chip.state])).toEqual([
       ['j1', 'pass'],
-      ['j2', 'fail'],
+      ['j2', 'warn'],
     ])
-    expect(left.lines).toEqual(['left j2: DM4340 (slave 0x02) did not answer'])
+    // Its chip says which motor did not answer, so no line repeats it.
+    expect(left.lines).toEqual([])
     expect(left.help).toBeDefined()
     expect(right).toMatchObject({ state: 'pass', result: '1/1 motors answering' })
     expect(rows).toHaveLength(2)
@@ -101,14 +102,14 @@ describe('canRows', () => {
       },
     }
     const [left, right] = canRows(hardware, wire) as [CheckRow, CheckRow]
-    expect(left).toMatchObject({ state: 'fail', result: 'No CAN detected', lines: [] })
+    expect(left).toMatchObject({ state: 'warn', result: 'No CAN detected', lines: [] })
     expect(left.help).toContain('left arm’s CAN')
-    expect(right).toMatchObject({ state: 'fail', result: 'No motor answered', lines: [] })
+    expect(right).toMatchObject({ state: 'warn', result: 'No motor answered', lines: [] })
   })
 })
 
 describe('headsetRow', () => {
-  it('fails on the first check that ran and failed, naming it', () => {
+  it('reminds of the first check that ran and failed, in its own words', () => {
     const row = headsetRow(
       {
         watched: true,
@@ -123,7 +124,7 @@ describe('headsetRow', () => {
       },
       null
     )
-    expect(row).toMatchObject({ state: 'fail', result: 'Authorized failed' })
+    expect(row).toMatchObject({ state: 'warn', result: 'Allow USB debugging on the headset' })
     expect(row.help).toBeDefined()
   })
 })

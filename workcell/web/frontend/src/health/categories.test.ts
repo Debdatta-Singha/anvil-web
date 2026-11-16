@@ -226,7 +226,7 @@ describe('the header tiles', () => {
     expect(tilesWith({ robot: slow })('can')).toMatchObject({ value: '300 Hz', tone: 'bad' })
   })
 
-  it('read the Quest’s batteries once the driver has them, red when a battery check warns', () => {
+  it('read the Quest’s batteries once the driver has them, amber when a battery check warns', () => {
     const quest = (left_pct: number | null, outcome: 'passed' | 'warned') =>
       ({
         kind: 'quest',
@@ -241,7 +241,7 @@ describe('the header tiles', () => {
     })
     expect(tilesWith({ saved: workcell([]), driver: quest(12, 'warned') })('quest')).toMatchObject({
       value: '81 12 64',
-      tone: 'bad',
+      tone: 'warn',
     })
   })
 

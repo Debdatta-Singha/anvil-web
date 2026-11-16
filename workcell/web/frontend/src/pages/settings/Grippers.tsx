@@ -1,4 +1,3 @@
-import { LoaderCircle } from 'lucide-react'
 import { useState } from 'react'
 
 import { call, client } from '@/api/client'
@@ -6,27 +5,20 @@ import { externalGripperOf, type ArmWire, type ExternalGripper, type WorkcellWir
 import { ErrorNote } from '@/components/ErrorNote'
 import { Button } from '@/components/ui/Button'
 import { Card, CardLabel } from '@/components/ui/Card'
-import { Switch } from '@/components/ui/Switch'
+import { Spinner } from '@/components/ui/Spinner'
 import { useAction } from '@/lib/useAction'
-import { cn } from '@/lib/utils'
 
 import { armLabel } from '../robot-info/data'
 import { NumberField } from './NumberField'
 
-/** One follower's gripper as the card edits it: whether it is external, its CAN IDs as typed, and its weight. */
+/** One follower's external gripper as the card edits it: its CAN IDs as typed, and its weight. */
 interface Draft {
-  external: boolean
   ids: string
   massKg: number
 }
 
-function draftOf(arm: ArmWire): Draft {
-  const external = externalGripperOf(arm)
-  return {
-    external: external !== null,
-    ids: (external?.can_ids ?? []).map((id) => `0x${id.toString(16)}`).join(', '),
-    massKg: external?.inertial.mass_kg ?? 0,
-  }
+function draftOf(gripper: ExternalGripper): Draft {
+  return { ids: gripper.can_ids.map((id) => `0x${id.toString(16)}`).join(', '), massKg: gripper.inertial.mass_kg }
 }
 
 /** The IDs typed, in hex like `0x30` or decimal, apart by commas or spaces; a message naming the first that is not one. */
@@ -40,62 +32,45 @@ function parseIds(typed: string): number[] | string {
   return ids
 }
 
-/** The gripper the stack drives for `arm`: the saved one where it drives one, else the one its preset ships. */
-function drivenGripper(arm: ArmWire, shipped: WorkcellWire | undefined): unknown {
-  if (externalGripperOf(arm) === null) return arm.description.gripper
-  return shipped?.robot.arms.find((candidate) => candidate.name === arm.name)?.description.gripper
-}
-
 /**
- * Each follower's gripper: the one its model ships with, or an external one the customer's own code drives on the
- * arm's bus. An external gripper takes no actuator and no part of the robot's URDF; the arm ends at its hand, which
- * carries the gripper's weight, and the CAN IDs named are refused where they are any the arm's motors use. Saved into
- * the workcell, so the robot comes up with it on the next Activate.
+ * The external gripper on each follower, where the robot's gripper choice is External: what the arm ends in is the
+ * customer's own, a dexterous hand say, driven by their code. The arm carries its weight, and the CAN IDs it answers
+ * on, if it shares the arm's bus, are kept clear of the arm's own motors. Saved into the workcell. Nothing while the
+ * arms keep the gripper they ship with.
  */
-export function Grippers({
-  saved,
-  shipped,
-  onSaved,
-}: {
-  saved: WorkcellWire
-  /** The preset this workcell's mode comes from, whose grippers an arm goes back to. */
-  shipped: WorkcellWire | undefined
-  onSaved: () => void
-}) {
-  const followers = saved.robot.arms.filter((arm) => arm.role === 'follower')
+export function Grippers({ saved, onSaved }: { saved: WorkcellWire; onSaved: () => void }) {
+  const external = saved.robot.arms.flatMap((arm) => {
+    const gripper = arm.role === 'follower' ? externalGripperOf(arm) : null
+    return gripper ? [{ arm, gripper }] : []
+  })
   // Edits are against the workcell as it was read, so one read again, after a save or from elsewhere, starts afresh.
   const [edited, setEdited] = useState<{ against: WorkcellWire; drafts: Record<string, Draft> } | null>(null)
   const drafts = edited?.against === saved ? edited.drafts : {}
   const save = useAction()
-  const draftFor = (arm: ArmWire) => drafts[arm.name] ?? draftOf(arm)
-  const edit = (arm: ArmWire, change: Partial<Draft>) =>
-    setEdited({ against: saved, drafts: { ...drafts, [arm.name]: { ...draftFor(arm), ...change } } })
-  const unchanged = followers.every((arm) => JSON.stringify(draftFor(arm)) === JSON.stringify(draftOf(arm)))
-  const refused = followers.flatMap((arm) => {
-    const parsed = draftFor(arm).external ? parseIds(draftFor(arm).ids) : []
+  if (external.length === 0) return null
+
+  const draftFor = (arm: ArmWire, gripper: ExternalGripper) => drafts[arm.name] ?? draftOf(gripper)
+  const edit = (arm: ArmWire, gripper: ExternalGripper, change: Partial<Draft>) =>
+    setEdited({ against: saved, drafts: { ...drafts, [arm.name]: { ...draftFor(arm, gripper), ...change } } })
+  const unchanged = external.every(
+    ({ arm, gripper }) => JSON.stringify(draftFor(arm, gripper)) === JSON.stringify(draftOf(gripper))
+  )
+  const refused = external.flatMap(({ arm, gripper }) => {
+    const parsed = parseIds(draftFor(arm, gripper).ids)
     return typeof parsed === 'string' ? [`${armLabel(saved, arm.name)}: ${parsed}`] : []
   })
 
-  function gripperOf(arm: ArmWire): unknown {
-    const draft = draftFor(arm)
-    if (!draft.external) return drivenGripper(arm, shipped)
-    const kept = externalGripperOf(arm)
-    const external: ExternalGripper = {
-      can_ids: parseIds(draft.ids) as number[],
-      inertial: {
-        com_m: [0, 0, 0],
-        inertia_kgm2: [0, 0, 0, 0, 0, 0],
-        ...kept?.inertial,
-        mass_kg: draft.massKg,
-      },
-    }
-    return { external }
-  }
-
   async function run() {
-    const arms = saved.robot.arms.map((arm) =>
-      arm.role === 'follower' ? { ...arm, description: { ...arm.description, gripper: gripperOf(arm) } } : arm
-    )
+    const arms = saved.robot.arms.map((arm) => {
+      const gripper = arm.role === 'follower' ? externalGripperOf(arm) : null
+      if (gripper === null) return arm
+      const draft = draftFor(arm, gripper)
+      const changed: ExternalGripper = {
+        can_ids: parseIds(draft.ids) as number[],
+        inertial: { ...gripper.inertial, mass_kg: draft.massKg },
+      }
+      return { ...arm, description: { ...arm.description, gripper: { external: changed } } }
+    })
     // The drafts stay until the saved workcell is read again, so the card shows what was saved meanwhile.
     const done = await save.run('save', () =>
       call(client.PUT('/api/v1/workcell', { body: { ...saved, robot: { ...saved.robot, arms } } }))
@@ -105,63 +80,46 @@ export function Grippers({
 
   return (
     <Card className="gap-3">
-      <CardLabel>Grippers</CardLabel>
+      <div className="flex flex-col gap-1">
+        <CardLabel>External gripper</CardLabel>
+        <p className="max-w-150 text-sm leading-5 text-muted">
+          Your own end effector, a dexterous hand for example, which your code drives. Give its weight, so the arm holds
+          it up, and the CAN IDs it answers on if it shares the arm&apos;s bus, so they are kept clear of the arm&apos;s
+          own motors.
+        </p>
+      </div>
       <div className="flex flex-col divide-y divide-line">
-        {followers.map((arm) => {
-          const draft = draftFor(arm)
-          const driven = drivenGripper(arm, shipped) as { family?: string; version?: number } | undefined
+        {external.map(({ arm, gripper }) => {
+          const draft = draftFor(arm, gripper)
           return (
-            <div key={arm.name} className="flex flex-wrap items-center gap-x-4 gap-y-2 py-2.5">
+            <div key={arm.name} className="flex flex-wrap items-center gap-x-5 gap-y-2 py-2.5">
               <span className="w-28 font-semibold">{armLabel(saved, arm.name)}</span>
               <label className="flex items-center gap-2 text-sm">
-                <Switch
-                  checked={draft.external}
-                  // Until the presets are read, an external gripper has nothing to go back to.
-                  disabled={driven === undefined}
-                  onCheckedChange={(external) => edit(arm, { external })}
-                  aria-label={`${armLabel(saved, arm.name)} carries an external gripper`}
-                />
-                <span className="w-40">
-                  {draft.external
-                    ? 'External'
-                    : driven?.family
-                      ? `${driven.family} v${driven.version}`
-                      : 'The shipped gripper'}
-                </span>
-              </label>
-              <label className={cn('flex items-center gap-2 text-sm', !draft.external && 'text-muted')}>
-                CAN IDs
-                <input
-                  type="text"
-                  aria-label={`${armLabel(saved, arm.name)} external gripper CAN IDs`}
-                  placeholder="0x30, 0x31"
-                  disabled={!draft.external}
-                  value={draft.ids}
-                  onChange={(event) => edit(arm, { ids: event.target.value })}
-                  className="h-11 w-40 rounded-sm border border-line-strong bg-card px-2.5 font-mono text-sm outline-none focus-visible:border-ink disabled:cursor-not-allowed disabled:bg-surface disabled:text-muted"
-                />
-              </label>
-              <label className={cn('flex items-center gap-2 text-sm', !draft.external && 'text-muted')}>
                 Weight, kg
                 <NumberField
                   label={`${armLabel(saved, arm.name)} external gripper weight, kg`}
                   value={draft.massKg}
-                  disabled={!draft.external}
-                  onCommit={(massKg) => edit(arm, { massKg })}
+                  onCommit={(massKg) => edit(arm, gripper, { massKg })}
                   className="w-24"
+                />
+              </label>
+              <label className="flex items-center gap-2 text-sm">
+                CAN IDs
+                <input
+                  type="text"
+                  aria-label={`${armLabel(saved, arm.name)} external gripper CAN IDs`}
+                  placeholder="None, or 0x30, 0x31"
+                  value={draft.ids}
+                  onChange={(event) => edit(arm, gripper, { ids: event.target.value })}
+                  className="h-11 w-44 rounded-sm border border-line-strong bg-card px-2.5 font-mono text-sm outline-none focus-visible:border-ink"
                 />
               </label>
             </div>
           )
         })}
       </div>
-      <p className="text-[13px] leading-[18px] text-muted">
-        An external gripper is one your own code drives, on the arm&apos;s CAN bus. The robot then drives no gripper on
-        that arm: it ends at the hand, which carries the weight you give, and refuses CAN IDs any of the arm&apos;s
-        motors use. It is kept when the robot or its ports change, and the robot comes up with it on the next Activate.
-      </p>
       {refused.map((message) => (
-        <p key={message} className="text-[13px] text-bad-ink">
+        <p key={message} className="text-[13px] text-warn">
           {message}
         </p>
       ))}
@@ -173,7 +131,7 @@ export function Grippers({
         disabled={unchanged || refused.length > 0 || save.pending !== null}
         onClick={() => void run()}
       >
-        {save.pending !== null && <LoaderCircle className="animate-spin" />}
+        {save.pending !== null && <Spinner />}
         {unchanged ? 'Saved' : 'Save'}
       </Button>
     </Card>

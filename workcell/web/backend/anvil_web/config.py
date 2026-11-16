@@ -238,8 +238,8 @@ class Preferences(BaseModel, extra="forbid"):
     whether every finished episode is compressed while the robot is idle, whether the robot is served live to Foxglove
     while it is up, whether Activate brings the robot up in the
     sim rather than on the drives, which only `PUT /robot/sim` changes, and the scene the sim stands it in, the port the
-    web app serves on, which only `PUT /system/port` changes, which features still in
-    alpha the page shows, each on its own: the Quest's operator in the robot's 3D view, collision avoidance, exporting
+    web app serves on, which only `PUT /system/port` changes, which experimental features
+    the page shows, each on its own: the Quest's operator in the robot's 3D view, collision avoidance, exporting
     episodes to LeRobot datasets on the box, and driving RealHands from UDCap gloves, with each glove's calibration by
     its name, and whether the 3D view draws where each gripper can reach, what it tints each link by, whether it draws
     the pose the arms are told to go to, a flash on each joint a guard or a limit clamps, each gripper's trail and which
@@ -312,7 +312,7 @@ class LinkRules(NamedTuple):
 
 
 def link_rules(preferences: Preferences) -> LinkRules:
-    """What happens as the robot's links close on one another: nothing while collision avoidance, still in alpha, is
+    """What happens as the robot's links close on one another: nothing while collision avoidance, still experimental, is
     off."""
     if not preferences.collision_avoidance:
         off = CollisionRule(action=CollisionAction.OFF)
@@ -321,8 +321,8 @@ def link_rules(preferences: Preferences) -> LinkRules:
 
 
 def box_rule(preferences: Preferences, keep_out: str) -> CollisionRule:
-    """What happens as the arms close on the keep-out box named `keep_out`: nothing while collision avoidance, still in
-    alpha, is off."""
+    """What happens as the arms close on the keep-out box named `keep_out`: nothing while collision avoidance, still
+    experimental, is off."""
     if not preferences.collision_avoidance:
         return CollisionRule(action=CollisionAction.OFF)
     return preferences.keep_out_rules.get(keep_out, CollisionRule())

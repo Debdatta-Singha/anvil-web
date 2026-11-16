@@ -36,20 +36,20 @@ export function CameraPrivacy() {
       <Card className="gap-3">
         <div className="flex items-start justify-between gap-6">
           <div className="flex flex-col gap-1">
-            <CardLabel>Show cameras only on this box</CardLabel>
+            <CardLabel>Show cameras only on this machine</CardLabel>
             <span className="text-[17px] font-semibold">
               {boxOnly
-                ? 'On: only the screen plugged into this box shows the cameras'
+                ? 'On: only the screen plugged into this machine shows the cameras'
                 : 'Off: anyone who can open this page sees the cameras'}
             </span>
             <p className="max-w-150 text-sm leading-5 text-muted">
-              On, a page opened anywhere else, from a laptop on your network or by Anvil over remote support, shows no
-              live camera and no camera frame in Inspect. Recordings still hold their video, so a downloaded episode
-              shows it. Only the box&rsquo;s own screen, at localhost, changes this.
+              On, a page opened anywhere else, from a laptop on your network say, shows no live camera and no camera
+              frame in Inspect. Recordings still hold their video, so a downloaded episode shows it. Only the
+              machine&rsquo;s own screen, at localhost, changes this.
             </p>
             {viewer.value !== undefined && !onTheBox && (
               <p className="max-w-150 text-sm leading-5 font-medium">
-                This page is not on the box&rsquo;s own screen, so it can&rsquo;t change this.
+                This page is not on the machine&rsquo;s own screen, so it can&rsquo;t change this.
               </p>
             )}
           </div>
@@ -57,7 +57,7 @@ export function CameraPrivacy() {
             checked={boxOnly}
             disabled={preferences.value === undefined || !onTheBox || action.pending !== null}
             onCheckedChange={(next) => void set(next)}
-            aria-label="Show cameras only on this box"
+            aria-label="Show cameras only on this machine"
           />
         </div>
       </Card>

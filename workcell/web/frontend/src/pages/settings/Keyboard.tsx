@@ -1,4 +1,4 @@
-import { LoaderCircle, Plus, X } from 'lucide-react'
+import { Plus, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
 import {
@@ -12,6 +12,7 @@ import {
 } from '@/api/keyboard'
 import { ErrorNote } from '@/components/ErrorNote'
 import { Card, CardLabel } from '@/components/ui/Card'
+import { Spinner } from '@/components/ui/Spinner'
 import { useAction } from '@/lib/useAction'
 import { cn } from '@/lib/utils'
 
@@ -94,8 +95,8 @@ export function Keyboard() {
     <div className="flex flex-col gap-4">
       <p className="px-1 text-sm leading-5 text-muted">
         {view.attached
-          ? 'The keyboard driver is attached: a change here takes effect at once, and is kept for the next time it attaches.'
-          : 'Kept for the next time the keyboard driver attaches; Activate attaches it.'}
+          ? 'Web controls are on: a change here takes effect at once, and is kept for next time.'
+          : 'Kept for the next time web controls are on; Activate turns them on.'}
       </p>
       <ErrorNote error={action.error ?? error} />
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1fr_1.4fr]">
@@ -124,7 +125,7 @@ export function Keyboard() {
         <Card className="gap-3">
           <div className="flex items-center justify-between">
             <CardLabel>Keys</CardLabel>
-            {busy && <LoaderCircle className="size-4 animate-spin text-muted" />}
+            {busy && <Spinner className="size-4 text-muted" />}
           </div>
           {moved !== null && <p className="text-[13px] leading-[18px] text-warn">{moved}</p>}
           {groups.map((group) => (

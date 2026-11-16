@@ -1,4 +1,4 @@
-import { AppWindow, Crosshair, LoaderCircle } from 'lucide-react'
+import { AppWindow, Crosshair } from 'lucide-react'
 import {
   useCallback,
   useEffect,
@@ -12,8 +12,10 @@ import { call, client } from '@/api/client'
 import { socketUrl } from '@/api/socket'
 import { ErrorNote } from '@/components/ErrorNote'
 import { Button } from '@/components/ui/Button'
+import { Spinner } from '@/components/ui/Spinner'
 import { AXIS_COLORS } from '@/lib/axes'
 import { useAction } from '@/lib/useAction'
+import { FullscreenToggle } from '@/components/Fullscreen'
 import { cn } from '@/lib/utils'
 
 import { useDrive } from './drive'
@@ -103,14 +105,15 @@ function useOnTheBox(): boolean {
 /**
  * The sim's world as MuJoCo renders it, from its free camera, streamed at the size it is shown: drag to orbit,
  * right-drag or shift-drag to pan, scroll or pinch to zoom. Only while the page is in sight, so a view nobody sees
- * renders nothing. The camera's last place is the page's to send; what it sends back is where the world put it.
+ * renders nothing. The camera's last place is the page's to send; what it sends back is where the world put it. `shown`
+ * is the camera the frame on screen was rendered from, which trails that place while it moves, for what is drawn over it.
  */
 function useSimStream(
   box: React.RefObject<HTMLDivElement | null>,
   canvas: React.RefObject<HTMLCanvasElement | null>,
   onPicked: React.RefObject<(picked: Picked) => void>
 ) {
-  const [free, setFree] = useState<FreeCamera | null>(null)
+  const [shown, setShown] = useState<FreeCamera | null>(null)
   const [world, setWorld] = useState<{ fovyDeg: number; robotPose: RobotPose } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [drawn, setDrawn] = useState(false)
@@ -126,11 +129,11 @@ function useSimStream(
     let settle: ReturnType<typeof setTimeout> | null = null
     let shownAt = ''
     let decoding = false
-    let waiting: ArrayBuffer | null = null
+    let waiting: { jpeg: ArrayBuffer; shows: FreeCamera | null } | null = null
     // Why the last stream stopped, said only if the next fails too: a world set up anew stops one and is there for the next.
     let stoppedFor: string | null = null
 
-    async function draw(jpeg: ArrayBuffer) {
+    async function draw({ jpeg, shows }: { jpeg: ArrayBuffer; shows: FreeCamera | null }) {
       decoding = true
       try {
         const bitmap = await createImageBitmap(new Blob([jpeg], { type: 'image/jpeg' }))
@@ -141,6 +144,7 @@ function useSimStream(
             target.height = bitmap.height
           }
           target.getContext('2d')?.drawImage(bitmap, 0, 0)
+          setShown(shows)
           setDrawn(true)
         }
         bitmap.close()
@@ -171,12 +175,15 @@ function useSimStream(
       const height = Math.round(view.clientHeight * ratio)
       if (width === 0 || height === 0) return
       shownAt = `${view.clientWidth}x${view.clientHeight}`
+      // The camera the frames from here on were rendered from, as the socket says before the first and each change.
+      let shows: FreeCamera | null = null
       const opened = new WebSocket(socketUrl(`/api/v1/sim/view?width_px=${width}&height_px=${height}`))
       opened.binaryType = 'arraybuffer'
       opened.onmessage = (message: MessageEvent<string | ArrayBuffer>) => {
         if (typeof message.data !== 'string') {
-          if (decoding) waiting = message.data
-          else void draw(message.data)
+          const frame = { jpeg: message.data, shows }
+          if (decoding) waiting = frame
+          else void draw(frame)
           return
         }
         const said = JSON.parse(message.data) as {
@@ -184,8 +191,10 @@ function useSimStream(
           fovy_deg?: number
           robot_pose?: RobotPose
           picked?: Picked
+          shows?: FreeCamera
           error?: string
         }
+        if (said.shows !== undefined) shows = said.shows
         if (said.fovy_deg !== undefined && said.robot_pose !== undefined) {
           setWorld({ fovyDeg: said.fovy_deg, robotPose: said.robot_pose })
         }
@@ -194,7 +203,6 @@ function useSimStream(
           // A move made while the stream reopened is the page's to keep.
           const kept = freeRef.current ?? said.free_camera
           freeRef.current = kept
-          setFree(kept)
           stoppedFor = null
           setError(null)
           if (kept !== said.free_camera) opened.send(JSON.stringify({ free_camera: kept }))
@@ -229,10 +237,9 @@ function useSimStream(
     }
   }, [box, canvas, onPicked])
 
-  /** Moves the camera here at once, and sends it once a frame however often it is moved. */
+  /** Takes this as the camera's place at once, and sends it once a frame however often it is moved. */
   const move = useCallback((next: FreeCamera) => {
     freeRef.current = next
-    setFree(next)
     if (sendQueued.current) return
     sendQueued.current = true
     requestAnimationFrame(() => {
@@ -249,10 +256,10 @@ function useSimStream(
     if (socket.current?.readyState === WebSocket.OPEN) socket.current.send(JSON.stringify({ pick: { x, y } }))
   }, [])
 
-  return { free, freeRef, world, move, pick, error, drawn }
+  return { shown, freeRef, world, move, pick, error, drawn }
 }
 
-/** The world's axes as the view sees them, in the corner, so a slider's X, Y or Z can be found in the picture. */
+/** The world's axes as the view sees them, bottom left as in every view, so a slider's X, Y or Z can be found in the picture. */
 function AxesGizmo({ free }: { free: FreeCamera }) {
   const { forward, right, up } = cameraAxes(free)
   const half = GIZMO_PX / 2
@@ -270,7 +277,7 @@ function AxesGizmo({ free }: { free: FreeCamera }) {
       width={GIZMO_PX}
       height={GIZMO_PX}
       aria-label="The world's axes"
-      className="pointer-events-none absolute right-2 bottom-1/2 z-10 translate-y-1/2 rounded-full bg-card/60"
+      className="pointer-events-none rounded-full bg-card/60"
     >
       {ends.map(({ axis, x, y }) => (
         <g key={axis}>
@@ -295,7 +302,7 @@ export function SimView({ glance, fullscreen = false }: { glance: Glance; fullsc
   const box = useRef<HTMLDivElement>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
   const onPicked = useRef<(picked: Picked) => void>(() => undefined)
-  const { free, freeRef, world, move, pick, error, drawn } = useSimStream(box, canvas, onPicked)
+  const { shown, freeRef, world, move, pick, error, drawn } = useSimStream(box, canvas, onPicked)
   const size = useSize(box)
   const [guides, setGuides] = useState(readGuides)
   const heading = useCallback(() => (freeRef.current?.azimuth_deg ?? 0) * RAD, [freeRef])
@@ -428,7 +435,7 @@ export function SimView({ glance, fullscreen = false }: { glance: Glance; fullsc
       className={cn(
         'relative flex-1 overflow-hidden bg-ink',
         // Tall enough for the controls on a phone held upright, where they wrap into rows; full screen is the screen's
-        // height instead, so a phone held sideways, shorter than that, still shows Stop.
+        // height instead, so a phone held sideways, shorter than that, still shows them.
         fullscreen ? 'rounded-none' : 'min-h-[36rem] rounded-lg sm:min-h-96'
       )}
       data-testid="sim-view"
@@ -456,16 +463,15 @@ export function SimView({ glance, fullscreen = false }: { glance: Glance; fullsc
       </div>
       {!drawn && error === null && (
         <span className="pointer-events-none absolute inset-0 flex items-center justify-center gap-2 text-sm text-subtle">
-          <LoaderCircle className="size-4 animate-spin" />
+          <Spinner className="size-4" />
           Opening the sim's view…
         </span>
       )}
-      {free !== null && <AxesGizmo free={free} />}
-      {keyboard && guides && free !== null && world !== null && drive.status !== null && (
+      {keyboard && guides && shown !== null && world !== null && drive.status !== null && (
         <SimGuides
           arms={drive.status.arms}
           driven={drive.status.driven}
-          free={free}
+          free={shown}
           fovyDeg={world.fovyDeg}
           robotPose={world.robotPose}
           width={size.width}
@@ -478,6 +484,7 @@ export function SimView({ glance, fullscreen = false }: { glance: Glance; fullsc
           drive={drive}
           fullscreen={fullscreen}
           corner={onTheBox && <NativeWindow action={nativeWindow} />}
+          gizmo={shown !== null && <AxesGizmo free={shown} />}
           beside={
             <button
               type="button"
@@ -499,11 +506,17 @@ export function SimView({ glance, fullscreen = false }: { glance: Glance; fullsc
           hint="Click: send the gripper across the grid · Shift-click: up and down · Click an arm to drive it"
         />
       ) : (
-        onTheBox && (
-          <div className={cn('absolute top-3 z-20', fullscreen ? 'right-16' : 'right-3')}>
-            <NativeWindow action={nativeWindow} />
+        <>
+          <div className={cn('absolute right-3 z-20 flex items-center gap-1.5', fullscreen ? 'top-16' : 'top-3')}>
+            {onTheBox && <NativeWindow action={nativeWindow} />}
+            <FullscreenToggle />
           </div>
-        )
+          {shown !== null && (
+            <div className="absolute bottom-3 left-3 z-20">
+              <AxesGizmo free={shown} />
+            </div>
+          )}
+        </>
       )}
       {(error !== null || nativeWindow.error !== null) && (
         <div className="absolute inset-x-3 top-14 z-40 flex flex-col gap-2">
@@ -526,7 +539,7 @@ function NativeWindow({ action }: { action: ReturnType<typeof useAction> }) {
       title="Opens MuJoCo's own window on the sim's world, on this machine: drag to orbit, scroll to zoom"
       onClick={() => action.run('window', () => call(client.POST('/api/v1/robot/sim/window')))}
     >
-      {action.pending !== null ? <LoaderCircle className="animate-spin" /> : <AppWindow />}
+      {action.pending !== null ? <Spinner /> : <AppWindow />}
       Open native MuJoCo window
     </Button>
   )

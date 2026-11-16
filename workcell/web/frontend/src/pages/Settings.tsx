@@ -1,6 +1,7 @@
 import * as Tabs from '@radix-ui/react-tabs'
 import {
   Activity,
+  ArrowLeft,
   Bot,
   Box,
   Boxes,
@@ -27,18 +28,22 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import { useState } from 'react'
-import { useSearchParams } from 'react-router'
+import { Link, useSearchParams } from 'react-router'
 
-import { useAlphaPreferences, type AlphaFeature } from '@/api/alpha'
+import { useExperimental, type ExperimentalFeature } from '@/api/experimental'
 import { useRobot } from '@/api/robot'
 import { savedWorkcell } from '@/api/workcell'
 import { ErrorNote } from '@/components/ErrorNote'
-import { Page } from '@/components/Page'
-import { AlphaBadge } from '@/components/ui/AlphaBadge'
+import { RunNotes } from '@/components/RobotRun'
+import { useHealth } from '@/health/context'
+import { StatusStrip } from '@/health/Notices'
+import { ExperimentalBadge } from '@/components/ui/ExperimentalBadge'
 import { cn } from '@/lib/utils'
 
+import { ControlHeader } from './control/ControlHeader'
+
 import { useLoaded } from './robot-info/data'
-import { Alpha } from './settings/Alpha'
+import { Experimental } from './settings/Experimental'
 import { Arms } from './settings/Arms'
 import { BurnIn } from './settings/BurnIn'
 import { CameraPrivacy } from './settings/CameraPrivacy'
@@ -65,33 +70,18 @@ interface Section {
   id: string
   label: string
   icon: LucideIcon
-  /** Shown only with this alpha feature on. */
-  alpha?: AlphaFeature
+  /** Shown only with this experimental feature on, and marked with the beaker. */
+  experimental?: ExperimentalFeature
 }
 
-// The sections, in groups: what the robot is, how it is driven, what looks at it, what it records, and the page.
+// The sections, in groups an operator looks for them by: the robot, what looks at it, how it is driven, how it moves and
+// what keeps it safe, what is run on it now and then, what it records, and the app itself; experimental features last.
 const GROUPS: { label: string; sections: Section[] }[] = [
   {
     label: 'Robot',
     sections: [
-      { id: 'arms', label: 'Arms', icon: Bot },
+      { id: 'arms', label: 'Robot & arms', icon: Bot },
       { id: 'placement', label: 'Placement', icon: Move3d },
-      { id: 'tuning', label: 'Tuning', icon: SlidersHorizontal },
-      { id: 'startup', label: 'Startup', icon: Power },
-      { id: 'safety', label: 'Safety', icon: ShieldAlert },
-      { id: 'collisions', label: 'Collisions', icon: Boxes, alpha: 'collision_avoidance' },
-      { id: 'checks', label: 'Hardware checks', icon: ListChecks },
-      { id: 'zeroing', label: 'Zeroing', icon: Crosshair },
-      { id: 'burn-in', label: 'Burn-in', icon: Flame },
-    ],
-  },
-  {
-    label: 'Teleop',
-    sections: [
-      { id: 'quest', label: 'Quest', icon: Gamepad2 },
-      { id: 'leader-follower', label: 'Leader–follower', icon: Hand },
-      { id: 'keyboard', label: 'Keyboard & mouse', icon: KeyboardIcon },
-      { id: 'gloves', label: 'Gloves', icon: Grab, alpha: 'udcap_gloves' },
     ],
   },
   {
@@ -102,21 +92,50 @@ const GROUPS: { label: string; sections: Section[] }[] = [
     ],
   },
   {
-    label: 'Recording',
+    label: 'Control',
     sections: [
-      { id: 'compression', label: 'Compression', icon: FileArchive },
-      { id: 'foxglove', label: 'Foxglove', icon: Radio },
-      { id: 'health', label: 'Health window', icon: Activity },
+      { id: 'quest', label: 'Quest', icon: Gamepad2 },
+      { id: 'leader-follower', label: 'Leader–Follower', icon: Hand },
+      { id: 'keyboard', label: 'Web controls', icon: KeyboardIcon },
+      { id: 'gloves', label: 'Gloves', icon: Grab, experimental: 'udcap_gloves' },
     ],
   },
   {
-    label: 'General',
+    label: 'Motion & safety',
     sections: [
-      { id: 'software', label: 'Software', icon: Download },
-      { id: 'folders', label: 'Folders', icon: FolderOpen },
-      { id: 'view', label: '3D view', icon: Box },
-      { id: 'alpha', label: 'Alpha features', icon: FlaskConical },
+      { id: 'safety', label: 'Safety', icon: ShieldAlert },
+      { id: 'collisions', label: 'Collisions', icon: Boxes, experimental: 'collision_avoidance' },
+      { id: 'tuning', label: 'Tuning', icon: SlidersHorizontal },
+      { id: 'startup', label: 'Startup', icon: Power },
     ],
+  },
+  {
+    label: 'Maintenance',
+    sections: [
+      { id: 'checks', label: 'Hardware checks', icon: ListChecks },
+      { id: 'zeroing', label: 'Zeroing', icon: Crosshair },
+      { id: 'burn-in', label: 'Burn-in tests', icon: Flame },
+    ],
+  },
+  {
+    label: 'Data',
+    sections: [
+      { id: 'compression', label: 'Compression', icon: FileArchive },
+      { id: 'folders', label: 'Folders', icon: FolderOpen },
+      { id: 'foxglove', label: 'Foxglove', icon: Radio },
+    ],
+  },
+  {
+    label: 'App',
+    sections: [
+      { id: 'view', label: '3D view', icon: Box },
+      { id: 'health', label: 'Health window', icon: Activity },
+      { id: 'software', label: 'Software', icon: Download },
+    ],
+  },
+  {
+    label: 'Experimental',
+    sections: [{ id: 'experimental', label: 'Experimental', icon: FlaskConical }],
   },
 ]
 const SECTIONS = GROUPS.flatMap((group) => group.sections)
@@ -142,15 +161,17 @@ function keepCollapsed(collapsed: boolean): void {
   }
 }
 
-/** Settings: a section list down the side, foldable to icons, and the section chosen beside it. */
+/** Settings: under the Command Center's header, a section list down the side, foldable to icons, with the way back
+ * at its top, and the section chosen beside it. */
 export default function Settings() {
   const robot = useRobot()
+  const { glance, reloadWorkcell } = useHealth()
   const saved = useLoaded(savedWorkcell)
   const [params, setParams] = useSearchParams()
   const [collapsed, setCollapsed] = useState(readCollapsed)
-  const alpha = useAlphaPreferences()
+  const experimental = useExperimental()
   const shown = (sections: Section[]) =>
-    sections.filter((candidate) => candidate.alpha === undefined || alpha[candidate.alpha])
+    sections.filter((candidate) => candidate.experimental === undefined || experimental[candidate.experimental])
   const asked = params.get('tab')
   const section = shown(SECTIONS).some((candidate) => candidate.id === asked) ? asked! : FIRST
 
@@ -160,7 +181,9 @@ export default function Settings() {
   }
 
   return (
-    <Page title="Settings" className="px-0 pt-0 pb-0">
+    <div className="flex h-full min-h-0 flex-col">
+      {/* The Command Center's own header, so moving between the two changes nothing above the page. */}
+      <ControlHeader withTiles={false} glance={glance} onWorkcellChanged={reloadWorkcell} />
       <Tabs.Root
         value={section}
         orientation="vertical"
@@ -173,17 +196,32 @@ export default function Settings() {
             collapsed ? 'w-16 items-center px-2' : 'w-56 px-3'
           )}
         >
+          <Link
+            to="/"
+            title={collapsed ? 'Back to the Command Center' : undefined}
+            aria-label="Back to the Command Center"
+            className={cn(
+              'flex h-10 shrink-0 items-center gap-2 rounded-sm text-sm font-medium text-ink-2 hover:bg-surface',
+              collapsed ? 'w-11 justify-center' : 'px-3'
+            )}
+          >
+            <ArrowLeft className="size-4.5" />
+            {!collapsed && 'Command Center'}
+          </Link>
           <Tabs.List aria-label="Settings" className="flex flex-col gap-4">
             {GROUPS.map((group) => (
-              <div key={group.label} className="flex flex-col gap-1">
-                {!collapsed && (
+              <div
+                key={group.label}
+                className={cn('flex flex-col gap-1', group.label === 'Experimental' && 'border-t border-line pt-3')}
+              >
+                {!collapsed && group.label !== 'Experimental' && (
                   <span className="px-3 text-xs font-semibold tracking-wide text-muted uppercase">{group.label}</span>
                 )}
-                {shown(group.sections).map(({ id, label, icon: Icon, alpha }) => (
+                {shown(group.sections).map(({ id, label, icon: Icon, experimental: feature }) => (
                   <Tabs.Trigger
                     key={id}
                     value={id}
-                    title={collapsed ? `${label}${alpha ? ' (alpha)' : ''}` : undefined}
+                    title={collapsed ? `${label}${feature ? ' (experimental)' : ''}` : undefined}
                     aria-label={label}
                     className={cn(
                       'relative flex h-11 cursor-pointer items-center gap-3 rounded-sm text-[15px] font-medium whitespace-nowrap text-ink-2 hover:bg-surface',
@@ -193,11 +231,11 @@ export default function Settings() {
                   >
                     <Icon className="size-4.5 shrink-0" />
                     {!collapsed && label}
-                    {alpha &&
+                    {feature &&
                       (collapsed ? (
                         <span aria-hidden className="absolute top-1.5 right-1.5 size-2 rounded-full bg-warn" />
                       ) : (
-                        <AlphaBadge className="ml-auto" />
+                        <ExperimentalBadge className="ml-auto" />
                       ))}
                   </Tabs.Trigger>
                 ))}
@@ -220,6 +258,14 @@ export default function Settings() {
           </button>
         </nav>
         <div className="flex min-w-0 flex-1 flex-col gap-4 overflow-y-auto px-6 pt-5 pb-4">
+          <StatusStrip />
+          <RunNotes />
+          {SECTIONS.find((candidate) => candidate.id === section)?.experimental && (
+            <p className="flex items-center gap-2 text-sm text-muted">
+              <ExperimentalBadge />
+              Part of an experimental feature: it may not work every time, and may change in an update.
+            </p>
+          )}
           <ErrorNote error={saved.error} />
           <Tabs.Content value="arms">
             <Arms robot={robot} saved={saved.value} onSaved={saved.reload} />
@@ -284,11 +330,11 @@ export default function Settings() {
           <Tabs.Content value="view">
             <View3d />
           </Tabs.Content>
-          <Tabs.Content value="alpha">
-            <Alpha />
+          <Tabs.Content value="experimental">
+            <Experimental />
           </Tabs.Content>
         </div>
       </Tabs.Root>
-    </Page>
+    </div>
   )
 }

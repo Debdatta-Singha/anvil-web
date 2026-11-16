@@ -1,4 +1,4 @@
-import { Crosshair, Hand, LoaderCircle, Pause, Play, Square } from 'lucide-react'
+import { Crosshair, Hand, Pause, Play, Square } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
 import { call, client, type Schemas } from '@/api/client'
@@ -8,6 +8,7 @@ import { ErrorNote } from '@/components/ErrorNote'
 import { Button } from '@/components/ui/Button'
 import { Card, CardLabel } from '@/components/ui/Card'
 import { Dialog, DialogClose, DialogContent } from '@/components/ui/Dialog'
+import { Spinner } from '@/components/ui/Spinner'
 import { Switch } from '@/components/ui/Switch'
 import { useAction } from '@/lib/useAction'
 import { cn } from '@/lib/utils'
@@ -212,7 +213,7 @@ export function Zeroing() {
                 </select>
               </label>
               <Button variant="dark" disabled={!startable} onClick={() => setConfirming('zero')}>
-                {action.pending === 'zero' ? <LoaderCircle className="animate-spin" /> : <Crosshair />}
+                {action.pending === 'zero' ? <Spinner /> : <Crosshair />}
                 {kind === 'restore' ? "Restore every joint's factory zero" : 'Zero every joint where it stands'}
               </Button>
             </div>
@@ -233,7 +234,7 @@ export function Zeroing() {
                 Go on without a joint that does not answer
               </label>
               <Button variant="dark" disabled={!startable} onClick={() => void begin('sweep')}>
-                {action.pending === 'sweep' ? <LoaderCircle className="animate-spin" /> : <Hand />}
+                {action.pending === 'sweep' ? <Spinner /> : <Hand />}
                 Hold it passive and start the sweep
               </Button>
             </div>
@@ -245,7 +246,7 @@ export function Zeroing() {
               disabled={!startable || tilted}
               onClick={() => void begin('auto')}
             >
-              {action.pending === 'auto' ? <LoaderCircle className="animate-spin" /> : <Crosshair />}
+              {action.pending === 'auto' ? <Spinner /> : <Crosshair />}
               Connect to the arm
             </Button>
           )}
@@ -396,7 +397,7 @@ export function Sweep({
                 {read ? blockerText(read.readiness) : `unread: ${joint.reading.error}`}
               </span>
               <Button variant="quiet" size="sm" disabled={!isReady || busy} onClick={() => onCommit(joint.motor)}>
-                {pending === joint.motor ? <LoaderCircle className="size-4 animate-spin" /> : null}
+                {pending === joint.motor ? <Spinner className="size-4" /> : null}
                 Zero
               </Button>
             </div>
@@ -409,7 +410,7 @@ export function Sweep({
           Stop, zero nothing more
         </Button>
         <Button variant="dark" disabled={ready.length === 0 || busy} onClick={() => onCommit(null)}>
-          {pending === 'commit' ? <LoaderCircle className="animate-spin" /> : <Crosshair />}
+          {pending === 'commit' ? <Spinner /> : <Crosshair />}
           Zero every ready joint ({ready.length})
         </Button>
       </div>

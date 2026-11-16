@@ -1,11 +1,12 @@
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
-import { Check, ChevronDown, CircleCheck, CircleDashed, CircleX, LoaderCircle, type LucideIcon } from 'lucide-react'
+import { Check, ChevronDown, CircleCheck, CircleDashed, CircleX, type LucideIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
 
 import { call, client, type Schemas } from '@/api/client'
 import { episodeLabel } from '@/api/teleop'
 import { ErrorNote } from '@/components/ErrorNote'
 import { Button } from '@/components/ui/Button'
+import { Spinner } from '@/components/ui/Spinner'
 import { useAction } from '@/lib/useAction'
 import { cn } from '@/lib/utils'
 
@@ -35,7 +36,7 @@ export function EpisodeOutcome({ episode, onChanged }: { episode: Schemas['Episo
           )}
         >
           {shown.label}
-          {pending ? <LoaderCircle className="size-3 animate-spin" /> : <ChevronDown className="size-3" />}
+          {pending ? <Spinner className="size-3" /> : <ChevronDown className="size-3" />}
         </button>
       )}
     </OutcomeMenu>
@@ -65,7 +66,7 @@ export function OutcomeBanner({ episode, onChanged }: { episode: Schemas['Episod
       <OutcomeMenu episode={episode} onChanged={onChanged}>
         {(pending) => (
           <Button size="sm" aria-label={`Change the outcome of episode ${episodeLabel(episode.index)}`}>
-            {pending ? <LoaderCircle className="animate-spin" /> : <ChevronDown />}
+            {pending ? <Spinner /> : <ChevronDown />}
             Change
           </Button>
         )}

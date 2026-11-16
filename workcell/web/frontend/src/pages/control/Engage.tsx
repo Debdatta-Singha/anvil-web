@@ -1,10 +1,11 @@
-import { Hand, LoaderCircle, Link2 } from 'lucide-react'
+import { Hand, Link2 } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 
 import { call, client } from '@/api/client'
 import { useEvents, type StreamEvent } from '@/api/stream'
 import { ErrorNote } from '@/components/ErrorNote'
 import { Button } from '@/components/ui/Button'
+import { Spinner } from '@/components/ui/Spinner'
 import { useAction } from '@/lib/useAction'
 
 /** Whether the followers mirror their leaders, read again whenever any controller is retuned. */
@@ -49,7 +50,7 @@ export function Engage() {
         disabled={action.pending !== null}
         onClick={() => void put(!engaged)}
       >
-        {action.pending !== null ? <LoaderCircle className="animate-spin" /> : engaged ? <Hand /> : <Link2 />}
+        {action.pending !== null ? <Spinner /> : engaged ? <Hand /> : <Link2 />}
         {engaged ? 'Disengage' : 'Engage'}
       </Button>
       <span className="px-1 text-center text-[13px] text-muted">

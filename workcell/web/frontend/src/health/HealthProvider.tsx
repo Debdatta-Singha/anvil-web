@@ -8,7 +8,7 @@ import { useConnected, useEvents, useOnReconnect, useTopic, type StreamEvent } f
 import { attachedPreference, driverStatusOf } from '@/api/teleop'
 import { modeOf, savedWorkcell } from '@/api/workcell'
 import { call, client, type Schemas } from '@/api/client'
-import type { Glance } from '@/pages/control/glance'
+import { shownCameras, type Glance } from '@/pages/control/glance'
 import { usePoll } from '@/lib/usePoll'
 import { fetchUrdf, useHardware, useLoaded, type CanLink } from '@/pages/robot-info/data'
 
@@ -83,8 +83,17 @@ export function HealthProvider({ children }: { children: ReactNode }) {
   const recording = useTopic('recording', RECORDING_RATE_HZ)?.data
   const driverData = useTopic('driver', DRIVER_RATE_HZ)?.data
   const driver = useMemo(() => driverStatusOf(driverData), [driverData])
-  const cameras = useTopic('cameras', CAMERAS_RATE_HZ)?.data
-  const shares = useTopic('shares', SHARES_RATE_HZ)?.data
+  const camerasRead = useTopic('cameras', CAMERAS_RATE_HZ)?.data
+  const cameras = useMemo(() => (camerasRead === undefined ? undefined : shownCameras(camerasRead)), [camerasRead])
+  const sharesRead = useTopic('shares', SHARES_RATE_HZ)?.data
+  // The share of the cameras' frames that got through is the sim's renders' too, shown whole as their rate is.
+  const shares = useMemo(
+    () =>
+      robot?.sim === true && sharesRead !== undefined && sharesRead.frames_good_pct !== null
+        ? { ...sharesRead, frames_good_pct: 100 }
+        : sharesRead,
+    [robot?.sim, sharesRead]
+  )
   const sessions = useSessions()
   const saved = useLoaded(savedWorkcell)
   // Asked only of a saved workcell: a box with none has no robot to draw, and asking would only be refused.

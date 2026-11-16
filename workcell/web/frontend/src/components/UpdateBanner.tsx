@@ -3,9 +3,11 @@ import { useCallback, useState } from 'react'
 
 import { call, client, errorText, type Schemas } from '@/api/client'
 import { loadSoftware } from '@/api/software'
+import dropsUrl from '@/assets/animations/openyam-drops-3d.json?url'
 import { useAction } from '@/lib/useAction'
 import { usePoll } from '@/lib/usePoll'
 
+import { Animation } from './Animation'
 import { PasswordDialog } from './PasswordDialog'
 import { Button } from './ui/Button'
 
@@ -50,14 +52,19 @@ export function UpdateBanner() {
             : 'Updating restarts the web app, so bring the robot down and stop any recording first.'}
         </span>
       </div>
-      <Button
-        variant="primary"
-        size="sm"
-        disabled={updating || action.pending !== null}
-        onClick={() => (status.needs_password ? setAsking(true) : void action.run('update', () => update(null)))}
-      >
-        Update
-      </Button>
+      {updating ? (
+        // An OpenYAM picking up the dots of a “…” and dropping them back, for as long as the update takes.
+        <Animation src={dropsUrl} className="-my-3 h-16 w-22 shrink-0" />
+      ) : (
+        <Button
+          variant="primary"
+          size="sm"
+          disabled={action.pending !== null}
+          onClick={() => (status.needs_password ? setAsking(true) : void action.run('update', () => update(null)))}
+        >
+          Update
+        </Button>
+      )}
       <PasswordDialog
         open={asking}
         title="Update"

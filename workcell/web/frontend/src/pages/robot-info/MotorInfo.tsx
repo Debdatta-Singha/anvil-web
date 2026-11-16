@@ -1,9 +1,9 @@
-import { LoaderCircle } from 'lucide-react'
 import { useCallback } from 'react'
 
 import { ApiError, call, client, type Schemas } from '@/api/client'
 import { ErrorNote } from '@/components/ErrorNote'
 import { DialogContent } from '@/components/ui/Dialog'
+import { Spinner } from '@/components/ui/Spinner'
 import { cn } from '@/lib/utils'
 
 import { useLoaded } from './data'
@@ -108,13 +108,26 @@ function identityRows(identity: Identity): [string, React.ReactNode][] {
   return rows
 }
 
-/** One motor's identity record and registers, read only: what support asks for, without a terminal. */
-export function MotorInfo({ arm, joint, title }: { arm: string; joint: string; title: string }) {
+/** One motor's identity record and registers, read only: what support asks for, without a terminal. `live` comes
+ * first, what the loop reads of it now. The sim's motors have no drive to read, so there `live` is all. */
+export function MotorInfo({
+  arm,
+  joint,
+  title,
+  live,
+  sim = false,
+}: {
+  arm: string
+  joint: string
+  title: string
+  live?: React.ReactNode
+  sim?: boolean
+}) {
   const load = useCallback(
     () => call(client.GET('/api/v1/motors/{arm}/{joint}', { params: { path: { arm, joint } } })),
     [arm, joint]
   )
-  const { value: details, error } = useLoaded<Schemas['MotorDetails']>(load)
+  const { value: details, error } = useLoaded<Schemas['MotorDetails']>(sim ? null : load)
   const registers = (details?.registers ?? []) as RegisterReading[]
   const byName = new Map(registers.map((register) => [register.name, register.value]))
   const mode = byName.get('control_mode')
@@ -130,7 +143,8 @@ export function MotorInfo({ arm, joint, title }: { arm: string; joint: string; t
       }
       className="max-w-2xl"
     >
-      {error !== null && error !== undefined ? (
+      {live}
+      {sim ? null : error !== null && error !== undefined ? (
         unavailable ? (
           <p className="text-[15px] text-ink-2">
             The robot is active and has the bus. Deactivate it to read this motor; what is read is kept while the robot
@@ -141,7 +155,7 @@ export function MotorInfo({ arm, joint, title }: { arm: string; joint: string; t
         )
       ) : details === undefined ? (
         <p className="flex items-center gap-2 text-[15px] text-muted">
-          <LoaderCircle className="size-4 animate-spin" />
+          <Spinner className="size-4" />
           Reading the motor…
         </p>
       ) : (

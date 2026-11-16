@@ -4,9 +4,12 @@ import { Link, useSearchParams } from 'react-router'
 
 import { call, client, type Schemas } from '@/api/client'
 import { episodeLabel, episodeMcapPath, episodeOfPath, episodesText, savedEpisodes, sizeText } from '@/api/teleop'
+import traceUrl from '@/assets/animations/openyam-trace-3d.json?url'
+import { Animation } from '@/components/Animation'
 import { ErrorNote } from '@/components/ErrorNote'
 import { Button, buttonVariants } from '@/components/ui/Button'
 import { Dialog } from '@/components/ui/Dialog'
+import { FullscreenToggle } from '@/components/Fullscreen'
 import { cn } from '@/lib/utils'
 
 import { useLoaded } from '../robot-info/data'
@@ -27,7 +30,7 @@ const loadDisk = () => call(client.GET('/api/v1/episodes/disk'))
 /**
  * Data: every session on the box, and the chosen one's episodes, newest first, each with what its file holds, where
  * its camera video stands, how it went, and its Peek, Inspect, Download, Compress and Delete; whether auto-compress is on;
- * and a Download, and with its alpha feature on an export to LeRobot, of any pick of sessions and episodes. The session
+ * and a Download, and with its experimental feature on an export to LeRobot, of any pick of sessions and episodes. The session
  * is in the address, the pinned one when it names none.
  */
 export function DataTab({ glance }: { glance: Glance }) {
@@ -67,6 +70,7 @@ export function DataTab({ glance }: { glance: Glance }) {
           <span className="flex flex-wrap items-center gap-1">
             <ExportLeRobot sessions={listed} episodes={pickable} chosen={chosen?.name} />
             <DownloadEpisodes sessions={listed} episodes={pickable} chosen={chosen?.name} />
+            <FullscreenToggle className="bg-surface" />
           </span>
         </span>
         {listed.map((session) => (
@@ -135,7 +139,11 @@ export function DataTab({ glance }: { glance: Glance }) {
             />
           ))}
           {chosen && episodes.length === 0 && recordingIndex === null && (
-            <li className="px-1 text-sm text-muted">Nothing recorded into {chosen.name} yet.</li>
+            <li className="flex flex-1 flex-col items-center justify-center gap-1 text-sm text-muted">
+              {/* An OpenYAM drawing a figure eight in the air, waiting on the first episode. */}
+              <Animation src={traceUrl} loops={3} className="h-32 w-40" />
+              Nothing recorded into {chosen.name} yet.
+            </li>
           )}
         </ul>
       </div>

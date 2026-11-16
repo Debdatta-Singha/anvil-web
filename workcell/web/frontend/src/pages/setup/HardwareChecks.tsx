@@ -12,8 +12,8 @@ import { MECH_ROBOTS, mechOf } from './assembly'
 import { NextButton, StepLayout } from './StepLayout'
 import { useChecks } from './useChecks'
 
-/** What the checks came to, for the Ready step's summary. */
-export type ChecksOutcome = 'passed' | 'failed' | null
+/** What the checks came to, for the Ready step's summary: all passed, or passed with reminders. */
+export type ChecksOutcome = 'passed' | 'reminders' | null
 
 /**
  * Step 5: the CAN probe and the saved workcell's readiness check, the cameras opened and closed again, the headset's
@@ -32,7 +32,7 @@ export function HardwareChecks({
   mode: Mode | null
   onBack: () => void
   /** Told what each run came to once it is done, so the guide says what the list shows. */
-  onOutcome: (outcome: 'passed' | 'failed') => void
+  onOutcome: (outcome: 'passed' | 'reminders') => void
   onNext: () => void
 }) {
   const [run, setRun] = useState(0)
@@ -40,34 +40,32 @@ export function HardwareChecks({
   const summary = summaryOf(rows)
   const [ticked, setTicked] = useState<Record<string, boolean>>({})
   const manual = (mechOf(mode?.robot) ?? MECH_ROBOTS[0]!).manual
-  const outcome: ChecksOutcome = summary.done ? (summary.anyFail ? 'failed' : 'passed') : null
+  const outcome: ChecksOutcome = summary.done ? (summary.anyWarn ? 'reminders' : 'passed') : null
   useEffect(() => {
     if (outcome !== null) onOutcome(outcome)
   }, [outcome, onOutcome])
 
   return (
     <StepLayout
-      title={`Check your ${mode?.robotLabel ?? 'robot'}`}
-      lead="The Devbox checks the CAN buses, every motor of the workcell, its cameras and the headset."
+      title="Hardware checks"
+      lead="We're checking the CAN interfaces, every motor, the cameras and the headset. Anything missing is a reminder: you can continue and fix it later."
       aside={<span className="text-[15px] font-semibold whitespace-nowrap">{summary.text}</span>}
       onBack={onBack}
       actions={
         <>
-          {(summary.anyFail || !summary.done) && (
-            <Button variant="quiet" size="md" className="h-13 px-5.5 text-base font-medium" onClick={onNext}>
-              Continue anyway
+          {summary.done && summary.anyWarn && (
+            <Button
+              variant="quiet"
+              size="md"
+              className="h-13 px-5.5 text-base font-medium"
+              onClick={() => setRun((count) => count + 1)}
+            >
+              <RefreshCw className="size-4.5" />
+              Re-run checks
             </Button>
           )}
-          {summary.done && summary.anyFail ? (
-            <NextButton
-              variant="primary"
-              label="Re-run checks"
-              icon={<RefreshCw className="size-4.5" />}
-              onClick={() => setRun((count) => count + 1)}
-            />
-          ) : (
-            <NextButton label={summary.done ? 'Continue' : 'Checking…'} disabled={!summary.done} onClick={onNext} />
-          )}
+          {/* Never held up: what is missing is a reminder, and the checks can be run again from Settings. */}
+          <NextButton onClick={onNext} />
         </>
       }
     >

@@ -26,9 +26,8 @@ const WEB = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const ROUTES = [
   '/',
   '/info',
-  '/info?view=motors',
   '/info?view=errors',
-  '/sim',
+  '/cameras',
   '/data',
   '/setup',
   '/settings',
@@ -46,7 +45,7 @@ const ROUTES = [
   '/settings?tab=foxglove',
   '/settings?tab=folders',
   '/settings?tab=view',
-  '/settings?tab=alpha',
+  '/settings?tab=experimental',
   '/developer',
   '/developer?tab=sdk',
   '/developer?tab=api',
@@ -69,6 +68,8 @@ const BACKEND_PORTS = [8100, 8199]
 const STARTUP_TIMEOUT_MS = 120_000
 // How long a route has to show the robot's phase, which needs the stream: the page is up and talking.
 const ROUTE_TIMEOUT_MS = 15_000
+// How far the way out of full screen may sit from the way in, the page's padding around a view.
+const FULLSCREEN_SHIFT_PX = 16
 // How long the cameras get to draw before a screenshot.
 const SETTLE_MS = 2000
 
@@ -232,18 +233,19 @@ async function eStopCovered(page) {
 
 // The view a tab shows edge to edge in full screen, by its path.
 const FULLSCREEN_VIEWS = {
-  '/': '[data-testid="cameras"], [data-testid="keyboard-drive"]',
-  '/sim': '[data-testid="sim-view"]',
+  '/': '[data-testid="cameras"], [data-testid="keyboard-drive"], [data-testid="sim-view"]',
+  '/cameras': '[data-testid="cameras"]',
 }
 
-/** A tab taken to full screen: alone, Teleop's or Sim's view edge to edge, and the way back where the way in was. */
+/** A tab taken to full screen: alone, Control's or Cameras' view edge to edge, and the way back where the way in was. */
 async function fullscreen(page) {
   const enter = await page
     .getByRole('button', { name: 'Full screen', exact: true })
     .boundingBox({ timeout: ROUTE_TIMEOUT_MS })
   await page.getByRole('button', { name: 'Full screen', exact: true }).click()
   const leave = await page.getByRole('button', { name: 'Leave full screen' }).boundingBox({ timeout: ROUTE_TIMEOUT_MS })
-  if (Math.abs(enter.x + enter.width - (leave.x + leave.width)) > 1) {
+  // Inside the view it fills the screen with, so off by no more than the page's padding the view loses.
+  if (Math.abs(enter.x + enter.width - (leave.x + leave.width)) > FULLSCREEN_SHIFT_PX) {
     throw new Error(`full screen is left at x ${leave.x}, entered at x ${enter.x}`)
   }
   if ((await page.getByTestId('global-controls').count()) > 0) throw new Error('full screen still shows the bar')
@@ -267,10 +269,10 @@ async function onPhone(browser, base, route) {
   return covered === null ? 0 : 1
 }
 
-/** The Sim tab under the keyboard on a touch phone held `name`: full screen shows the world and every control. */
+/** Control in the sim under the keyboard on a touch phone held `name`: full screen shows the world and every control. */
 async function simOnPhone(browser, base, name, viewport) {
   const page = await browser.newPage({ viewport, hasTouch: true, isMobile: true })
-  await page.goto(`${base}/sim`)
+  await page.goto(`${base}/`)
   const problems = []
   try {
     await page.getByTestId('drive-controls').waitFor({ timeout: ROUTE_TIMEOUT_MS })
@@ -293,7 +295,7 @@ async function simOnPhone(browser, base, name, viewport) {
     problems.push(error.message)
   }
   await page.close()
-  console.log(`${problems.length ? '✗' : '✓'} phone ${name} sim-keyboard /sim`)
+  console.log(`${problems.length ? '✗' : '✓'} phone ${name} sim-keyboard /`)
   for (const problem of problems) console.log(`    ${problem}`)
   return problems.length
 }
@@ -373,7 +375,7 @@ async function main() {
       for (const route of routes) failures += await visit(browser, base, route, 'up')
       // A dialog over the page, which takes every click outside it but the e-stop's, and stays open through one.
       failures += await visit(browser, base, '/', 'dialog', async (page) => {
-        await page.getByRole('button', { name: /^Hardware mode: / }).click({ timeout: ROUTE_TIMEOUT_MS })
+        await page.getByRole('button', { name: /^Mode: / }).click({ timeout: ROUTE_TIMEOUT_MS })
         await page.getByRole('dialog').waitFor({ timeout: ROUTE_TIMEOUT_MS })
         const covered = await eStopCovered(page)
         if (covered !== null) throw new Error(`over a dialog, ${covered}`)
@@ -386,14 +388,14 @@ async function main() {
         await estop.filter({ hasText: 'E-stop' }).waitFor({ timeout: ROUTE_TIMEOUT_MS })
       })
       for (const route of ['/', '/settings']) failures += await onPhone(browser, base, route)
-      for (const route of ['/', '/info', '/sim'])
+      for (const route of ['/', '/cameras', '/info'])
         failures += await visit(browser, base, route, 'fullscreen', fullscreen)
       // Attached, for the controls a phone drives with, which it needs the robot homed for.
       await api(base, 'PATCH', '/preferences', { driver: 'keyboard' })
       await api(base, 'POST', '/robot/home')
       await waitFor('the robot homed', async () => (await api(base, 'GET', '/robot')).homed)
       await api(base, 'PUT', '/driver', { name: 'keyboard' })
-      failures += await visit(browser, base, '/sim', 'keyboard')
+      failures += await visit(browser, base, '/', 'keyboard')
       failures += await simOnPhone(browser, base, 'upright', PHONE)
       failures += await simOnPhone(browser, base, 'sideways', PHONE_SIDEWAYS)
       await api(base, 'DELETE', '/driver')

@@ -1,30 +1,31 @@
-import { Minimize } from 'lucide-react'
-import { useCallback, useState } from 'react'
-import { Navigate, useLocation } from 'react-router'
+import { useCallback, useMemo, useState } from 'react'
+import { useLocation } from 'react-router'
 
-import { track } from '@/api/analytics'
-import { activate, restart, type Step, type StepId } from '@/api/teleop'
-import { ErrorNote } from '@/components/ErrorNote'
 import { FaultNotice } from '@/components/FaultNotice'
+import { FullscreenBar } from '@/components/Fullscreen'
+import { FullscreenContext } from '@/components/fullscreenContext'
+import { RunNotes } from '@/components/RobotRun'
 import { useHealth } from '@/health/context'
 import { StatusStrip } from '@/health/Notices'
 import { useFullscreen } from '@/lib/useFullscreen'
 import { cn } from '@/lib/utils'
 import { QuestWaiting } from '@/quest/QuestWaiting'
 
+import { CamerasTab } from './control/CamerasTab'
 import { ControlHeader, ControlTabs, type Tab } from './control/ControlHeader'
 import { DataTab } from './control/DataTab'
-import type { Run } from './control/glance'
 import { InfoTab } from './control/InfoTab'
+import { PolicyTab } from './control/PolicyTab'
 import { SimTab } from './control/SimTab'
 import { TeleopTab } from './control/TeleopTab'
 
 /**
- * The Command Center, the one screen: the header with the robot's controls and the health tiles, then Teleop, the
- * cameras and the recording, Robot info, at `/info`, Sim, the sim's world to drive the robot in, at `/sim` while the
- * robot is in the sim, or Data, the sessions and episodes on the box, at `/data`. What
- * each reads is the page's health, read once for every page. Any tab fills the screen alone, nothing else on it but the
- * way back, where the way in was: Teleop as the view it shows, edge to edge.
+ * The Command Center, the one screen: the header with the robot's controls and the health tiles, then Control, the way
+ * the mode drives the robot with the recording beside it, Cameras, at `/cameras`, Robot, at `/info`, or Data, the
+ * sessions and episodes on the machine, at `/data`. Control follows the mode: a policy's console under the cameras, or
+ * under the sim's world in the sim; else the sim's world in the sim, and on the hardware the cameras or the keyboard's
+ * own view. What each reads is the page's health, read once for every page. Any tab fills the screen alone, nothing
+ * else on it but the way back, where the way in was: Control and Cameras as the view they show, edge to edge.
  */
 export function ControlCenter() {
   const { pathname } = useLocation()
@@ -32,101 +33,55 @@ export function ControlCenter() {
     ? 'info'
     : pathname.startsWith('/data')
       ? 'data'
-      : pathname.startsWith('/sim')
-        ? 'sim'
-        : 'teleop'
+      : pathname.startsWith('/cameras')
+        ? 'cameras'
+        : 'control'
   const { glance, joints, reloadWorkcell } = useHealth()
   const { robot } = glance
 
-  const [run, setRun] = useState<Run | null>(null)
-  const start = useCallback(async (kind: Run['kind']) => {
-    setRun({ kind, step: null, failed: null })
-    let failedStep: StepId | null = null
-    const onStep = (id: StepId, step: Step) => {
-      if (step.state === 'failed') failedStep = id
-      setRun((now) =>
-        now === null
-          ? now
-          : {
-              ...now,
-              step: step.state === 'running' ? id : now.step,
-              failed: step.state === 'failed' ? { id, error: step.error } : now.failed,
-            }
-      )
-    }
-    const done = await (kind === 'activate' ? activate(onStep) : restart(onStep))
-    // The run is the page's own sequence: the backend sees each of its calls, never how the whole went.
-    track('Activate Finished', { kind, done, failed_step: failedStep })
-    setRun((now) => (done || now === null ? null : { ...now, step: null }))
-  }, [])
-  const running = run !== null && run.failed === null
   const [fullscreen, setFullscreen] = useState(false)
   const leaveFullscreen = useCallback(() => setFullscreen(false), [])
   const idle = useFullscreen(fullscreen, leaveFullscreen)
+  const toggle = useMemo(() => ({ on: fullscreen, toggle: () => setFullscreen((was) => !was) }), [fullscreen])
 
   return (
-    <div className={cn('flex h-full min-h-0 flex-col', idle && 'cursor-none')}>
-      {!fullscreen && (
-        <>
-          <ControlHeader
-            glance={glance}
-            run={running ? run : null}
-            onActivate={() => void start('activate')}
-            onWorkcellChanged={reloadWorkcell}
-          />
-          <ControlTabs tab={tab} glance={glance} onFullscreen={() => setFullscreen(true)} />
-        </>
-      )}
-      {fullscreen && (
-        <button
-          type="button"
-          aria-label="Leave full screen"
-          title="Leave full screen (Esc)"
-          className={cn(
-            'fixed top-3 right-4 z-50 flex size-10 cursor-pointer items-center justify-center rounded-sm bg-ink/70 text-white transition-opacity duration-300 hover:bg-ink',
-            idle && 'opacity-0'
-          )}
-          onClick={leaveFullscreen}
-        >
-          <Minimize className="size-5" />
-        </button>
-      )}
-      <main
-        className={cn(
-          'flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto',
-          !fullscreen ? 'px-5 pt-4 pb-4' : tab !== 'teleop' && tab !== 'sim' && 'pt-4 pr-16 pb-4 pl-5'
-        )}
-      >
-        {!fullscreen && <StatusStrip />}
-        {!fullscreen && run?.failed && robot?.phase !== 'estopped' && (
-          <div className="flex shrink-0 flex-col gap-1">
-            <span className="text-sm font-semibold text-bad-ink">
-              {run.kind === 'activate' ? 'Activate' : 'Restart'} stopped at “{run.failed.id}”:
-            </span>
-            <ErrorNote error={run.failed.error} />
-          </div>
-        )}
-        {!fullscreen && <FaultNotice robot={robot} />}
-        {!fullscreen && <QuestWaiting glance={glance} />}
-        {tab === 'teleop' ? (
-          <TeleopTab glance={glance} onRestart={() => void start('restart')} fullscreen={fullscreen} idle={idle} />
-        ) : tab === 'data' ? (
-          <DataTab glance={glance} />
-        ) : tab === 'sim' ? (
-          robot !== undefined && !robot.sim ? (
-            <Navigate to="/" replace />
-          ) : (
-            <SimTab glance={glance} onRestart={() => void start('restart')} fullscreen={fullscreen} />
-          )
+    <FullscreenContext.Provider value={toggle}>
+      <div className={cn('flex h-full min-h-0 flex-col', idle && 'cursor-none')}>
+        {fullscreen ? (
+          <FullscreenBar idle={idle} />
         ) : (
-          <InfoTab
-            glance={glance}
-            joints={joints}
-            restarting={running && run.kind === 'restart'}
-            onRestart={() => void start('restart')}
-          />
+          <>
+            <ControlHeader glance={glance} onWorkcellChanged={reloadWorkcell} />
+            <ControlTabs tab={tab} glance={glance} />
+          </>
         )}
-      </main>
-    </div>
+        <main
+          className={cn(
+            'flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto',
+            !fullscreen ? 'px-3 pt-3 pb-3' : tab !== 'control' && tab !== 'cameras' && 'px-3 pt-16 pb-3'
+          )}
+        >
+          {!fullscreen && <StatusStrip />}
+          {!fullscreen && <RunNotes />}
+          {!fullscreen && <FaultNotice robot={robot} />}
+          {!fullscreen && <QuestWaiting glance={glance} />}
+          {tab === 'control' ? (
+            glance.mode?.control === 'remote' ? (
+              <PolicyTab glance={glance} fullscreen={fullscreen} idle={idle} />
+            ) : robot?.sim === true ? (
+              <SimTab glance={glance} fullscreen={fullscreen} />
+            ) : (
+              <TeleopTab glance={glance} fullscreen={fullscreen} idle={idle} />
+            )
+          ) : tab === 'cameras' ? (
+            <CamerasTab glance={glance} fullscreen={fullscreen} idle={idle} />
+          ) : tab === 'data' ? (
+            <DataTab glance={glance} />
+          ) : (
+            <InfoTab glance={glance} joints={joints} />
+          )}
+        </main>
+      </div>
+    </FullscreenContext.Provider>
   )
 }

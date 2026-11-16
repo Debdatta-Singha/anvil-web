@@ -28,7 +28,20 @@ TITLE = "Meta Quest headset"
 CONTROLLER = anvil.control.EePoseController
 
 # What the headset's buttons ask the backend to do rather than doing it themselves.
-REQUESTED = ("rehome", "record_start", "record_stop", "mark_success", "mark_failure", "annotate", "switch_profile")
+REQUESTED = (
+    "rehome",
+    "record_start",
+    "record_stop",
+    "mark_success",
+    "mark_failure",
+    "annotate",
+    "switch_profile",
+    "controller_on",
+    "controller_off",
+    "toggle_controller",
+)
+# The requests that carry what the binding table writes after the colon: a number, or a controller.
+WITH_ARGUMENT = {"switch_profile", "annotate", "controller_on", "controller_off", "toggle_controller"}
 # Where an episode keeps the headset's raw input, each frame as the app read it.
 INPUT_TOPIC = "/quest/input"
 
@@ -238,8 +251,8 @@ class Quest:
                 )
             elif fired.action.name in REQUESTED:
                 request = fired.action.name
-                # Which profile or annotation, as the binding table writes it: switch_profile:<number>.
-                if request in {"switch_profile", "annotate"}:
+                # Which profile, annotation or controller, as the binding table writes it: switch_profile:<number>.
+                if request in WITH_ARGUMENT:
                     request = f"{request}:{fired.action.argument}"
                 self._requests.put(request)
             else:

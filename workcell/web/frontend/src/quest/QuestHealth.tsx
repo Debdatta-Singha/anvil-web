@@ -1,9 +1,10 @@
-import { Check, ChevronRight, CircleDashed, LoaderCircle, TriangleAlert, X } from 'lucide-react'
+import { Check, ChevronRight, CircleDashed, TriangleAlert } from 'lucide-react'
 import { Fragment } from 'react'
 
 import type { Schemas } from '@/api/client'
 import { ErrorNote } from '@/components/ErrorNote'
 import { SetUp } from '@/components/SetUp'
+import { Spinner } from '@/components/ui/Spinner'
 import { cn } from '@/lib/utils'
 
 import { stagesOf, useHeadsetView, type Hands, type HeadsetView, type StageState } from './headset'
@@ -14,20 +15,19 @@ const UNTRACKED = 'A controller is not tracked: hold it where the headset can se
 const TILES: Record<StageState, string> = {
   pass: 'border-ok-line bg-ok-bg',
   warn: 'border-warn bg-warn-bg',
-  fail: 'border-bad-line bg-bad-bg',
   working: 'border-accent bg-card',
   waiting: 'border-line bg-surface',
 }
 const MARKS: Record<StageState, string> = {
   pass: 'text-ok',
   warn: 'text-warn',
-  fail: 'text-bad',
-  working: 'animate-spin text-accent',
+  working: 'text-accent',
   waiting: 'text-subtle',
 }
 
 function Mark({ state, className }: { state: StageState; className?: string }) {
-  const Icon = { pass: Check, warn: TriangleAlert, fail: X, working: LoaderCircle, waiting: CircleDashed }[state]
+  if (state === 'working') return <Spinner className={cn('size-4', MARKS[state], className)} />
+  const Icon = { pass: Check, warn: TriangleAlert, waiting: CircleDashed }[state]
   return <Icon className={cn('size-4 shrink-0', MARKS[state], className)} aria-label={state} />
 }
 
@@ -109,14 +109,14 @@ export function QuestHealth({
       </ol>
       {working && (
         <p className="flex items-center gap-2 rounded-md border border-accent px-3 py-2 text-sm" role="status">
-          <LoaderCircle className="size-4 shrink-0 animate-spin text-accent" />
+          <Spinner className="size-4 shrink-0 text-accent" />
           <span>
             <b>{working.name}:</b> {working.message}
           </span>
         </p>
       )}
       {failed && (
-        <p className="rounded-md bg-bad-bg px-3 py-2 text-sm text-bad-ink">
+        <p className="rounded-md bg-warn-bg px-3 py-2 text-sm text-warn">
           <b>
             {failed.stage} › {failed.name}:
           </b>{' '}
@@ -138,7 +138,7 @@ export function QuestHealth({
 const OUTCOME_STATES: Record<Schemas['QuestCheckOutcome'], StageState> = {
   passed: 'pass',
   warned: 'warn',
-  failed: 'fail',
+  failed: 'warn',
   untested: 'waiting',
   in_progress: 'working',
 }

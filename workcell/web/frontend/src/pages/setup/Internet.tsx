@@ -1,45 +1,38 @@
-import { Cable, Globe, LoaderCircle, MonitorSmartphone, RefreshCw, Wifi } from 'lucide-react'
+import { Globe, MonitorSmartphone, RefreshCw } from 'lucide-react'
 
 import type { Schemas } from '@/api/client'
+import { wifiOf } from '@/api/network'
+import { OpenElsewhere } from '@/components/BoxAddress'
 import { ErrorNote } from '@/components/ErrorNote'
 import { Button } from '@/components/ui/Button'
+import { Spinner } from '@/components/ui/Spinner'
 import { cn } from '@/lib/utils'
 
 import { NextButton, StepLayout } from './StepLayout'
 
 export type NetworkStatus = Schemas['NetworkStatus']
 
-/** Step 1: the connectivity the box can see; on with it online, or skip, which closes the guide. */
+/** Step 1: whether the box is online, and where else the page opens; on to the next step either way. */
 export function Internet({
   network,
   error,
   checking,
   onCheck,
   onNext,
-  onSkip,
 }: {
   network: NetworkStatus | undefined
   error: unknown
   checking: boolean
   onCheck: () => void
   onNext: () => void
-  onSkip: () => void
 }) {
-  // A box's own links: the virtual ones (docker, tailscale, veth) and its CAN buses are not how it reaches the internet.
-  const links = (network?.interfaces ?? []).filter((link) => link.kind === 'wifi' || link.kind === 'ethernet')
   const online = network?.internet === true
+  const via = network?.interfaces.find((link) => link.name === network.default_route)
   return (
     <StepLayout
       title="Connect to the internet"
-      lead="The Devbox reaches the internet for updates and model downloads. Without it, skip the guide and go straight to the command center."
-      actions={
-        <>
-          <Button variant="quiet" size="md" className="h-13 px-5.5 text-base font-medium" onClick={onSkip}>
-            Skip setup
-          </Button>
-          <NextButton disabled={!online} onClick={onNext} />
-        </>
-      }
+      lead="The Devbox uses the internet to download software updates. You can continue without it and connect later."
+      actions={<NextButton onClick={onNext} />}
     >
       <div
         className={cn(
@@ -48,9 +41,8 @@ export function Internet({
             ? 'border-line bg-surface'
             : online
               ? 'border-ok-line bg-ok-bg'
-              : 'border-bad-line bg-bad-bg'
+              : 'border-warn/30 bg-warn-bg'
         )}
-        data-testid="internet"
       >
         <Globe className="size-6 shrink-0" />
         <div className="flex flex-1 flex-col gap-0.5">
@@ -59,72 +51,33 @@ export function Internet({
           </span>
           <span className="text-sm text-muted">
             {network === undefined
-              ? 'Asking the box what it is connected to.'
+              ? 'Asking this machine what it is connected to.'
               : online
-                ? `The internet answers, through ${network.default_route ?? 'the default route'}.`
+                ? via?.kind === 'wifi'
+                  ? `Through Wi-Fi${via.ssid ? ` “${via.ssid}”` : ''}.`
+                  : via?.kind === 'ethernet'
+                    ? 'Through Ethernet.'
+                    : `Through ${network.default_route ?? 'the default route'}.`
                 : network.default_route
-                  ? `The box has a default route through ${network.default_route}, but the internet did not answer.`
-                  : 'The box has no default route: no network it is on leads to the internet.'}
+                  ? 'This machine is on a network, but it does not reach the internet.'
+                  : 'Plug in Ethernet, or join Wi-Fi in the machine’s own settings, then check again.'}
           </span>
         </div>
         <Button variant="quiet" size="sm" onClick={onCheck} disabled={checking}>
-          {checking ? <LoaderCircle className="animate-spin" /> : <RefreshCw className="size-4" />}
+          {checking ? <Spinner /> : <RefreshCw className="size-4" />}
           Check again
         </Button>
       </div>
       {network !== undefined && network.page_urls.length > 0 && (
-        <div
-          className="flex items-center gap-4 rounded-md border border-line bg-card px-5 py-4"
-          data-testid="page-urls"
-        >
+        <div className="flex items-start gap-4 rounded-md border border-line bg-card px-5 py-4">
           <MonitorSmartphone className="size-6 shrink-0" />
-          <div className="flex flex-col gap-0.5">
-            <span className="text-sm text-muted">Open this page from another machine on the same network at</span>
-            {network.page_urls.map((url) => (
-              <span key={url} className="font-mono text-[17px] font-semibold">
-                {url}
-              </span>
-            ))}
+          <div className="flex min-w-0 flex-1 flex-col gap-3 text-sm">
+            <span className="text-[17px] font-semibold">Open from another computer</span>
+            <OpenElsewhere urls={network.page_urls} wifi={wifiOf(network)} />
           </div>
         </div>
       )}
       <ErrorNote error={error} />
-      <section className="flex flex-col gap-2">
-        <h3 className="text-sm font-semibold text-muted">Network</h3>
-        <div className="flex flex-col overflow-hidden rounded-md border border-line">
-          {network !== undefined && links.length === 0 && (
-            <p className="px-4 py-3.5 text-[15px] text-muted">No Wi-Fi or Ethernet interface on this box.</p>
-          )}
-          {links.map((link) => (
-            <div
-              key={link.name}
-              className={cn(
-                'flex min-h-13 items-center gap-3.5 border-b border-line px-4 last:border-b-0',
-                link.default_route && 'bg-surface shadow-[inset_3px_0_0_var(--color-accent)]'
-              )}
-            >
-              {link.kind === 'wifi' ? <Wifi className="size-5" /> : <Cable className="size-5" />}
-              <span className="flex-1 text-base font-medium">
-                {link.kind === 'wifi' ? (link.ssid ?? 'Wi-Fi') : 'Ethernet'}
-                <span className="ml-2 font-mono text-xs text-muted">{link.name}</span>
-              </span>
-              <span className="text-sm text-muted">
-                {!link.up
-                  ? link.kind === 'ethernet'
-                    ? 'No cable'
-                    : 'Not connected'
-                  : link.addresses.length > 0
-                    ? `${link.default_route ? 'Default route · ' : ''}${link.addresses[0]}`
-                    : 'Up, no address'}
-              </span>
-            </div>
-          ))}
-        </div>
-        <p className="text-[13px] text-muted">
-          Joining a Wi-Fi network from this page is not built yet: plug in Ethernet, or join one from the Devbox&apos;s
-          own settings, then check again.
-        </p>
-      </section>
     </StepLayout>
   )
 }

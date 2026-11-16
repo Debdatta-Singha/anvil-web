@@ -1,3 +1,4 @@
 dist/
 openapi.json
 pnpm-lock.yaml
+src/assets/animations/

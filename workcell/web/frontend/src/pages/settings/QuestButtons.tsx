@@ -1,4 +1,3 @@
-import { LoaderCircle } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 
 import { ApiError, call, client, type Schemas } from '@/api/client'
@@ -16,6 +15,7 @@ import type { WorkcellWire } from '@/api/workcell'
 import { ErrorNote } from '@/components/ErrorNote'
 import { Button } from '@/components/ui/Button'
 import { Card, CardLabel } from '@/components/ui/Card'
+import { Spinner } from '@/components/ui/Spinner'
 import { Switch } from '@/components/ui/Switch'
 import { useAction } from '@/lib/useAction'
 import { usePoll } from '@/lib/usePoll'
@@ -39,6 +39,9 @@ const NS_PER_MS = 1_000_000
 
 const loadPresets = () => call(client.GET('/api/v1/annotation-presets'))
 
+// The actions whose argument is a controller: the one recentered on, or switched on or off.
+const HAND_VERBS = new Set(['recenter', 'controller_on', 'controller_off', 'toggle_controller'])
+
 /** What the picker calls each action; the binding table names them as `GET /quest/config` lists them. */
 const ACTION_TITLES: Record<string, string> = {
   recenter: 'Recenter forward',
@@ -55,6 +58,9 @@ const ACTION_TITLES: Record<string, string> = {
   mark_failure: 'Mark failure',
   annotate: 'Pin annotation',
   switch_profile: 'Switch tuning profile',
+  controller_on: 'Controller on',
+  controller_off: 'Controller off',
+  toggle_controller: 'Controller on / off',
 }
 
 const FRAMES = [
@@ -231,7 +237,7 @@ export function QuestButtons({ saved }: { saved: WorkcellWire | null | undefined
         <Card className="gap-3">
           <div className="flex items-center justify-between">
             <CardLabel>Buttons</CardLabel>
-            {busy && <LoaderCircle className="size-4 animate-spin text-muted" />}
+            {busy && <Spinner className="size-4 text-muted" />}
           </div>
           <div className="grid grid-cols-1 gap-x-5 gap-y-3 md:grid-cols-2">
             {(['left', 'right'] as const).map((hand) => (
@@ -481,9 +487,9 @@ function Binding({
             ))}
           </select>
         )}
-        {verb === 'recenter' && (
+        {HAND_VERBS.has(verb) && (
           <select
-            aria-label={`${name} recenter hand`}
+            aria-label={`${name} ${verb === 'recenter' ? 'recenter' : 'controller'} hand`}
             className={cn(selectClass, 'w-24')}
             value={argument ?? 'left'}
             disabled={disabled}

@@ -1,7 +1,7 @@
 import { armsOf, type Health } from '@/api/motors'
 import type { DriverStatus } from '@/api/teleop'
 import { cn } from '@/lib/utils'
-import { jointShort, loopSlow, type Glance } from '@/pages/control/glance'
+import { jointLabel, jointShort, loopSlow, type Glance } from '@/pages/control/glance'
 import { armLabel } from '@/pages/robot-info/data'
 
 const CHIP: Record<Health, string> = {
@@ -63,7 +63,7 @@ export function MotorGrid({ glance, onJoint }: { glance: Glance; onJoint: (actua
                     key={motor.actuator}
                     type="button"
                     onClick={() => onJoint(motor.actuator)}
-                    aria-label={`${armLabel(saved, arm)} ${motor.joint}: ${motorHealth}`}
+                    aria-label={`${armLabel(saved, arm)} ${jointLabel(motor.joint)}: ${motorHealth}`}
                     className={cn(
                       'flex h-10 min-w-0 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-[9px] text-[13px]',
                       CHIP[motorHealth]

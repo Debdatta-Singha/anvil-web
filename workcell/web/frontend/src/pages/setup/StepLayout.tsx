@@ -12,7 +12,8 @@ export function StepLayout({
   actions,
   children,
 }: {
-  title: string
+  /** The step's heading; none for a step that draws its own. */
+  title?: string
   lead?: ReactNode
   aside?: ReactNode
   onBack?: () => void
@@ -22,13 +23,17 @@ export function StepLayout({
   return (
     <>
       <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-9 pt-2 pb-5 max-md:px-4">
-        <div className="flex items-end justify-between gap-4">
-          <div className="flex flex-col gap-2">
-            <h2 className="text-[32px] leading-[38px] font-semibold tracking-tight">{title}</h2>
-            {lead && <p className="max-w-160 text-base leading-6 text-muted">{lead}</p>}
+        {(title !== undefined || aside !== undefined) && (
+          <div className="flex items-end justify-between gap-4">
+            <div className="flex flex-col gap-2">
+              {title !== undefined && (
+                <h2 className="text-[32px] leading-[38px] font-semibold tracking-tight">{title}</h2>
+              )}
+              {lead && <p className="max-w-160 text-base leading-6 text-muted">{lead}</p>}
+            </div>
+            {aside}
           </div>
-          {aside}
-        </div>
+        )}
         {children}
       </div>
       <div className="flex min-h-20 shrink-0 flex-wrap items-center justify-end gap-2.5 border-t border-line py-3.5 pr-6 pl-9 max-md:px-4">

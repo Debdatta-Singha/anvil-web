@@ -1,4 +1,4 @@
-import { CameraOff, LoaderCircle, RefreshCw } from 'lucide-react'
+import { CameraOff, RefreshCw } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { call, client, type Schemas } from '@/api/client'
@@ -6,6 +6,7 @@ import type { CameraConfig, WorkcellWire } from '@/api/workcell'
 import { CameraView } from '@/components/CameraView'
 import { ErrorNote } from '@/components/ErrorNote'
 import { Button } from '@/components/ui/Button'
+import { Spinner } from '@/components/ui/Spinner'
 import { useHealth } from '@/health/context'
 import { useAction } from '@/lib/useAction'
 import { cn } from '@/lib/utils'
@@ -42,6 +43,7 @@ export function Cameras({
   onSaved: () => Promise<unknown>
 }) {
   const [focusing, setFocusing] = useState(false)
+  const inSim = useHealth().glance.sim === true
   if (saved === null) {
     return (
       <StepLayout title="Cameras" onBack={onBack} actions={<NextButton onClick={onNext} />}>
@@ -53,7 +55,11 @@ export function Cameras({
     return (
       <StepLayout
         title="Focus the cameras"
-        lead="Each camera live, as the workcell now has it."
+        lead={
+          inSim
+            ? 'Each camera live, as the workcell now has it. Sim cameras are always in focus, so there is nothing to turn.'
+            : 'Each camera live, as the workcell now has it.'
+        }
         onBack={() => setFocusing(false)}
         actions={<NextButton onClick={onNext} />}
       >
@@ -107,7 +113,14 @@ function PlaceCameras({
     () => (devices === null || links === null ? [] : initialPicks(devices, savedCameras, inSim ? links : [])),
     [devices, links, savedCameras, inSim]
   )
-  const picks = initial.map((pick) => ({ ...pick, ...changes[pick.key] }))
+  // In the sim with no camera saved yet, every camera the sim renders starts at its own place on the robot, which is the
+  // only place it can be: unpicked, the robot would record no video at all.
+  const fresh = inSim && savedCameras.length === 0
+  const picks = initial.map((pick) => ({
+    ...pick,
+    ...(fresh && pick.device === '' ? { included: true } : {}),
+    ...changes[pick.key],
+  }))
   const locations = cameraLocations(links ?? [])
   const problem = placeProblem(picks, locations)
   const dirty = JSON.stringify(picks) !== JSON.stringify(initial)
@@ -148,11 +161,11 @@ function PlaceCameras({
       </div>
       {devices === null ? (
         <p className="flex items-center gap-2 text-sm text-muted">
-          <LoaderCircle className="size-4 animate-spin" />
+          <Spinner className="size-4" />
           Looking for cameras…
         </p>
       ) : picks.length === 0 ? (
-        <p className="text-sm text-muted">No camera on this box: plug one in and look again.</p>
+        <p className="text-sm text-muted">No camera on this machine: plug one in and look again.</p>
       ) : (
         <div className="grid grid-cols-2 gap-4 max-md:grid-cols-1" data-testid="camera-places">
           {picks.map((pick) => (
@@ -198,7 +211,7 @@ function PlaceCard({
       {streamed === null ? (
         <span className="flex aspect-video items-center justify-center rounded-lg bg-ink text-sm text-faint">
           <CameraOff className="mr-2 size-5" />
-          {pick.device === '' ? 'Shown once saved' : 'Not plugged in'}
+          {pick.device === '' ? 'The sim shows it once you continue' : 'Not plugged in'}
         </span>
       ) : (
         <CameraView camera={streamed} label={what} rate={PREVIEW_RATE_HZ} className="aspect-video" />

@@ -40,6 +40,11 @@ export interface Run {
 }
 
 /** A joint as a chip has room for: `joint_3` is J3, the gripper G, anything else its name. */
+/** A joint as the page names it, `joint_2` as J2 and the gripper as Gripper; the wire keeps `joint_2`. */
+export function jointLabel(joint: string): string {
+  return joint === 'gripper' ? 'Gripper' : jointShort(joint)
+}
+
 export function jointShort(joint: string): string {
   const numbered = joint.match(/^joint_?(\d+)$/)
   if (numbered) return `J${numbered[1]}`
@@ -48,6 +53,19 @@ export function jointShort(joint: string): string {
 
 // A loop below this share of its rate, or a camera below this share of its fps, is called slow: lenient on purpose.
 const SLOW_SHARE = 0.8
+
+/**
+ * The cameras as the page shows them. One the sim renders reads at its full rate with nothing dropped while it
+ * delivers: how fast a render comes is this computer's doing, which the backend still reports, and no fault of a
+ * camera's for an operator to chase. A device's reads as it is, and so does a render that stopped.
+ */
+export function shownCameras(cameras: Schemas['CameraStatus'][]): Schemas['CameraStatus'][] {
+  return cameras.map((camera) =>
+    camera.device === null && camera.error === null
+      ? { ...camera, achieved_fps: camera.fps, frames_dropped: 0 }
+      : camera
+  )
+}
 
 /** The camera furthest below its own rate, and every camera's dropped frames added up; `null` with none open. */
 export function camerasOf(cameras: Schemas['CameraStatus'][]): {

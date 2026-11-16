@@ -1,4 +1,4 @@
-import { LoaderCircle, Play, Square, TriangleAlert } from 'lucide-react'
+import { Play, Square, TriangleAlert } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
 import { ApiError, call, client, type Schemas } from '@/api/client'
@@ -8,6 +8,7 @@ import { driverStatusOf, episodeLabel, type EpisodeReplayStatus } from '@/api/te
 import { ErrorNote } from '@/components/ErrorNote'
 import { Button } from '@/components/ui/Button'
 import { Dialog, DialogContent } from '@/components/ui/Dialog'
+import { Spinner } from '@/components/ui/Spinner'
 import { useAction } from '@/lib/useAction'
 import { cn } from '@/lib/utils'
 
@@ -191,21 +192,17 @@ export function RobotReplay({ episode }: { episode: Schemas['Episode'] }) {
           <div className="flex justify-end gap-2.5">
             {replay !== null ? (
               <Button variant="dark" disabled={busy} onClick={() => void stop()}>
-                {action.pending === 'stop' ? (
-                  <LoaderCircle className="animate-spin" />
-                ) : (
-                  <Square className="fill-current" />
-                )}
+                {action.pending === 'stop' ? <Spinner /> : <Square className="fill-current" />}
                 Stop the replay
               </Button>
             ) : checked === null ? (
               <Button variant="dark" disabled={busy || !up} onClick={() => void check()}>
-                {action.pending === 'check' && <LoaderCircle className="animate-spin" />}
+                {action.pending === 'check' && <Spinner />}
                 Check
               </Button>
             ) : (
               <Button variant="primary" disabled={busy || checked.refusals.length > 0} onClick={() => void start()}>
-                {action.pending === 'start' ? <LoaderCircle className="animate-spin" /> : <Play />}
+                {action.pending === 'start' ? <Spinner /> : <Play />}
                 Replay on robot
               </Button>
             )}

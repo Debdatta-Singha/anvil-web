@@ -5,6 +5,7 @@ import { actionLabel, gapLabel, pairLabel, type NearCollision } from '@/api/coll
 import type { UrdfJoint } from '@/api/motors'
 import type { WorkcellWire } from '@/api/workcell'
 import { cn } from '@/lib/utils'
+import { ExperimentalBadge } from '@/components/ui/ExperimentalBadge'
 
 import { armLabel } from './data'
 
@@ -87,7 +88,9 @@ export function CollisionsCard({
       data-testid="collisions"
       className="flex w-full shrink-0 flex-col gap-1.5 rounded-md border border-line px-3.5 py-3"
     >
-      <span className="mb-0.5 text-xs font-semibold text-muted">Collisions</span>
+      <span className="mb-0.5 flex items-center gap-1.5 text-xs font-semibold text-muted">
+        Collisions <ExperimentalBadge />
+      </span>
       {collisions.length === 0 && (
         <span className="text-[13px] leading-[18px] text-muted">
           {live

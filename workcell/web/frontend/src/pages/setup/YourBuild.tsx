@@ -2,7 +2,7 @@ import { RotateCw } from 'lucide-react'
 import { lazy, Suspense, useState } from 'react'
 
 import type { RobotStatus } from '@/api/client'
-import { familyLabel, OPENYAM_MOUNTS, versionLabel } from '@/api/workcell'
+import { familyLabel, OPENYAM_MOUNTS, robotName } from '@/api/workcell'
 import { Button } from '@/components/ui/Button'
 import { Dialog, DialogContent } from '@/components/ui/Dialog'
 import { cn } from '@/lib/utils'
@@ -41,7 +41,7 @@ export function YourBuild({
     ),
   ].sort()
   const mount = mode.family === 'openyam' ? OPENYAM_MOUNTS.find((found) => found.version === mode.version) : undefined
-  const named = `${familyLabel(mode.family)} ${versionLabel(mode.family, mode.version)}`
+  const named = robotName(mode.family, mode.version)
 
   return (
     <section
@@ -62,8 +62,8 @@ export function YourBuild({
         <p className="text-[15px] leading-6 text-ink-2">
           {mount
             ? detected === mode.version
-              ? 'Your arm’s motors say it is built this way. Check yours stands as shown, its base plate against the dark table edge.'
-              : 'Your arm’s motors do not say which way it was built. Check yours against the picture, and change it if it stands the other way.'
+              ? 'Mount the base plate whichever way suits your table, then set it here to match. Your arm’s motors say it is set up this way.'
+              : 'Mount the base plate whichever way suits your table, then set it here to match. Your arm’s motors do not say which way it is set up.'
             : detected === mode.version
               ? 'Detected on CAN. Check yours looks like this.'
               : 'Check yours looks like this.'}
@@ -130,9 +130,7 @@ export function YourBuild({
                       )}
                     </Suspense>
                     <span className="flex items-center gap-2 px-2 pb-1">
-                      <span className="font-semibold">
-                        {familyLabel(mode.family)} {versionLabel(mode.family, version)}
-                      </span>
+                      <span className="font-semibold">{robotName(mode.family, version)}</span>
                       {foundVersions.includes(version) && (
                         <span className="rounded-[5px] bg-ink px-1.5 py-0.5 text-[11px] font-semibold text-white">
                           Detected on CAN

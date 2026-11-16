@@ -1,10 +1,11 @@
-"""UDCap gloves driving the RealHand L6 bolted to each arm, beside the robot and apart from it: a feature in alpha.
+"""UDCap gloves driving the RealHand L6 bolted to each arm, beside the robot and apart from it: an experimental feature.
 
 `Gloves` holds the glove receiver and the hands found on the CAN links, each through the SDK, and a thread that reads
-the gloves and, while driving, sends each hand its glove's angles. It never touches the robot: a hand rides its arm's
-link as an external gripper the arm's loop knows nothing of, and the only thing the gloves reach past themselves is the
-Quest's switch per side, which a glove's A button flips. Pairing and calibrating are jobs on threads of their own,
-which the page follows through `status`.
+the gloves and sends each hand its glove's angles in the mode its glove's B or the page sets, every hand starting off.
+Each hand found is opened as soon as it is found, and opened again while it cannot be. It never touches the robot: a
+hand rides its arm's link as an external gripper the arm's loop knows nothing of, and the only thing the gloves reach
+past themselves is the Quest's switch per side, which a glove's A button flips. Pairing and calibrating are jobs on
+threads of their own, which the page follows through `status`.
 """
 
 import logging
@@ -22,13 +23,14 @@ from .models import ApiError
 
 # How often the gloves are read and the hands sent their angles.
 POLL_HZ = 60.0
-# How long a glove may send nothing before its side counts as quiet, and its Quest controller is switched off while
-# driving: a few of its frames, well under a human reaction.
+# How long a glove may send nothing before its side counts as quiet, and its Quest controller and its hand are switched
+# off if the hand was not: a few of its frames, well under a human reaction.
 QUIET_S = 0.25
-# Every motor's speed while driving, 0-100.
+# Every motor's speed, 0-100.
 SPEED = 25.0
-# How often a receiver that is not open, or stopped answering, is opened again: unplugged and plugged back in, or
-# probed by another program as it appears, it answers again within seconds.
+# How often a receiver or a hand that is not open, or stopped answering, is opened again: a receiver unplugged and
+# plugged back in, or probed by another program as it appears, answers again within seconds, and a hand whose link
+# Activate took down and up as soon as the link is up.
 REOPEN_S = 5.0
 
 log = logging.getLogger(__name__)
@@ -59,14 +61,15 @@ class _Hand:
     last_reading: float | None = None
     sensors: list[float] = field(default_factory=list)
     angles: list[float] | None = None
-    locked: bool = False
+    mode: anvil.apps.GloveMode = anvil.apps.GloveMode.OFF
 
 
 class Gloves:
     """The glove receiver, the hands found, and the thread between them; nothing is opened until `open`."""
 
     def __init__(self, switch_quest: SwitchQuest) -> None:
-        """`switch_quest` is what a glove's A, and a driven glove gone quiet, switch the Quest's controllers through."""
+        """`switch_quest` is what a glove's A, and a glove gone quiet with its hand not off, switch the Quest's
+        controllers through."""
         self._switch_quest = switch_quest
         self._lock = threading.Lock()
         self._teleop: anvil.apps.GloveTeleop | None = None
@@ -75,6 +78,9 @@ class Gloves:
         self._found: list[anvil.hw.FoundRealHand] = []
         self._scanned = False
         self._driven: dict[anvil.workcell.Side, anvil.hw.RealHand] = {}
+        # Why each hand found and not driven could not be opened, and when it was last tried.
+        self._hand_errors: dict[anvil.workcell.Side, str] = {}
+        self._hand_tried: dict[anvil.workcell.Side, float] = {}
         self._hands = {side: _Hand() for side in anvil.workcell.Side}
         self._job: _Job | None = None
         self._stop = threading.Event()
@@ -82,8 +88,9 @@ class Gloves:
         self._procedure = anvil.apps.glove_procedure()
 
     def open(self) -> None:
-        """Starts reading the gloves: opens the receiver and applies the saved calibration of each glove paired. A
-        receiver that does not open, or later stops answering, is said in `status` and opened again every `REOPEN_S`."""
+        """Starts reading the gloves: opens the receiver and applies the saved calibration of each glove paired, then
+        scans for the hands once, if nothing has yet, and opens each one found. A receiver or a hand that does not
+        open, or later stops answering, is said in `status` and opened again every `REOPEN_S`."""
         self._reopen()
         if self._thread is None:
             self._stop.clear()
@@ -110,7 +117,7 @@ class Gloves:
         log.info("the glove receiver is open")
 
     def close(self) -> None:
-        """Stops driving and reading, and closes the receiver and the hands; the hands hold their last angles."""
+        """Stops reading, and closes the receiver and the hands; the hands hold their last angles."""
         self._stop.set()
         thread, self._thread = self._thread, None
         if thread is not None:
@@ -120,31 +127,56 @@ class Gloves:
             self._teleop = None
 
     def scan(self) -> None:
-        """Finds which CAN links a hand answers on, asked without moving it."""
+        """Finds which CAN links a hand answers on, asked without moving it; each one found is opened from the next
+        tick on, on the link it was found on now."""
         found = anvil.hw.RealHand.scan()
         with self._lock:
             self._found = found
             self._scanned = True
+            self._close_hands()
         log.info("found %s", ", ".join(f"the {hand.side} hand on {hand.link}" for hand in found) or "no RealHand")
 
-    def set_driving(self, driving: bool) -> None:
-        """Starts sending each hand found its glove's angles, or stops: the hands then hold their last angles."""
+    def _connect(self) -> None:
+        """Opens each hand found and not driven, each tried at most every `REOPEN_S`, outside the lock."""
+        now = time.monotonic()
         with self._lock:
-            if not driving:
-                self._close_hands()
-                return
-            if self._driven:
-                return
-            if not self._found:
-                raise ApiError(status_code=409, code="refused", message="no RealHand was found; rescan the CAN links")
-            for found in self._found:
-                try:
-                    hand = anvil.hw.RealHand(link=found.link, side=found.side)
-                    hand.set_speed(speed=SPEED)
-                except anvil.OperationError as error:
-                    self._close_hands()
-                    raise ApiError(status_code=503, code="hand_unreachable", message=str(error)) from error
+            due = [
+                found
+                for found in self._found
+                if found.side not in self._driven and now - self._hand_tried.get(found.side, now - REOPEN_S) >= REOPEN_S
+            ]
+            for found in due:
+                self._hand_tried[found.side] = now
+        for found in due:
+            try:
+                hand = anvil.hw.RealHand(link=found.link, side=found.side)
+                hand.set_speed(speed=SPEED)
+            except anvil.OperationError as error:
+                with self._lock:
+                    said, self._hand_errors[found.side] = self._hand_errors.get(found.side), str(error)
+                if said != str(error):
+                    log.warning(
+                        "the %s hand on %s did not open: %s; trying again every %.0f s",
+                        found.side,
+                        found.link,
+                        error,
+                        REOPEN_S,
+                    )
+                continue
+            with self._lock:
                 self._driven[found.side] = hand
+                self._hand_errors.pop(found.side, None)
+            log.info("the %s hand on %s is open and follows its glove's mode", found.side, found.link)
+
+    def set_mode(self, side: anvil.workcell.Side, mode: anvil.apps.GloveMode) -> None:
+        """Puts `side`'s hand in `mode`, as its glove's B would."""
+        teleop = self._idle_teleop()
+        try:
+            teleop.set_mode(side=side, mode=mode)
+        except anvil.InvalidArgumentError as error:
+            raise ApiError(status_code=409, code="refused", message=str(error)) from error
+        with self._lock:
+            self._hands[side].mode = mode
 
     def pair(self, side: anvil.workcell.Side) -> None:
         """Starts pairing a glove into `side`'s slot, on a thread; `status` follows it."""
@@ -152,17 +184,13 @@ class Gloves:
         if any(slot.side == side and slot.glove is not None for slot in teleop.slots()):
             raise ApiError(status_code=409, code="refused", message=f"the {side} slot has a glove; unpair first")
         with self._lock:
-            self._close_hands()
             ends_at = time.monotonic() + self._procedure.pairing_s
             self._job = _Job(kind="pairing", side=side, ends_at=ends_at)
         threading.Thread(target=self._pair, args=(teleop, side), name="gloves-pair", daemon=True).start()
 
     def unpair(self) -> None:
         """Clears the receiver's pairings, both gloves at once."""
-        teleop = self._idle_teleop()
-        with self._lock:
-            self._close_hands()
-        teleop.unpair()
+        self._idle_teleop().unpair()
 
     def calibrate(self) -> None:
         """Starts calibrating every paired glove, on a thread: each pose held in turn; `status` follows it."""
@@ -183,12 +211,12 @@ class Gloves:
                 side: {
                     "streaming": hand.last_reading is not None and now - hand.last_reading < QUIET_S,
                     "angles": hand.angles,
-                    "locked": hand.locked,
+                    "mode": hand.mode,
                 }
                 for side, hand in self._hands.items()
             }
-            found = list(self._found)
-            scanned, driving, error = self._scanned, bool(self._driven), self._error
+            found = [(hand, hand.side in self._driven, self._hand_errors.get(hand.side)) for hand in self._found]
+            scanned, error = self._scanned, self._error
         pairing = job is not None and job.kind == "pairing" and not job.done
         slots = [] if teleop is None or pairing else teleop.slots()
         calibrations = config.load_preferences().glove_calibrations
@@ -205,9 +233,15 @@ class Gloves:
             ],
             "scanned": scanned,
             "hands": [
-                {"side": hand.side, "link": hand.link, **_mount(workcell=workcell, side=hand.side)} for hand in found
+                {
+                    "side": hand.side,
+                    "link": hand.link,
+                    "driven": driven,
+                    "error": hand_error,
+                    **_mount(workcell=workcell, side=hand.side),
+                }
+                for hand, driven, hand_error in found
             ],
-            "driving": driving,
             "job": None if job is None else _job_wire(job=job, now=now),
             "procedure": {
                 "poses": list(self._procedure.poses),
@@ -240,10 +274,12 @@ class Gloves:
             return self._teleop
 
     def _close_hands(self) -> None:
-        """Lets go of every hand driven. Called under the lock."""
+        """Lets go of every hand driven, and forgets why any could not be opened. Called under the lock."""
         for hand in self._driven.values():
             hand.close()
         self._driven.clear()
+        self._hand_errors.clear()
+        self._hand_tried.clear()
 
     def _apply_calibrations(self) -> None:
         """Drives each paired glove's hand through its saved calibration, or none. Called under the lock."""
@@ -314,7 +350,12 @@ class Gloves:
                 self._job.pose = self._job.ends_at = None
 
     def _run(self) -> None:
-        """Reads the gloves and sends each driven hand its angles, at `POLL_HZ` until closed."""
+        """Scans for the hands if nothing has yet, then reads the gloves and sends each hand its angles, at `POLL_HZ`
+        until closed."""
+        with self._lock:
+            scanned = self._scanned
+        if not scanned:
+            self.scan()
         period_s = 1 / POLL_HZ
         deadline = time.monotonic()
         while not self._stop.is_set():
@@ -323,6 +364,7 @@ class Gloves:
             self._stop.wait(timeout=max(0.0, deadline - time.monotonic()))
 
     def _tick(self) -> None:
+        self._connect()
         with self._lock:
             teleop, job, tried = self._teleop, self._job, self._tried
         if teleop is None:
@@ -346,39 +388,41 @@ class Gloves:
         with self._lock:
             pressed, quiet, failed = self._take(polled=polled, now=time.monotonic())
         for side, error in failed:
-            log.warning("the %s hand stopped being driven: %s", side, error)
+            log.warning("the %s hand stopped answering: %s; opening it again every %.0f s", side, error, REOPEN_S)
         for side in pressed:
             self._switch_quest(side=side, on=None)
         for side in quiet:
             self._switch_quest(side=side, on=False)
+            teleop.set_mode(side=side, mode=anvil.apps.GloveMode.OFF)
 
     def _take(
         self, polled: list[anvil.apps.GloveHandPoll], now: float
     ) -> tuple[list[anvil.workcell.Side], list[anvil.workcell.Side], list[tuple[anvil.workcell.Side, str]]]:
-        """Keeps what each glove sent and sends each driven hand its angles, returning the sides whose A was pressed,
-        the driven ones whose glove has gone quiet, and the hands that failed, which are driven no more. Called under
-        the lock."""
+        """Keeps what each glove sent and sends each driven hand not off its angles, returning the sides whose A was
+        pressed, the ones not off whose glove has gone quiet, and the hands that failed, which are opened again after
+        `REOPEN_S`. Called under the lock."""
         pressed, quiet, failed = [], [], []
         for hand_poll in polled:
             hand = self._hands[hand_poll.side]
             if hand_poll.readings:
                 hand.last_reading = now
                 hand.sensors = hand_poll.sensors
-            hand.angles, hand.locked = hand_poll.angles, hand_poll.locked
+            hand.angles, hand.mode = hand_poll.angles, hand_poll.mode
             if hand_poll.a_pressed:
                 pressed.append(hand_poll.side)
-            driven = self._driven.get(hand_poll.side)
-            if driven is None:
+            if hand_poll.mode is anvil.apps.GloveMode.OFF:
                 continue
             if hand.last_reading is None or now - hand.last_reading >= QUIET_S:
                 quiet.append(hand_poll.side)
-            if hand_poll.angles is None or not hand_poll.readings:
+            driven = self._driven.get(hand_poll.side)
+            if driven is None or hand_poll.angles is None or not hand_poll.readings:
                 continue
             try:
                 driven.send(angles=hand_poll.angles)
             except anvil.OperationError as error:
                 failed.append((hand_poll.side, str(error)))
                 self._driven.pop(hand_poll.side).close()
+                self._hand_errors[hand_poll.side], self._hand_tried[hand_poll.side] = str(error), now
         return pressed, quiet, failed
 
 

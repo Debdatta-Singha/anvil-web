@@ -1,9 +1,10 @@
-import { LoaderCircle, OctagonX, Play } from 'lucide-react'
+import { OctagonX, Play } from 'lucide-react'
 import { useState } from 'react'
 
 import { call, client } from '@/api/client'
 import { useRobot } from '@/api/robot'
 import { stream } from '@/api/stream'
+import { Spinner } from '@/components/ui/Spinner'
 import { notify } from '@/health/notifications'
 import { cn } from '@/lib/utils'
 
@@ -51,7 +52,7 @@ export function EStop({ className }: { className?: string }) {
           className
         )}
       >
-        {pending ? <LoaderCircle className="size-4 animate-spin" /> : <Play className="size-4" />}
+        {pending ? <Spinner className="size-4" /> : <Play className="size-4" />}
         Release
       </button>
     )
@@ -72,7 +73,7 @@ export function EStop({ className }: { className?: string }) {
         className
       )}
     >
-      {pending ? <LoaderCircle className="size-4 animate-spin" /> : <OctagonX className="size-4.5" />}
+      {pending ? <Spinner className="size-4" /> : <OctagonX className="size-4.5" />}
       E-stop
     </button>
   )

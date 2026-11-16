@@ -1,4 +1,4 @@
-import { LoaderCircle, Pause, Play } from 'lucide-react'
+import { Pause, Play } from 'lucide-react'
 import { lazy, Suspense, useMemo, useState } from 'react'
 
 import type { Schemas } from '@/api/client'
@@ -7,7 +7,9 @@ import type { Sessions } from '@/api/sessions'
 import { episodeMcapPath, savedEpisodes } from '@/api/teleop'
 import type { WorkcellWire } from '@/api/workcell'
 import { ErrorNote } from '@/components/ErrorNote'
+import { Loading } from '@/components/Loading'
 import { Button } from '@/components/ui/Button'
+import { Spinner } from '@/components/ui/Spinner'
 import { useHealth } from '@/health/context'
 import { cn } from '@/lib/utils'
 
@@ -132,7 +134,7 @@ export function Inspect({
       {inspection.error !== null && <ErrorNote error={inspection.error} />}
       {inspection.value === undefined && inspection.error === null && (
         <p className="flex items-center gap-2 text-muted">
-          <LoaderCircle className="size-4 animate-spin" />
+          <Spinner className="size-4" />
           Reading the episode…
         </p>
       )}
@@ -159,13 +161,7 @@ export function Inspect({
                 {urdf.value !== undefined &&
                   joints !== undefined &&
                   (drawsEpisode(joints, inspection.value.actuators) ? (
-                    <Suspense
-                      fallback={
-                        <span className="absolute inset-x-0 bottom-3 text-center text-sm text-muted">
-                          Loading the 3D view…
-                        </span>
-                      }
-                    >
+                    <Suspense fallback={<Loading label="Loading the 3D view…" className="absolute inset-0" />}>
                       <ReplayScene urdf={urdf.value} joints={joints} labels={labels} q={sample} />
                     </Suspense>
                   ) : (

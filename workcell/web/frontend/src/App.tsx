@@ -4,6 +4,7 @@ import { Navigate, Outlet, Route, Routes, useLocation } from 'react-router'
 import { track } from './api/analytics'
 import { useReloadOnUpdate } from './api/build'
 import { GainRamp } from './components/GainRamp'
+import { RobotRunProvider } from './components/RobotRun'
 import { UpdateBanner } from './components/UpdateBanner'
 import { HealthModal } from './health/HealthModal'
 import { HealthProvider } from './health/HealthProvider'
@@ -28,7 +29,8 @@ export function App() {
         <Route path="/" element={<ControlCenter />} />
         <Route path="/info" element={<ControlCenter />} />
         <Route path="/data" element={<ControlCenter />} />
-        <Route path="/sim" element={<ControlCenter />} />
+        <Route path="/cameras" element={<ControlCenter />} />
+        <Route path="/sim" element={<Navigate to="/" replace />} />
         <Route
           path="/data/:session/:index"
           element={
@@ -71,21 +73,23 @@ function usePageViews() {
 }
 
 /**
- * Every page of the workcell, with its health watched and shown over it, the gains' ramp while one runs, and a newer
- * release, while there is one, across the top.
+ * Every page of the workcell, with its health watched and shown over it, the robot's run of Activate or Restart carried
+ * across them, the gains' ramp while one runs, and a newer release, while there is one, across the top.
  */
 function Workcell() {
   return (
     <HealthProvider>
-      <div className="flex h-full flex-col">
-        <UpdateBanner />
-        <div className="min-h-0 flex-1">
-          <Outlet />
+      <RobotRunProvider>
+        <div className="flex h-full flex-col">
+          <UpdateBanner />
+          <div className="min-h-0 flex-1">
+            <Outlet />
+          </div>
         </div>
-      </div>
-      <HealthModal />
-      <Toasts />
-      <GainRamp />
+        <HealthModal />
+        <Toasts />
+        <GainRamp />
+      </RobotRunProvider>
     </HealthProvider>
   )
 }

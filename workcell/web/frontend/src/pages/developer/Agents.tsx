@@ -1,9 +1,9 @@
-import { FolderPlus, Laptop, Monitor, Wifi as WifiIcon } from 'lucide-react'
+import { Cable, FolderPlus, Laptop, Monitor, Wifi as WifiIcon } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
 import { call, client } from '@/api/client'
-import { networkName, readWifi, type Wifi } from '@/api/network'
+import { readNetwork, wifiOf, type Wifi } from '@/api/network'
 import claudeSvg from '@/assets/agents/claude.svg?raw'
 import openaiSvg from '@/assets/agents/openai.svg?raw'
 import opencodeSvg from '@/assets/agents/opencode.svg?raw'
@@ -141,7 +141,7 @@ function NewProject({ onCreated }: { onCreated: (path: string) => void }) {
   return (
     <div className="flex flex-col gap-2">
       <p className="text-sm text-muted">
-        Optionally, a new project on this box: a uv project in{' '}
+        Optionally, a new project on this machine: a uv project in{' '}
         <Link to="/settings?tab=folders" className="font-mono underline">
           {projectsRoot ?? 'the projects folder'}
         </Link>{' '}
@@ -179,17 +179,25 @@ function NewProject({ onCreated }: { onCreated: (path: string) => void }) {
   )
 }
 
-/** The Developer page's first tab: a coding agent set up against this box's SDK, in three steps. */
+/** The Developer page's first tab: a coding agent set up against this machine's SDK, in three steps. */
 export function Agents() {
-  const [wifi, setWifi] = useState<Wifi | null>(null)
+  // Where another computer reaches the machine, over Wi-Fi or Ethernet, as the header's "Open from another computer".
+  const [network, setNetwork] = useState<{ host: string; wifi: Wifi | null } | null>(null)
   useEffect(() => {
-    readWifi().then(setWifi, () => setWifi(null))
+    readNetwork().then(
+      (status) => {
+        const url = status.page_urls[0]
+        setNetwork(url === undefined ? null : { host: new URL(url).hostname, wifi: wifiOf(status) })
+      },
+      () => setNetwork(null)
+    )
   }, [])
   const local = ['localhost', '127.0.0.1', '::1', '[::1]'].includes(window.location.hostname)
   const [chosenWhere, setWhere] = useState<Where | null>(null)
-  const where = chosenWhere ?? (local || wifi === null ? 'box' : 'wifi')
+  const where = chosenWhere ?? (local || network === null ? 'box' : 'wifi')
   const port = window.location.port || '80'
-  const origin = `http://${where === 'wifi' && wifi !== null ? wifi.address : 'localhost'}:${port}`
+  const origin = `http://${where === 'wifi' && network !== null ? network.host : 'localhost'}:${port}`
+  const networkLabel = network?.wifi ? (network.wifi.ssid ?? 'Wi-Fi') : 'Ethernet'
   const [agentName, setAgentName] = useState(readAgent)
   const agent = AGENTS.find((candidate) => candidate.name === agentName)!
   const [project, setProject] = useState<string | null>(null)
@@ -203,8 +211,8 @@ export function Agents() {
         <h1 className="text-3xl font-bold tracking-[-0.03em]">Build with a coding agent</h1>
         <p className="text-[15px] text-muted">
           The <code className="font-mono text-ink">anvil</code> MCP server teaches an agent the Python SDK: how a script
-          brings the arms up, moves them and records them, and the reference for the version installed on this box,
-          served by the box itself.
+          brings the arms up, moves them and records them, and the reference for the version installed on this machine,
+          served by the machine itself.
         </p>
       </div>
 
@@ -218,7 +226,7 @@ export function Agents() {
               {
                 id: 'box',
                 icon: <Monitor className="size-4.5 shrink-0" />,
-                name: 'This box',
+                name: 'This machine',
                 detail: `localhost:${port}`,
               },
               {
@@ -226,21 +234,23 @@ export function Agents() {
                 icon: <Laptop className="size-4.5 shrink-0" />,
                 name: 'Another computer',
                 detail:
-                  wifi === null ? (
-                    'The box is on no Wi-Fi'
+                  network === null ? (
+                    'This machine is on no network'
                   ) : (
                     <span className="flex items-center gap-1">
-                      on <WifiIcon className="size-3 shrink-0" /> {networkName(wifi)}
+                      on{' '}
+                      {network.wifi ? <WifiIcon className="size-3 shrink-0" /> : <Cable className="size-3 shrink-0" />}{' '}
+                      <span className="font-mono">{networkLabel}</span>
                     </span>
                   ),
-                disabled: wifi === null,
+                disabled: network === null,
               },
             ]}
           />
           {where === 'wifi' && (
             <p className="text-sm text-muted">
-              The computer has to be on {wifi === null ? 'the same Wi-Fi network' : networkName(wifi)} to reach the box.
-              The SDK runs on this box only: an agent there writes the code, and you run it here.
+              The computer has to be on the same network as this machine to reach it. The SDK runs on this machine only:
+              an agent there writes the code, and you run it here.
             </p>
           )}
         </Step>

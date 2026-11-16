@@ -68,7 +68,12 @@ function control({ glance, disconnected }: HealthInput): Category {
   const { robot } = glance
   const problems: Problem[] = []
   if (disconnected) {
-    problems.push({ key: 'control:disconnected', tone: 'bad', text: 'Lost the connection to the box', urgent: true })
+    problems.push({
+      key: 'control:disconnected',
+      tone: 'bad',
+      text: 'Lost the connection to the machine',
+      urgent: true,
+    })
   }
   if (robot?.phase === 'failed' || robot?.phase === 'estopped') {
     problems.push({
@@ -120,14 +125,17 @@ function lossy(glance: Glance, key: string, pct: number | null | undefined, what
 }
 
 function can({ glance, canDrops, canDropsRising }: HealthInput): Category {
-  const links = glance.hardware.report?.links ?? []
+  // The sim has no CAN: no interfaces, and what a busy host does to the sim's answers is no robot's to show.
+  const sim = glance.robot?.sim === true
+  const links = sim ? [] : (glance.hardware.report?.links ?? [])
   // In the backend's words, which say the card, the sign and the reboot that brings it back.
   const cardLost: Problem[] = glance.canCard?.lost
     ? [{ key: 'can:card', tone: 'bad', text: 'The CAN card is off the bus', detail: glance.canCard.lost, urgent: true }]
     : []
-  // A sim has no CAN: the share is of the loop's commands the sim answered with a state in time, which a busy host lowers.
-  const linkFrames = glance.robot?.sim ? "the loop's commands the sim answered" : "the drives' CAN frames"
-  const lost = [...cardLost, ...lossy(glance, 'can:lossy', glance.shares?.can_good_pct, linkFrames)]
+  const lost = [
+    ...cardLost,
+    ...(sim ? [] : lossy(glance, 'can:lossy', glance.shares?.can_good_pct, "the drives' CAN frames")),
+  ]
   if (!live(glance)) {
     const value = cardLost.length > 0 ? 'Card lost' : '—'
     return { id: 'can', label: 'CAN', value, tone: worst(lost, 'neutral'), problems: lost }
@@ -159,14 +167,14 @@ function can({ glance, canDrops, canDropsRising }: HealthInput): Category {
     }
   }
   const { robot } = glance
-  if (robot && loopSlow(robot)) {
+  if (robot && !sim && loopSlow(robot)) {
     problems.push({
       key: 'can:slow',
       tone: 'bad',
       text: `The control loop runs at ${Math.round(robot.achieved_hz ?? 0)} Hz of its ${robot.rate_hz} Hz`,
     })
   }
-  if (canDropsRising) {
+  if (canDropsRising && !sim) {
     problems.push({
       key: 'can:drops',
       tone: 'warn',

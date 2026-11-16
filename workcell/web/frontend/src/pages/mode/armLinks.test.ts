@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import type { Schemas } from '@/api/client'
 import type { ArmWire, WorkcellWire } from '@/api/workcell'
 
-import { armLinks, assign, confirmAssigned, placedArms, savedEdits } from './armLinks'
+import { armLinks, assignAndInfer, placedArms, savedEdits } from './armLinks'
 
 type PlacedBy = Schemas['DetectedArm']['placed_by']
 
@@ -63,14 +63,11 @@ describe('armLinks', () => {
 
   it('saves arms someone put on ports as set by hand, and reads them back the same', () => {
     const found = hardware('guess')
-    // Left as guessed, nobody said anything: the arms keep their buses, and the guess is asked again.
-    for (const [edits, byHand] of [
-      [{}, false],
-      [{ left: 'can1', right: 'can0' }, true],
-    ] as [Record<string, string>, boolean][]) {
+    // Left as guessed, the guess shown is saved as set by hand too, so what runs is what was shown.
+    for (const edits of [{}, { left: 'can1', right: 'can0' }] as Record<string, string>[]) {
       const links = armLinks('BIMANUAL', WIRE, found, edits)
       const saved = { ...WIRE, robot: { arms: placedArms(WIRE, links, found) } }
-      expect(saved.robot.arms.map((placed) => placed.bus_overridden)).toEqual([byHand, byHand])
+      expect(saved.robot.arms.map((placed) => placed.bus_overridden)).toEqual([true, true])
       const reread = armLinks('BIMANUAL', WIRE, found, savedEdits('BIMANUAL', saved, found))
       expect(reread.map((placed) => placed.link)).toEqual(links.map((placed) => placed.link))
       expect(placedArms(WIRE, reread, found)).toEqual(saved.robot.arms)
@@ -78,12 +75,20 @@ describe('armLinks', () => {
   })
 })
 
-describe('confirmAssigned', () => {
-  it('unsays the arm an assignment moved to make room', () => {
-    const found = hardware('guess')
-    const links = armLinks('BIMANUAL', WIRE, found, {})
-    const next = armLinks('BIMANUAL', WIRE, found, assign(links, {}, 'left', 'can1'))
-    expect(confirmAssigned(['left', 'right'], links, next, 'left')).toEqual(['left'])
-    expect(confirmAssigned(['right'], links, links, 'left')).toEqual(['right', 'left'])
+describe('assignAndInfer', () => {
+  it('puts the last arm on the last port once every other is said', () => {
+    const quad: WorkcellWire = {
+      robot: { arms: ['a', 'b', 'c'].map((name, index) => arm(name, `can${index}`)) },
+      cameras: [],
+    }
+    const found = { ...hardware('guess'), interfaces: ['can0', 'can1', 'can2'].map((name) => link(name, null)) }
+    const links = armLinks('BIMANUAL', quad, found, {})
+    const ports = ['can0', 'can1', 'can2']
+    // One of three said: two left, nothing to infer.
+    expect(assignAndInfer(links, {}, [], ports, 'a', 'can2')).toEqual({ a: 'can2', c: 'can0' })
+    // Two of three said: the third is on the port left.
+    const edits = { a: 'can2', c: 'can0' }
+    const twoSaid = assignAndInfer(armLinks('BIMANUAL', quad, found, edits), edits, ['a'], ports, 'b', 'can0')
+    expect(twoSaid).toEqual({ a: 'can2', b: 'can0', c: 'can1' })
   })
 })

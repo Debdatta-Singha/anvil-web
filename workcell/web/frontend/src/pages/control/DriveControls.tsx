@@ -19,7 +19,7 @@ const DEADZONE = 0.12
 // Where along its throw a slider reaches the whole speed; past it, to the end, it holds Fast too, which a mouse could not
 // hold while it drags.
 const FAST_FROM = 0.8
-// The narrowest the controls' box can be with the turns on the left, the sliders on the right and Stop between, px.
+// The narrowest the controls' box can be with the turns on the left and the sliders on the right, px.
 const WIDE_PX = 560
 
 const AXES = ['X', 'Y', 'Z'] as const
@@ -31,9 +31,9 @@ const TURNS = [
 
 /**
  * The on-screen controls, over a view of the robot: a slider for each of the world's axes the gripper moves along,
- * springing back to the middle when let go, buttons that turn it about each axis while held, and the gripper, speed,
- * arm and stop buttons, each the keyboard's own action sent as the key bound to it, so a rebound key rebinds its button
- * too and an action bound to no key has none. Everything the keys do, a mouse or a finger does here.
+ * springing back to the middle when let go, buttons that turn it about each axis while held, and the gripper, speed
+ * and arm buttons, each the keyboard's own action sent as the key bound to it, so a rebound key rebinds its button
+ * too and an action bound to no key has none. Everything the keys do but stop, a mouse or a finger does here.
  */
 export function DriveControls({
   config,
@@ -42,6 +42,7 @@ export function DriveControls({
   onAxes,
   onHold,
   onPress,
+  gizmo,
 }: {
   config: KeyboardConfig
   keys: string[]
@@ -49,6 +50,8 @@ export function DriveControls({
   onAxes: (axes: Axes) => void
   onHold: (key: string, held: boolean) => void
   onPress: (key: string) => void
+  /** The world's axes, kept in the bottom left as every view has them, above the controls there. */
+  gizmo?: ReactNode
 }) {
   const axes = useRef<Axes>(STILL)
   const push = (kind: keyof Axes, axis: number, value: number) => {
@@ -89,11 +92,6 @@ export function DriveControls({
       ))}
     </div>
   )
-  const stop = (
-    <Pad {...pad} action="stop" className="bg-bad px-5 text-white">
-      Stop
-    </Pad>
-  )
   const grip = (
     <div className="flex gap-2">
       <Pad {...pad} action="open" hold>
@@ -126,10 +124,10 @@ export function DriveControls({
       {wide ? (
         <>
           <div className="absolute bottom-3 left-3 flex flex-col items-start gap-2">
+            {gizmo}
             {speedAndArm}
             {turns}
           </div>
-          <div className="absolute bottom-3 left-1/2 -translate-x-1/2">{stop}</div>
           <div className="absolute right-3 bottom-3 flex flex-col items-end gap-2">
             {grip}
             {sliders}
@@ -137,9 +135,9 @@ export function DriveControls({
         </>
       ) : (
         <div className="absolute inset-x-3 bottom-3 flex flex-col gap-2">
+          <div className="self-start">{gizmo}</div>
           <div className="flex flex-wrap justify-center gap-2">
             {speedAndArm}
-            {stop}
             {grip}
           </div>
           <div className="flex items-end justify-between gap-2">
@@ -153,8 +151,8 @@ export function DriveControls({
 }
 
 /**
- * A ref for the controls' box, and whether it is wide enough for the turns and the sliders to ride either side of
- * Stop; narrower, as on a phone held upright or beside the session panel on a tablet, they would overlap.
+ * A ref for the controls' box, and whether it is wide enough for the turns and the sliders to ride in its two bottom
+ * corners; narrower, as on a phone held upright or beside the session panel on a tablet, they would overlap.
  */
 function useWide(): [RefObject<HTMLDivElement | null>, boolean] {
   const root = useRef<HTMLDivElement>(null)

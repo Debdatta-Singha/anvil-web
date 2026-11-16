@@ -1,10 +1,6 @@
-import { useCallback, useEffect, useState } from 'react'
-
-import { call, client, type Schemas } from '@/api/client'
-import { useEvents, type StreamEvent } from '@/api/stream'
+import { useQuestEnabled } from '@/api/teleop'
 import { ErrorNote } from '@/components/ErrorNote'
 import { Switch } from '@/components/ui/Switch'
-import { useAction } from '@/lib/useAction'
 
 const HANDS = [
   { hand: 'left', label: 'Left controller' },
@@ -13,25 +9,10 @@ const HANDS = [
 
 /** Which Quest controllers may drive: off, one drives nothing however far its grip is squeezed, as a controller
  *  strapped to a glove needs, its mount holding the grip down. Shown before Activate too, so a controller can be
- *  switched off before it could ever take an arm. Read again whenever anything switches one, a glove button say. */
+ *  switched off before it could ever take an arm. */
 export function QuestControllers() {
-  const [enabled, setEnabled] = useState<Schemas['QuestEnabled'] | null>(null)
-  const action = useAction()
-  const reload = useCallback(() => {
-    call(client.GET('/api/v1/quest/enabled')).then(setEnabled, () => setEnabled(null))
-  }, [])
-  useEffect(reload, [reload])
-  useEvents(
-    useCallback(
-      (event: StreamEvent) => {
-        if (event.kind === 'settings') reload()
-      },
-      [reload]
-    )
-  )
+  const { enabled, put, action } = useQuestEnabled()
   if (enabled === null) return null
-  const put = (next: Schemas['QuestEnabled']) =>
-    action.run('enabled', async () => setEnabled(await call(client.PUT('/api/v1/quest/enabled', { body: next }))))
 
   return (
     <div className="flex shrink-0 flex-col gap-1.5" data-testid="quest-controllers">
@@ -41,7 +22,7 @@ export function QuestControllers() {
           <Switch
             checked={enabled[hand]}
             disabled={action.pending !== null}
-            onCheckedChange={(on) => void put({ ...enabled, [hand]: on })}
+            onCheckedChange={(on) => put({ ...enabled, [hand]: on })}
             aria-label={`${label} may drive`}
           />
         </label>

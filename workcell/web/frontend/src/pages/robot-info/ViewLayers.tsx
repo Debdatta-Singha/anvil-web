@@ -1,10 +1,11 @@
 import * as Popover from '@radix-ui/react-popover'
-import { Camera, ChevronRight, Layers, LoaderCircle, Palette } from 'lucide-react'
+import { Camera, ChevronRight, Layers, Palette } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Link } from 'react-router'
 
 import { call, client, type Schemas } from '@/api/client'
 import { ErrorNote } from '@/components/ErrorNote'
+import { Spinner } from '@/components/ui/Spinner'
 import { Switch } from '@/components/ui/Switch'
 import { useAction } from '@/lib/useAction'
 import { cn } from '@/lib/utils'
@@ -48,7 +49,7 @@ export function ViewLayers({
             aria-label="What the 3D view draws"
             className="flex h-9 cursor-pointer items-center gap-2 rounded-sm bg-card/90 px-3 text-sm font-semibold shadow-sm hover:bg-card disabled:opacity-40 data-[state=open]:bg-card"
           >
-            {action.pending === null ? <Layers className="size-4" /> : <LoaderCircle className="size-4 animate-spin" />}
+            {action.pending === null ? <Layers className="size-4" /> : <Spinner className="size-4" />}
             Layers
             <span className="rounded-full bg-surface-2 px-1.5 font-mono text-xs">
               {shown}/{total}
@@ -159,6 +160,15 @@ export function ViewLayers({
                   ))}
                 </Section>
               </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-line px-4 py-2.5 text-xs text-muted">
+              <span className="flex items-center gap-1.5">
+                <span className="size-3 rounded-full bg-[#e0141e]" />A motor that faults or stops replying
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="size-3 rounded-full bg-[#ff5b1a]" />
+                The joint you tapped
+              </span>
             </div>
             <Link
               to="/settings?tab=view"

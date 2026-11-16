@@ -1,5 +1,9 @@
+import { useCallback, useEffect, useState } from 'react'
+
+import { useAction } from '@/lib/useAction'
+
 import { ApiError, call, client, type RobotStatus, type Schemas } from './client'
-import { stream } from './stream'
+import { stream, useEvents, type StreamEvent } from './stream'
 import { modeOf, savedWorkcell } from './workcell'
 
 /** One arm as the Quest driver reports it, after `anvil_web.drivers.quest.Quest.status`. */
@@ -141,12 +145,14 @@ export function parseBinding(binding: string): { verb: string; argument: string 
 }
 
 /**
- * The argument an action is bound with when it is picked for `button`: its own hand, one step up the reach, twice the
- * hand's reach, and its own hand's arm kept to the gripper's approach.
+ * The argument an action is bound with when it is picked for `button`: its own hand, for a recenter or a controller
+ * switched on or off, one step up the reach, twice the hand's reach, and its own hand's arm kept to the gripper's
+ * approach.
  */
 export function defaultArgument(verb: string, button: string): string | null {
   const hand = button.startsWith('right') ? 'right' : 'left'
-  if (verb === 'recenter') return hand
+  if (verb === 'recenter' || verb === 'controller_on' || verb === 'controller_off' || verb === 'toggle_controller')
+    return hand
   if (verb === 'scale') return '1.25'
   if (verb === 'set_scale') return '2'
   if (verb === 'toggle_axis_lock') return `${hand}:${axisLockName({ frame: 'gripper', axes: ['z'] })}`
@@ -244,7 +250,7 @@ export const STEP_LABELS: Record<StepId, string> = {
   down: 'Deactivating…',
   up: 'Activating…',
   home: 'Homing…',
-  driver: 'Attaching the driver…',
+  driver: 'Getting ready…',
 }
 
 export type StepState = 'todo' | 'running' | 'done' | 'failed'
@@ -435,7 +441,7 @@ const ACTIVATE_STEPS: [StepId, () => Promise<string>][] = [
       const homed = await robotWhen(settled, 'homing')
       if (!homed.homed) {
         throw new Error(
-          'the homing run stopped short of the home pose, held by the collision stop (Robot info › Errors says where); move the arms clear, then Activate again'
+          'the homing run stopped short of the home pose, held by the collision stop (Robot › Error log says where); move the arms clear, then Activate again'
         )
       }
       return robot.homed ? 'back at the home pose' : 'homed'
@@ -454,3 +460,25 @@ const ACTIVATE_STEPS: [StepId, () => Promise<string>][] = [
     },
   ],
 ]
+
+/** Which Quest controllers may drive, and a way to set them. Read again whenever anything switches one, a glove button
+ *  say. `enabled` is `null` until read. */
+export function useQuestEnabled() {
+  const [enabled, setEnabled] = useState<Schemas['QuestEnabled'] | null>(null)
+  const action = useAction()
+  const reload = useCallback(() => {
+    call(client.GET('/api/v1/quest/enabled')).then(setEnabled, () => setEnabled(null))
+  }, [])
+  useEffect(reload, [reload])
+  useEvents(
+    useCallback(
+      (event: StreamEvent) => {
+        if (event.kind === 'settings') reload()
+      },
+      [reload]
+    )
+  )
+  const put = (next: Schemas['QuestEnabled']) =>
+    void action.run('enabled', async () => setEnabled(await call(client.PUT('/api/v1/quest/enabled', { body: next }))))
+  return { enabled, put, action }
+}

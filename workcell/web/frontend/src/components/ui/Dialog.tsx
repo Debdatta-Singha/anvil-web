@@ -26,7 +26,9 @@ function DialogContent({
       <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-ink/40" />
       <DialogPrimitive.Content
         className={cn(
-          'fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100dvh-32px)] w-[calc(100vw-32px)] max-w-xl -translate-x-1/2 -translate-y-1/2 flex-col gap-4 overflow-y-auto rounded-xl bg-card p-6 shadow-xl',
+          // Clipped to its corners, its title kept in place and the rest scrolling under it, so a scroll bar runs
+          // inside the dialog rather than over its rounded edge.
+          'fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100dvh-32px)] w-[calc(100vw-32px)] max-w-xl -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-xl bg-card shadow-xl',
           className
         )}
         onInteractOutside={(event) => {
@@ -35,7 +37,7 @@ function DialogContent({
         }}
         {...props}
       >
-        <div className="flex items-start justify-between gap-4">
+        <div className="flex shrink-0 items-start justify-between gap-4 px-6 pt-6 pb-4">
           <div className="flex flex-col gap-1">
             <DialogPrimitive.Title className="text-xl font-semibold">{title}</DialogPrimitive.Title>
             {description ? (
@@ -53,7 +55,7 @@ function DialogContent({
             <X className="size-5" />
           </DialogPrimitive.Close>
         </div>
-        {children}
+        <div className="flex min-h-0 flex-col gap-4 overflow-y-auto px-6 pb-6">{children}</div>
       </DialogPrimitive.Content>
     </DialogPrimitive.Portal>
   )

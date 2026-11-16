@@ -1,9 +1,10 @@
-import { ChevronDown, LoaderCircle, RotateCcw } from 'lucide-react'
+import { ChevronDown, RotateCcw } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { call, client, type Schemas } from '@/api/client'
 import { ErrorNote } from '@/components/ErrorNote'
 import { Button } from '@/components/ui/Button'
+import { Spinner } from '@/components/ui/Spinner'
 import { Switch } from '@/components/ui/Switch'
 import { cn } from '@/lib/utils'
 
@@ -78,7 +79,7 @@ export function CameraControls({
       </button>
       {open && controls === null && (
         <p className="flex items-center gap-2 text-sm text-muted">
-          <LoaderCircle className="size-4 animate-spin" />
+          <Spinner className="size-4" />
           Asking the camera…
         </p>
       )}

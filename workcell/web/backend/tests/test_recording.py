@@ -6,6 +6,7 @@ from datetime import datetime
 from pathlib import Path
 
 import anvil
+import anvil.apps
 import anvil.workcell
 import pytest
 from anvil.camera import Mode
@@ -359,3 +360,28 @@ def test_a_driver_request_that_raises_leaves_the_requests_served(monkeypatch: py
 def test_an_episodes_frames_good_is_its_worst_cameras_and_a_link_never_sent_is_unknown() -> None:
     counted = {"link_sent": 0, "frames_received": {"head": 99, "wrist": 50}, "frames_missed": {"head": 1, "wrist": 50}}
     assert recorder.good_pct(stats=counted) == (None, 50.0)
+
+
+@pytest.mark.usefixtures("client")
+def test_a_headset_button_switches_its_controller_and_says_so() -> None:
+    """`toggle_controller:left` switches the left controller off and on again; `controller_on` leaves an on one on."""
+    said = len(app.hub.recent())
+    try:
+        assert app.quest.enabled()[anvil.apps.QuestHand.LEFT]
+        for request, expected in [("toggle_controller:left", False), ("toggle_controller:left", True)]:
+            app.robot.requests.put(request)
+            deadline_s = time.monotonic() + HOMING_TIMEOUT_S
+            while app.quest.enabled()[anvil.apps.QuestHand.LEFT] != expected:
+                assert time.monotonic() < deadline_s, f"{request} left the left controller at {not expected}"
+                time.sleep(POLL_S)
+        app.robot.requests.put("controller_on:left")
+        app.robot.requests.put("controller_off:right")
+        deadline_s = time.monotonic() + HOMING_TIMEOUT_S
+        while app.quest.enabled()[anvil.apps.QuestHand.RIGHT]:
+            assert time.monotonic() < deadline_s, "controller_off:right left the right controller on"
+            time.sleep(POLL_S)
+        assert app.quest.enabled()[anvil.apps.QuestHand.LEFT]
+        switched = [event for event in app.hub.recent()[said:] if "by its headset button" in event.message]
+        assert len(switched) == 3
+    finally:
+        app.quest.set_enabled(hand=anvil.apps.QuestHand.RIGHT, enabled=True, driver=None)

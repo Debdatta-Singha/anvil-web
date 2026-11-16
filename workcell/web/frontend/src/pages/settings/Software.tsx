@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useState } from 'react'
 
 import { call, client, type Schemas } from '@/api/client'
-import { loadNewestBeta, loadPort, loadRemoteSupport, loadSoftware } from '@/api/software'
+import { loadNewestBeta, loadPort, loadSoftware } from '@/api/software'
 import { ErrorNote } from '@/components/ErrorNote'
 import { PasswordDialog } from '@/components/PasswordDialog'
 import { Button } from '@/components/ui/Button'
 import { Card, CardLabel } from '@/components/ui/Card'
-import { Switch } from '@/components/ui/Switch'
 import { useAction } from '@/lib/useAction'
 import { usePoll } from '@/lib/usePoll'
 
@@ -17,16 +16,15 @@ import { Port } from './Port'
 // How often the page asks how an update is going; the backend restarts at its end, so some asks go unanswered.
 const UPDATE_POLL_MS = 2000
 
-/** The releases this machine runs and the newest on PyPI, the update between them, and remote support. */
+/** The releases this machine runs and the newest on PyPI, the update between them, and the newest beta. */
 export function Software() {
   const software = useLoaded(loadSoftware)
-  const support = useLoaded(loadRemoteSupport)
   const port = useLoaded(loadPort)
   // The cards below the first come in together once every ask has answered, so none moves another as it loads.
-  const settled = [software, support, port].every((loaded) => loaded.value !== undefined || loaded.error !== null)
+  const settled = [software, port].every((loaded) => loaded.value !== undefined || loaded.error !== null)
   const action = useAction()
-  // What the password is asked for: the update, to the newest beta or not, or remote support switched to this.
-  const [asking, setAsking] = useState<{ betas: boolean } | { support: boolean } | null>(null)
+  // What the password is asked for: the update, to the newest beta or not.
+  const [asking, setAsking] = useState<{ betas: boolean } | null>(null)
   // The newest release, betas among them, once asked for: PyPI is asked only then.
   const [beta, setBeta] = useState<Schemas['BetaRelease'] | null>(null)
   // The release the machine ran when the update started: the page reloads into the new one once the backend reports it.
@@ -35,7 +33,6 @@ export function Software() {
   // Until the backend says it is done: unanswered while it restarts, it keeps the last answer, which said running.
   const updating = status?.updating === true
   const { reload: reloadSoftware } = software
-  const { reload: reloadSupport } = support
 
   usePoll(reloadSoftware, updating ? UPDATE_POLL_MS : null)
   // Done and on the old release is a failed update, which the log below says the why of.
@@ -51,19 +48,11 @@ export function Software() {
     },
     [reloadSoftware]
   )
-  const setSupport = useCallback(
-    async (enabled: boolean, password: string) => {
-      await call(client.PUT('/api/v1/system/remote-support', { body: { enabled, password } }))
-      reloadSupport()
-    },
-    [reloadSupport]
-  )
 
   const startUpdate = (betas: boolean) =>
     status?.needs_password ? setAsking({ betas }) : void action.run('update', () => update(null, betas))
 
   const latest = status?.latest ?? null
-  const remote = support.value
   let summary = 'Checking…'
   if (updating) summary = `Updating to anvil-web ${latest ?? 'the newest release'}…`
   else if (status?.update_available && latest !== null && latest !== status.installed)
@@ -77,15 +66,7 @@ export function Software() {
       <Card className="gap-3">
         <div className="flex items-start justify-between gap-6">
           <div className="flex flex-col gap-1">
-            <div className="flex items-center gap-2">
-              <CardLabel>Software</CardLabel>
-              {/* Only on the beta stream, which a customer otherwise never hears of; inline, so it moves nothing. */}
-              {status?.betas === true && (
-                <span className="inline-flex items-center rounded-[5px] border border-line bg-surface px-1.5 text-[11px] leading-4 font-semibold tracking-wide text-muted uppercase">
-                  Beta releases
-                </span>
-              )}
-            </div>
+            <CardLabel>Software</CardLabel>
             <span className="text-[17px] font-semibold">{summary}</span>
             <p className="max-w-150 text-sm leading-5 text-muted">
               {status === undefined
@@ -120,72 +101,48 @@ export function Software() {
         )}
       </Card>
       {settled && port.value !== undefined && <Port status={port.value} />}
-      {settled && remote?.installed === true && (
+      {settled && (
         <Card className="gap-3">
-          <div className="flex items-start justify-between gap-6">
+          <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
             <div className="flex flex-col gap-1">
-              <CardLabel>Remote support</CardLabel>
+              <CardLabel>Beta releases</CardLabel>
               <span className="text-[17px] font-semibold">
-                {remote.enabled ? (remote.active ? 'On' : 'On, but not running') : 'Off'}
+                {status?.betas === true ? 'This computer runs a beta' : 'Final releases'}
               </span>
-              <p className="max-w-150 text-sm leading-5 text-muted">
-                A private connection to Anvil, which only Anvil&rsquo;s support staff can use to reach this box. It sees
-                nothing on your network and changes none of its settings. Off, Anvil cannot help remotely.
-              </p>
+              <p className="max-w-150 text-sm leading-5 text-muted">{betaSummary(beta, status?.installed)}</p>
             </div>
-            <Switch
-              checked={remote.enabled}
-              disabled={action.pending !== null}
-              onCheckedChange={(next) => setAsking({ support: next })}
-              aria-label="Remote support"
-            />
+            <div className="flex flex-wrap gap-2">
+              <Button
+                variant="quiet"
+                size="md"
+                disabled={action.pending !== null}
+                onClick={() => void action.run('beta', async () => setBeta(await loadNewestBeta()))}
+              >
+                {action.pending === 'beta' ? 'Checking…' : 'Check for a beta'}
+              </Button>
+              {beta?.update_available === true && status?.command === null && (
+                <Button
+                  variant="primary"
+                  size="md"
+                  disabled={updating || action.pending !== null}
+                  onClick={() => startUpdate(true)}
+                >
+                  Update to the beta
+                </Button>
+              )}
+            </div>
           </div>
         </Card>
       )}
-      {settled && (
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-1 text-sm text-muted">
-          <span>{betaSummary(beta, status?.installed)}</span>
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={action.pending !== null}
-            onClick={() => void action.run('beta', async () => setBeta(await loadNewestBeta()))}
-          >
-            {action.pending === 'beta' ? 'Checking…' : 'Check for a beta'}
-          </Button>
-          {beta?.update_available === true && status?.command === null && (
-            <Button
-              variant="quiet"
-              size="sm"
-              disabled={updating || action.pending !== null}
-              onClick={() => startUpdate(true)}
-            >
-              Update to the beta
-            </Button>
-          )}
-        </div>
-      )}
       <PasswordDialog
         open={asking !== null}
-        title={
-          asking === null
-            ? ''
-            : 'support' in asking
-              ? `Turn remote support ${asking.support ? 'on' : 'off'}`
-              : asking.betas
-                ? 'Update to the beta'
-                : 'Update'
-        }
+        title={asking?.betas ? 'Update to the beta' : 'Update'}
         description="This runs as root, so it takes your password on this computer. It is handed to sudo and kept nowhere."
-        confirm={asking !== null && 'support' in asking ? (asking.support ? 'Turn on' : 'Turn off') : 'Update'}
-        onSubmit={(password) =>
-          asking !== null && 'support' in asking
-            ? setSupport(asking.support, password)
-            : update(password, asking?.betas ?? false)
-        }
+        confirm="Update"
+        onSubmit={(password) => update(password, asking?.betas ?? false)}
         onClose={() => setAsking(null)}
       />
-      <ErrorNote error={software.error ?? support.error ?? action.error} />
+      <ErrorNote error={software.error ?? action.error} />
     </div>
   )
 }

@@ -2,6 +2,7 @@ import { TriangleAlert } from 'lucide-react'
 
 import type { RobotStatus } from '@/api/client'
 import { faultOf } from '@/api/robot'
+import { jointLabel } from '@/pages/control/glance'
 
 /** A fault, said on the page the operator is on with how to recover; the header's indicator links to Robot info. */
 export function FaultNotice({ robot }: { robot: RobotStatus | undefined }) {
@@ -30,7 +31,7 @@ export function FaultNotice({ robot }: { robot: RobotStatus | undefined }) {
           <>
             <span className="font-semibold">
               {faults.length === 1 ? 'A drive reports' : `${faults.length} drives report`} a fault:{' '}
-              {faults.map((joint) => `${joint.arm} ${joint.joint} (${joint.status})`).join(', ')}
+              {faults.map((joint) => `${joint.arm} ${jointLabel(joint.joint)} (${joint.status})`).join(', ')}
             </span>
             <span>
               The robot stays active and the other motors carry on; a reply coming back clears it. Otherwise Deactivate

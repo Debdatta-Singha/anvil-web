@@ -1,5 +1,5 @@
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
-import { Check, ChevronDown, LoaderCircle, Plus } from 'lucide-react'
+import { Check, ChevronDown, Plus } from 'lucide-react'
 import { useState } from 'react'
 
 import { call, client } from '@/api/client'
@@ -8,6 +8,7 @@ import { episodesText } from '@/api/teleop'
 import { ErrorNote } from '@/components/ErrorNote'
 import { Button } from '@/components/ui/Button'
 import { Dialog, DialogClose, DialogContent } from '@/components/ui/Dialog'
+import { Spinner } from '@/components/ui/Spinner'
 import { useAction } from '@/lib/useAction'
 import { cn } from '@/lib/utils'
 
@@ -41,11 +42,7 @@ export function SessionMenu({
           >
             <span className="text-muted">Session</span>
             <b className="flex-1 truncate text-left font-semibold">{sessions.pinned?.name ?? 'none yet'}</b>
-            {action.pending === 'pin' ? (
-              <LoaderCircle className="size-4 animate-spin" />
-            ) : (
-              <ChevronDown className="size-4" />
-            )}
+            {action.pending === 'pin' ? <Spinner className="size-4" /> : <ChevronDown className="size-4" />}
           </button>
         </DropdownMenu.Trigger>
         <DropdownMenu.Portal>
@@ -55,7 +52,7 @@ export function SessionMenu({
             className="z-50 flex max-h-[min(480px,var(--radix-dropdown-menu-content-available-height))] w-90 flex-col overflow-y-auto rounded-lg border border-line bg-card p-2 shadow-xl"
           >
             <DropdownMenu.Label className="px-3 pt-1.5 pb-1 text-xs font-semibold text-muted">
-              Sessions on this box · recording goes into the checked one
+              Sessions on this machine · recording goes into the checked one
             </DropdownMenu.Label>
             {sessions.sessions === null && <p className="px-3 py-2 text-sm text-muted">Reading…</p>}
             {sessions.sessions !== null && listed.length === 0 && (
@@ -142,8 +139,8 @@ function NewSession({ onCreated }: { onCreated: () => void }) {
           autoComplete="off"
         />
         <span className="text-xs font-normal text-muted">
-          The folder its episodes go in, under the box&apos;s episodes root. Lowercase and dashes work best; left empty,
-          the box picks a name. A name that exists already is that session again.
+          The folder its episodes go in, under the machine&apos;s episodes root. Lowercase and dashes work best; left
+          empty, the machine picks a name. A name that exists already is that session again.
         </span>
       </label>
       <label className={field}>
@@ -183,7 +180,7 @@ function NewSession({ onCreated }: { onCreated: () => void }) {
           <Button variant="quiet">Cancel</Button>
         </DialogClose>
         <Button variant="dark" disabled={save.pending !== null} onClick={create}>
-          {save.pending ? <LoaderCircle className="animate-spin" /> : null}
+          {save.pending ? <Spinner /> : null}
           Save new session
         </Button>
       </div>

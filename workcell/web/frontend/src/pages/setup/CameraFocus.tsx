@@ -1,8 +1,9 @@
-import { LoaderCircle, RotateCw } from 'lucide-react'
+import { RotateCw } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
 import { call, client, errorText } from '@/api/client'
 import { CameraView } from '@/components/CameraView'
+import { Spinner } from '@/components/ui/Spinner'
 import { cn } from '@/lib/utils'
 
 // Frames a second asked of the camera while focusing: enough to follow a hand on the lens.
@@ -51,7 +52,7 @@ export function CameraFocus() {
   if (opened.state === 'opening') {
     return (
       <p className="flex items-center gap-2 text-sm text-muted">
-        <LoaderCircle className="size-4 animate-spin" />
+        <Spinner className="size-4" />
         Opening the cameras…
       </p>
     )

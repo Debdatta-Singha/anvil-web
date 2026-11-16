@@ -1,14 +1,15 @@
-import { Database, Download, LoaderCircle, Trash2, X } from 'lucide-react'
+import { Database, Download, Trash2, X } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 
-import { useAlphaPreferences } from '@/api/alpha'
+import { useExperimental } from '@/api/experimental'
 import { call, client, type Schemas } from '@/api/client'
 import { useEvents, type StreamEvent } from '@/api/stream'
 import { episodesText, sizeText } from '@/api/teleop'
 import { ErrorNote } from '@/components/ErrorNote'
-import { AlphaBadge } from '@/components/ui/AlphaBadge'
+import { ExperimentalBadge } from '@/components/ui/ExperimentalBadge'
 import { Button, buttonVariants } from '@/components/ui/Button'
 import { Dialog, DialogContent } from '@/components/ui/Dialog'
+import { Spinner } from '@/components/ui/Spinner'
 import { useHealth } from '@/health/context'
 import { useAction } from '@/lib/useAction'
 import { sentence } from '@/lib/utils'
@@ -21,7 +22,7 @@ const DATASETS = '/api/v1/lerobot/datasets'
 
 /**
  * Export to LeRobot: the datasets on the box, each to download or delete, the one being exported to cancel, and a new
- * one from a pick of sessions and episodes, the `chosen` session picked as the dialog opens. An alpha feature, so
+ * one from a pick of sessions and episodes, the `chosen` session picked as the dialog opens. An experimental feature, so
  * nothing while it is off. The episode being recorded is not listed, so `episodes` leaves it out.
  */
 export function ExportLeRobot({
@@ -33,7 +34,7 @@ export function ExportLeRobot({
   episodes: Schemas['Episode'][]
   chosen: string | undefined
 }) {
-  const shown = useAlphaPreferences().lerobot_export
+  const shown = useExperimental().lerobot_export
   const [open, setOpen] = useState(false)
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set())
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set())
@@ -92,7 +93,7 @@ export function ExportLeRobot({
           setOpen(true)
         }}
       >
-        <AlphaBadge />
+        <ExperimentalBadge />
         <span aria-hidden className="h-4 w-px bg-line-strong" />
         <Database className="size-4" />
         LeRobot…
@@ -100,11 +101,11 @@ export function ExportLeRobot({
       {open && (
         <DialogContent
           title="Export to LeRobot"
-          description="Turns the episodes picked into one LeRobot dataset on the box, to download and open with LeRobot. Encoding the video takes minutes, so it runs only while the robot is idle, and stops, keeping nothing, the moment you record, drive or move it."
+          description="Turns the episodes picked into one LeRobot dataset on the machine, to download and open with LeRobot. Encoding the video takes minutes, so it runs only while the robot is idle, and stops, keeping nothing, the moment you record, drive or move it."
           className="max-w-2xl"
         >
           <section className="flex flex-col gap-1.5" data-testid="lerobot-datasets">
-            <span className="text-sm font-semibold">Datasets on this box</span>
+            <span className="text-sm font-semibold">Datasets on this machine</span>
             {datasets?.length === 0 && <span className="text-sm text-muted">None yet.</span>}
             {datasets?.map((dataset) => (
               <DatasetItem key={dataset.name} dataset={dataset} action={action} />
@@ -155,11 +156,7 @@ export function ExportLeRobot({
               disabled={pickedCount === 0 || exporting || action.pending !== null || busy !== null}
               onClick={exportPicked}
             >
-              {action.pending === 'export' ? (
-                <LoaderCircle className="animate-spin" />
-              ) : (
-                <Database className="size-4" />
-              )}
+              {action.pending === 'export' ? <Spinner /> : <Database className="size-4" />}
               Export
             </Button>
           </div>
@@ -187,7 +184,7 @@ function DatasetItem({ dataset, action }: { dataset: Schemas['Dataset']; action:
       </span>
       {dataset.exporting ? (
         <>
-          <LoaderCircle className="size-4 animate-spin" />
+          <Spinner className="size-4" />
           <Button variant="quiet" size="sm" onClick={remove}>
             <X className="size-4" />
             Cancel

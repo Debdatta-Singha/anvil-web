@@ -6,6 +6,14 @@ import { call, client, type Schemas } from './client'
 
 export type GlovesStatus = Schemas['GlovesStatus']
 export type GloveSide = Schemas['GloveSide']['side']
+export type GloveMode = Schemas['GloveModeChange']['mode']
+
+/** A hand's modes, in the order its glove's B steps through them, each with what the page calls it. */
+export const GLOVE_MODES: readonly { mode: GloveMode; label: string }[] = [
+  { mode: 'off', label: 'Off' },
+  { mode: 'follow', label: 'Follow' },
+  { mode: 'grasp', label: 'Grasp' },
+]
 
 /** The six channels of a RealHand's angles, in the order `angles` holds them. */
 export const HAND_CHANNELS = ['Thumb', 'Thumb out', 'Index', 'Middle', 'Ring', 'Pinky'] as const

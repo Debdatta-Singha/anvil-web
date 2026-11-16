@@ -1,9 +1,10 @@
-import { ChevronLeft, ChevronRight, LoaderCircle } from 'lucide-react'
+import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { Link, useNavigate, useParams } from 'react-router'
 
 import { episodeLabel } from '@/api/teleop'
 import { Page } from '@/components/Page'
 import { buttonVariants } from '@/components/ui/Button'
+import { Spinner } from '@/components/ui/Spinner'
 import { useHealth } from '@/health/context'
 import { cn } from '@/lib/utils'
 
@@ -62,7 +63,7 @@ export default function InspectPage() {
         />
       ) : sessions.sessions === null ? (
         <p className="flex items-center gap-2 text-muted">
-          <LoaderCircle className="size-4 animate-spin" />
+          <Spinner className="size-4" />
           Reading the episodes…
         </p>
       ) : (

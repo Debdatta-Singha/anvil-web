@@ -1,15 +1,18 @@
+import { CircleHelp } from 'lucide-react'
+import type { ReactNode } from 'react'
+
 import {
   arrangementLabel,
   CONTROLS,
   familyLabel,
-  mountLabel,
   OPENYAM_MOUNTS,
   REMOTE_CONTROLLERS,
   SOURCES,
   versionLabel,
-  type Mode,
 } from '@/api/workcell'
+import { Dialog, DialogContent, DialogTrigger } from '@/components/ui/Dialog'
 import { cn } from '@/lib/utils'
+import { RemoteInstructions, SENDING } from '@/pages/control/RemoteHelp'
 
 import { levels, pickRobot, type RobotChange } from './robotChoice'
 import type { ModeChoice } from './useModeChoice'
@@ -21,26 +24,20 @@ function optionClass(selected: boolean) {
   )
 }
 
-/** Whether Activate brings the robot up in the sim or on the hardware, the robots the presets cover, by family and then
- * its version and arrangement, and the controls each is driven by; what was `detected` on the buses tagged at each
- * level, and `detectedSim` the sim where no motor answered, the hardware where one did, `null` unread. `found` is every
- * robot the buses could be; a family whose versions are mounts says the one they were found as, where they tell one.
- * Nothing can be picked while `disabled`. */
-export function ModeOptions({
+/** Whether Activate brings the robot up in the sim, in which scene, or on the hardware, and the robots the presets
+ * cover, by family and then its version and arrangement. What the buses `detected` is pre-selected and marked at each
+ * level, and `detectedSim` the sim where no motor answered, the hardware where one did, `null` unread; every level stays
+ * the operator's to change. */
+export function RobotOptions({
   choice,
   detected,
   detectedSim = null,
-  found: foundModes = [],
-  disabled = false,
 }: {
   choice: ModeChoice
   detected?: string | null
   detectedSim?: boolean | null
-  found?: Mode[]
-  disabled?: boolean
 }) {
-  const { robots, chosenRobot, setRobot, control, setControl, remote, setRemote, sim, setSim, presetOf } = choice
-  const { scenes, scene, setScene } = choice
+  const { robots, chosenRobot, setRobot, control, sim, setSim, presetOf } = choice
   const chosen = robots.find((robot) => robot.robot === chosenRobot)
   const found = robots.find((robot) => robot.robot === detected)
   return (
@@ -49,15 +46,15 @@ export function ModeOptions({
         <h3 className="text-sm font-semibold text-muted">Runs on</h3>
         <div className="grid grid-cols-2 gap-2.5">
           {SOURCES.map((option) => (
-            <button
-              key={option.label}
-              type="button"
-              aria-pressed={option.sim === sim}
-              disabled={disabled}
-              className={optionClass(option.sim === sim)}
-              onClick={() => setSim(option.sim)}
-            >
-              <span className="flex items-center gap-2 text-[17px] font-semibold">
+            <div key={option.label} className={cn(optionClass(option.sim === sim), 'relative')}>
+              <button
+                type="button"
+                aria-pressed={option.sim === sim}
+                aria-label={option.label}
+                className="absolute inset-0 cursor-pointer rounded-md disabled:cursor-not-allowed"
+                onClick={() => setSim(option.sim)}
+              />
+              <span className="pointer-events-none flex items-center gap-2 text-[17px] font-semibold">
                 {option.label}
                 {option.sim === detectedSim && (
                   <span
@@ -66,34 +63,12 @@ export function ModeOptions({
                   />
                 )}
               </span>
-              <span className="text-[13px] text-muted">{option.description}</span>
-            </button>
+              <span className="pointer-events-none text-[13px] text-muted">{option.description}</span>
+              {option.sim && <SceneSelect choice={choice} />}
+            </div>
           ))}
         </div>
       </section>
-      {sim && (
-        <section className="flex flex-col gap-2">
-          <h3 className="text-sm font-semibold text-muted">
-            <label htmlFor="sim-scene">Scene</label>
-          </h3>
-          <div className="flex items-center gap-3">
-            <select
-              id="sim-scene"
-              value={scene ?? ''}
-              disabled={disabled}
-              onChange={(event) => setScene(event.target.value === '' ? null : event.target.value)}
-              className="h-11 w-56 shrink-0 cursor-pointer rounded-md border-2 border-surface bg-surface px-3 text-[15px] font-semibold hover:border-line-strong disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              {[null, ...sceneOrder(scenes)].map((name) => (
-                <option key={name ?? 'stand'} value={name ?? ''}>
-                  {sceneCopy(name).label}
-                </option>
-              ))}
-            </select>
-            <span className="text-[13px] text-muted">{sceneCopy(scene).description}</span>
-          </div>
-        </section>
-      )}
       <section className="flex flex-col gap-2">
         <h3 className="text-sm font-semibold text-muted">Robot</h3>
         <div className="grid grid-cols-2 gap-2.5">
@@ -108,24 +83,16 @@ export function ModeOptions({
               if (picked) setRobot(picked.robot)
             }
             const versions = levels(family, (robot) => robot.version)
-            const foundVersions = [
-              ...new Set(foundModes.filter((mode) => mode.family === name).map((mode) => mode.version)),
-            ]
-            const mounted = foundVersions.length === 1 ? mountLabel(name, foundVersions[0] ?? 0) : null
             const arrangements = levels(
               family.filter((robot) => robot.version === shown.version),
               (robot) => robot.followers
             )
             return (
-              <div
-                key={name}
-                className={cn(optionClass(selected), 'relative justify-between gap-3', disabled && 'opacity-40')}
-              >
+              <div key={name} className={cn(optionClass(selected), 'relative justify-between gap-3')}>
                 <button
                   type="button"
                   aria-pressed={selected}
                   aria-label={familyLabel(name)}
-                  disabled={disabled}
                   className="absolute inset-0 cursor-pointer rounded-md disabled:cursor-not-allowed"
                   onClick={() => setRobot(shown.robot)}
                 />
@@ -145,22 +112,18 @@ export function ModeOptions({
                 </span>
                 {(versions.length > 1 || arrangements.length > 1) && (
                   <span className="relative flex flex-wrap gap-2">
-                    {versions.length > 1 && mounted !== null && (
-                      <span className="flex h-8 items-center text-[13px] text-muted">
-                        Detected: mounted {mounted.toLowerCase()}
-                      </span>
-                    )}
-                    {versions.length > 1 && mounted === null && (
+                    {versions.length > 1 && (
                       <Chips
                         label={`${familyLabel(name)} version`}
+                        caption={name === 'openyam' ? 'Base plate' : undefined}
+                        captionTitle="Mount the base plate whichever way suits your table, then pick that here"
                         selected={selected}
                         options={versions.map((version) => ({
                           id: version,
-                          label: chipLabel(name, version),
+                          ...chipLabel(name, version),
                           detected: found?.family === name && found.version === version,
                         }))}
                         chosen={shown.version}
-                        disabled={disabled}
                         onChoose={(version) => pick({ version })}
                       />
                     )}
@@ -175,7 +138,6 @@ export function ModeOptions({
                             found?.family === name && found.version === shown.version && found.followers === followers,
                         }))}
                         chosen={shown.followers}
-                        disabled={disabled}
                         onChoose={(followers) => pick({ followers })}
                       />
                     )}
@@ -186,19 +148,96 @@ export function ModeOptions({
           })}
         </div>
       </section>
-      <section className="flex flex-col gap-2">
-        <h3 className="text-sm font-semibold text-muted">Control</h3>
-        <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
-          {CONTROLS.map((option) => {
-            const exists = presetOf(chosenRobot, option.id) !== undefined
-            return (
+      <GripperOptions choice={choice} />
+    </>
+  )
+}
+
+/**
+ * What the followers end in: the gripper they ship with, as nearly everyone keeps, or the customer's own, a dexterous
+ * hand say, which their code drives and the robot then drives no gripper for, so none is ever missing.
+ */
+function GripperOptions({ choice }: { choice: ModeChoice }) {
+  const { chosenRobot, control, presetOf, externalGripper, setExternalGripper } = choice
+  const shipped = (presetOf(chosenRobot, control) ?? presetOf(chosenRobot, 'quest'))?.wire.robot.arms.find(
+    (arm) => arm.role === 'follower'
+  )?.description.gripper as { family?: string } | undefined
+  const options = [
+    {
+      external: false,
+      label: shipped?.family === 'anvil-gripper' ? 'Anvil gripper' : 'Standard gripper',
+      description: 'The gripper the arms ship with',
+    },
+    {
+      external: true,
+      label: 'External',
+      description: 'Your own end effector, a dexterous hand for example, driven by your code',
+    },
+  ]
+  return (
+    <section className="flex flex-col gap-2">
+      <h3 className="text-sm font-semibold text-muted">Gripper</h3>
+      <div className="grid grid-cols-2 gap-2.5">
+        {options.map((option) => (
+          <button
+            key={option.label}
+            type="button"
+            aria-pressed={option.external === externalGripper}
+            className={cn(optionClass(option.external === externalGripper), 'min-h-0 py-2.5')}
+            onClick={() => setExternalGripper(option.external)}
+          >
+            <span className="text-[15px] font-semibold">{option.label}</span>
+            <span className="text-[13px] text-muted">{option.description}</span>
+          </button>
+        ))}
+      </div>
+    </section>
+  )
+}
+
+/** The sim's scene, in the Sim card: choosing one chooses the sim too. */
+function SceneSelect({ choice }: { choice: ModeChoice }) {
+  const { scenes, scene, setScene, setSim } = choice
+  return (
+    <span className="relative mt-1.5 flex flex-col gap-1">
+      <select
+        aria-label="Scene"
+        value={scene ?? ''}
+        onChange={(event) => {
+          setSim(true)
+          setScene(event.target.value === '' ? null : event.target.value)
+        }}
+        className="h-10 cursor-pointer rounded-md border border-line-strong bg-card px-2.5 text-[15px] font-semibold disabled:cursor-not-allowed"
+      >
+        {[null, ...sceneOrder(scenes)].map((name) => (
+          <option key={name ?? 'stand'} value={name ?? ''}>
+            Scene: {sceneCopy(name).label}
+          </option>
+        ))}
+      </select>
+      <span className="pointer-events-none text-[13px] text-muted">{sceneCopy(scene).description}</span>
+    </span>
+  )
+}
+
+/** How the robot is driven, each control a card; a policy's card says how to send its commands, and chooses which
+ * controller they command. */
+export function ControlOptions({ choice }: { choice: ModeChoice }) {
+  const { chosenRobot, control, setControl, presetOf } = choice
+  return (
+    <section className="flex flex-col gap-2">
+      <h3 className="text-sm font-semibold text-muted">Control</h3>
+      <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
+        {CONTROLS.map((option) => {
+          const exists = presetOf(chosenRobot, option.id) !== undefined
+          return (
+            <div key={option.id} className="relative grid">
               <button
-                key={option.id}
                 type="button"
                 aria-pressed={option.id === control}
-                disabled={!exists || disabled}
+                disabled={!exists}
                 title={exists ? undefined : 'No preset drives this robot this way'}
-                className={optionClass(option.id === control)}
+                className={cn(optionClass(option.id === control), option.id === 'remote' && 'pr-10')}
                 onClick={() => setControl(option.id)}
               >
                 <span className="text-[17px] font-semibold">{option.label}</span>
@@ -206,35 +245,72 @@ export function ModeOptions({
                   {exists ? option.description : 'No preset drives this robot this way'}
                 </span>
               </button>
-            )
-          })}
-        </div>
-      </section>
-      {control === 'remote' && (
+              {option.id === 'remote' && exists && <PolicyHelp choice={choice} />}
+            </div>
+          )
+        })}
+      </div>
+    </section>
+  )
+}
+
+/** How to deploy a policy, from a question mark on its card: the controller its commands drive, chosen here, and how
+ * to send them. */
+function PolicyHelp({ choice }: { choice: ModeChoice }) {
+  const { remote, setRemote, setControl } = choice
+  return (
+    <Dialog>
+      <DialogTrigger asChild>
+        <button
+          type="button"
+          aria-label="How to deploy a policy"
+          title="How to deploy a policy"
+          className="absolute top-2 right-2 flex size-8 cursor-pointer items-center justify-center rounded-sm text-muted hover:bg-surface-2 hover:text-ink"
+        >
+          <CircleHelp className="size-4.5" />
+        </button>
+      </DialogTrigger>
+      <DialogContent title="Deploying a policy" description={SENDING} className="max-w-160">
         <section className="flex flex-col gap-2">
-          <h3 className="text-sm font-semibold text-muted">What the program sends</h3>
-          <p className="text-[13px] text-muted">
-            Your program sends these to the box over HTTP. <b>How to send</b>, under the record button, shows the
-            address, each command&rsquo;s shape and a Python example.
-          </p>
+          <h3 className="text-sm font-semibold text-muted">What your program commands</h3>
           <div className="grid grid-cols-3 gap-2.5">
             {REMOTE_CONTROLLERS.map((option) => (
               <button
                 key={option.id}
                 type="button"
                 aria-pressed={option.id === remote}
-                disabled={disabled}
                 className={optionClass(option.id === remote)}
-                onClick={() => setRemote(option.id)}
+                onClick={() => {
+                  setControl('remote')
+                  setRemote(option.id)
+                }}
               >
-                <span className="text-[17px] font-semibold">{option.label}</span>
+                <span className="text-[15px] font-semibold">{option.label}</span>
                 <span className="text-[13px] text-muted">{option.description}</span>
               </button>
             ))}
           </div>
         </section>
+        <RemoteInstructions controller={remote} />
+        <span className="text-[14px] text-muted">
+          Once the robot is active, there is more guidance in the Command Center, under the record button.
+        </span>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+/** How an OpenYAM's base plate sits against the table edge, the line under it, seen from above. */
+function MountGlyph({ along }: { along: boolean }) {
+  return (
+    <svg aria-hidden viewBox="0 0 16 14" className="size-3.5 shrink-0">
+      <line x1="1" y1="13" x2="15" y2="13" stroke="currentColor" strokeWidth="1.5" />
+      {along ? (
+        <rect x="2.5" y="7.5" width="11" height="4" rx="0.5" fill="currentColor" />
+      ) : (
+        <rect x="6" y="1" width="4" height="10.5" rx="0.5" fill="currentColor" />
       )}
-    </>
+    </svg>
   )
 }
 
@@ -262,27 +338,32 @@ function sceneCopy(name: string | null): { label: string; description?: string }
   return { label: words.charAt(0).toUpperCase() + words.slice(1) }
 }
 
-/** A version as its chip says it: by its mount, in a word, where the family's versions are mounts. */
-function chipLabel(family: string, version: number): string {
-  const mount = mountLabel(family, version) && OPENYAM_MOUNTS.find((found) => found.version === version)
-  return mount ? mount.id.charAt(0).toUpperCase() + mount.id.slice(1) : versionLabel(family, version)
+/** A version as its chip says it: by its mount, in a word and a picture, where the family's versions are mounts. */
+function chipLabel(family: string, version: number): { label: string; icon?: ReactNode } {
+  const mount = family === 'openyam' ? OPENYAM_MOUNTS.find((found) => found.version === version) : undefined
+  return mount
+    ? { label: mount.short, icon: <MountGlyph along={mount.id === 'parallel'} /> }
+    : { label: versionLabel(family, version) ?? String(version) }
 }
 
 /** One level of a robot card's choice as a compact segmented control, sized to its options; a dot marks the one the
  *  buses detected. On a card not chosen, a click chooses that family with it. */
 function Chips({
   label,
+  caption,
+  captionTitle,
   selected,
   options,
   chosen,
-  disabled,
   onChoose,
 }: {
   label: string
+  /** What the options choose, said before them where their own words leave it unclear. */
+  caption?: string
+  captionTitle?: string
   selected: boolean
-  options: { id: number; label: string; detected: boolean }[]
+  options: { id: number; label: string; icon?: ReactNode; detected: boolean }[]
   chosen: number
-  disabled: boolean
   onChoose: (id: number) => void
 }) {
   return (
@@ -291,6 +372,11 @@ function Chips({
       aria-label={label}
       className={cn('inline-flex gap-0.5 rounded-[9px] p-0.5', selected ? 'bg-surface' : 'bg-line/60')}
     >
+      {caption !== undefined && (
+        <span title={captionTitle} className="flex items-center pr-1.5 pl-2 text-[13px] font-medium text-muted">
+          {caption}
+        </span>
+      )}
       {options.map((option) => {
         const on = option.id === chosen
         return (
@@ -298,7 +384,6 @@ function Chips({
             key={option.id}
             type="button"
             aria-pressed={selected && on}
-            disabled={disabled}
             onClick={() => onChoose(option.id)}
             title={option.detected ? 'Detected on CAN' : undefined}
             className={cn(
@@ -308,6 +393,7 @@ function Chips({
                 : 'font-medium text-muted hover:text-ink'
             )}
           >
+            {option.icon}
             {option.label}
             {option.detected && <span className="size-1.5 rounded-full bg-accent" />}
           </button>

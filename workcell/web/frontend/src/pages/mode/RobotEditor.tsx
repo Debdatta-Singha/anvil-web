@@ -1,13 +1,19 @@
-import { LoaderCircle } from 'lucide-react'
+import { Lock, Square } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 
 import { call, client, type RobotStatus, type Schemas } from '@/api/client'
+import { useRobot } from '@/api/robot'
 import { presetControl, type Control, type Mode, type Preset, type WorkcellWire } from '@/api/workcell'
 import { ErrorNote } from '@/components/ErrorNote'
+import { Spinner } from '@/components/ui/Spinner'
+import { cn } from '@/lib/utils'
+import { YourBuild } from '@/pages/setup/YourBuild'
+import { useRobotRun } from '@/components/robotRunContext'
+import { Button } from '@/components/ui/Button'
 
-import { AssignArms } from './AssignArms'
-import { armLinks, assign, confirmAssigned, needsAssigning, placedArms, savedEdits, setByHand } from './armLinks'
-import { ModeOptions } from './ModePicker'
+import { ArmMap } from './ArmMap'
+import { armLinks, assignAndInfer, placedArms, savedEdits } from './armLinks'
+import { ControlOptions, RobotOptions } from './ModePicker'
 import { ProofOfLife } from './ProofOfLife'
 import { armsAlive } from './armsAlive'
 import { pickRobot } from './robotChoice'
@@ -36,12 +42,13 @@ export interface Chosen {
   pickVersion: (version: number) => void
 }
 
-/** What a host lays out around the editor: what to say first, the editor itself, the robot chosen, and its save as the
- * host words it. */
+/** What a host lays out around the editor: what to say first, the editor itself, the same wherever it shows, and its
+ * save as the host words it. */
 export interface EditorParts {
   lead: string
+  /** Where it runs, the robot and its gripper, what it should look like, its arms as the hardware answers for them, and
+   * how it is driven; greyed and not to be touched while the robot is active, saying why. */
   body: ReactNode
-  chosen: Chosen | null
   save: {
     /** The choice is the saved workcell, ports and all. */
     unchanged: boolean
@@ -64,7 +71,8 @@ export interface EditorParts {
  * The robot, how it is driven and whether in the sim or on the hardware, pre-selected from what the survey of the CAN
  * ports detected, each arm on the port it was found on, checked against the hardware, and saved as the workcell with the
  * control as the driver offered first and the sim or the hardware as what Activate brings it up on.
- * `children` lays it out: the setup guide as a step, Settings as a card, the command center as a dialog.
+ * `children` lays it out: the setup guide as a step, Settings as a card, the command center as a dialog. `onConverted`
+ * is told an OpenYAM's arms were converted to the other mount, which saved the workcell.
  */
 export function RobotEditor({
   robot,
@@ -72,6 +80,7 @@ export function RobotEditor({
   mode,
   guideLink,
   onSaved,
+  onConverted,
   children,
 }: {
   robot: RobotStatus | undefined
@@ -79,6 +88,7 @@ export function RobotEditor({
   mode: Mode | null
   guideLink: boolean
   onSaved: () => void
+  onConverted: () => void
   children: (parts: EditorParts) => ReactNode
 }) {
   const robotDown = robot?.phase === 'down'
@@ -115,16 +125,15 @@ export function RobotEditor({
       body: (
         <p className="flex items-center gap-2 text-muted">
           {robot === undefined ? (
-            'Not connected to the box: its CAN ports are read once it is back.'
+            'Not connected to the machine: its CAN interfaces are read once it is back.'
           ) : (
             <>
-              <LoaderCircle className="size-4 animate-spin" />
-              Reading the CAN ports…
+              <Spinner className="size-4" />
+              Reading the CAN interfaces…
             </>
           )}
         </p>
       ),
-      chosen: null,
       save: {
         unchanged: false,
         checking: true,
@@ -141,12 +150,14 @@ export function RobotEditor({
     <Choice
       probe={shown ?? { hardware: null, detected: null }}
       probeError={probeError}
+      robot={robot}
       robotDown={robotDown}
       currentSim={robot?.sim === true}
       saved={saved}
       mode={mode}
       guideLink={guideLink}
       onSaved={onSaved}
+      onConverted={onConverted}
       onReread={reread}
     >
       {children}
@@ -172,23 +183,27 @@ function detectedMode(hardware: HardwareReport, presets: Preset[], saved: Mode |
 function Choice({
   probe: { hardware, detected },
   probeError,
+  robot,
   robotDown,
   currentSim,
   saved,
   mode,
   guideLink,
   onSaved,
+  onConverted,
   onReread,
   children,
 }: {
   probe: Probe
   probeError: unknown
+  robot: RobotStatus | undefined
   robotDown: boolean
   currentSim: boolean
   saved: WorkcellWire | null
   mode: Mode | null
   guideLink: boolean
   onSaved: () => void
+  onConverted: () => void
   onReread: () => void
   children: (parts: EditorParts) => ReactNode
 }) {
@@ -200,19 +215,11 @@ function Choice({
   const editsOf = (preset: Preset) =>
     edits[preset.name] ?? (saved && hardware && isSaved(preset) ? savedEdits(preset.name, saved, hardware) : {})
   const linksOf = (preset: Preset) => (hardware ? armLinks(preset.name, preset.wire, hardware, editsOf(preset)) : [])
-  // The arms someone has said are on their ports, by preset, where the drives do not say; and the port lit up. An arm
-  // the saved workcell set on a port by hand is said already.
-  const [confirmed, setConfirmed] = useState<Record<string, string[]>>({})
+  // The arms someone has put on their ports, by preset, and the port lit up to tell which arm it is.
+  const [said, setSaid] = useState<Record<string, string[]>>({})
   const [lit, setLit] = useState<string | null>(null)
-  const confirmedOf = (preset: Preset) =>
-    confirmed[preset.name] ?? (saved && hardware && isSaved(preset) ? setByHand(saved, hardware) : [])
-  const assigningOf = (preset: Preset) =>
-    hardware?.source === 'probe' && needsAssigning(armLinks(preset.name, preset.wire, hardware, {}))
-  const answering = (hardware?.interfaces ?? []).filter((port) => port.motors.length > 0).length
-  const saidOf = (preset: Preset) => {
-    const said = confirmedOf(preset)
-    return preset.wire.robot.arms.every((arm) => said.includes(arm.name))
-  }
+  const saidOf = (preset: Preset) => said[preset.name] ?? []
+  const ports = (hardware?.interfaces ?? []).filter((port) => port.motors.length > 0).map((port) => port.interface)
   const choice = useModeChoice({
     current: mode,
     // With nothing on the ports and the hardware saved, there is most likely no headset either: the keyboard drives.
@@ -224,29 +231,24 @@ function Choice({
     saved,
     robotDown,
     armsOf: hardware ? (preset) => placedArms(preset.wire, linksOf(preset), hardware) : undefined,
-    // Held for someone to say where each arm is, unless too few ports answer for that, when the check says which.
-    heldFor: (preset) =>
-      assigningOf(preset) && answering >= preset.wire.robot.arms.length && (!saidOf(preset) || lit !== null),
+    // Held while a port is lit, whose motors the lighting holds; the check is of the arms as matched once it goes.
+    heldFor: () => lit !== null,
   })
   const { presets, loadError, preset, unchanged, checking, failed, result, apply } = choice
   const links = preset ? linksOf(preset) : []
-  const assigning = preset !== undefined && assigningOf(preset)
-  const silent =
-    !choice.sim &&
-    preset !== undefined &&
-    result !== undefined &&
-    'report' in result &&
-    armsAlive(preset.wire, result.report.findings).some((life) => life.silent.length > 0)
+  const lives =
+    !choice.sim && preset !== undefined && result !== undefined && 'report' in result
+      ? armsAlive(preset.wire, result.report.findings)
+      : null
+  const silent = lives?.some((life) => life.silent.length > 0) ?? false
+  // On the hardware, the arms are matched to the ports surveyed whatever the survey made of them: someone may change it.
+  const mapped = preset !== undefined && hardware?.source === 'probe' && !choice.sim
 
-  /** Puts `arm` on `link`, said by someone; whether every arm is said now. */
-  function assignSide(chosen: Preset, arm: string, link: string): boolean {
-    if (!hardware) return false
-    const nextEdits = assign(links, editsOf(chosen), arm, link)
-    const next = armLinks(chosen.name, chosen.wire, hardware, nextEdits)
-    const said = confirmAssigned(confirmedOf(chosen), links, next, arm)
+  /** Puts `arm` on `port`, said by someone, and the last arm on the last port once only one of each is left. */
+  function assignArm(chosen: Preset, arm: string, port: string) {
+    const nextEdits = assignAndInfer(links, editsOf(chosen), saidOf(chosen), ports, arm, port)
     setEdits((all) => ({ ...all, [chosen.name]: nextEdits }))
-    setConfirmed((all) => ({ ...all, [chosen.name]: said }))
-    return chosen.wire.robot.arms.every((found) => said.includes(found.name))
+    setSaid((all) => ({ ...all, [chosen.name]: [...saidOf(chosen).filter((name) => name !== arm), arm] }))
   }
 
   const saveChoice = async () => unchanged || (await choice.applyMode())
@@ -259,57 +261,62 @@ function Choice({
   const chosenMode = choice.robots.find((candidate) => candidate.robot === choice.chosenRobot)
 
   const lead = !robotDown
-    ? 'The robot is active, so the CAN ports were not read and its mode cannot change. Deactivate it on the command center to change it.'
+    ? ''
     : detected
-      ? 'We read the CAN ports and pre-selected what we found. Change anything that looks wrong.'
+      ? 'We read the CAN interfaces and pre-selected what we found. Change anything that looks wrong.'
       : detectedSim
-        ? 'Nothing answers on the CAN ports, so the sim is pre-selected. Pick the robot to stand in it and how you will drive it.'
+        ? 'Nothing answers on the CAN interfaces, so the sim is pre-selected. Pick the robot to stand in it and how you will drive it.'
         : mode
-          ? 'Nothing on the CAN ports made a robot we ship, so this is the mode saved on the box. Change it if it looks wrong.'
-          : 'Nothing on the CAN ports made a robot we ship. Pick the one you have and how you will drive it.'
+          ? 'Nothing on the CAN interfaces made a robot we ship, so this is the mode saved on the machine. Change it if it looks wrong.'
+          : 'Nothing on the CAN interfaces made a robot we ship. Pick the one you have and how you will drive it.'
 
+  const chosen: Chosen | null =
+    preset && presets
+      ? {
+          preset,
+          presets,
+          found,
+          pickVersion: (version) => {
+            const picked = pickRobot(choice.robots, chosenMode, { version }, undefined)
+            if (picked) choice.setRobot(picked.robot)
+          },
+        }
+      : null
+
+  // One editor wherever it shows, in one order; while the robot is active, all of it greyed alike and out of reach.
   const body = (
     <>
+      {!robotDown && <Locked />}
       <ErrorNote error={probeError} />
       <ErrorNote error={loadError} />
       {presets === null && loadError === null && (
         <p className="flex items-center gap-2 text-muted">
-          <LoaderCircle className="size-4 animate-spin" />
+          <Spinner className="size-4" />
           Reading the presets…
         </p>
       )}
       {presets !== null && (
-        <>
-          <ModeOptions
-            choice={choice}
-            detected={detected?.robot}
-            detectedSim={detectedSim}
-            disabled={!robotDown}
-            found={found}
-          />
-          {preset && hardware?.source === 'probe' && assigning && !choice.sim && (
-            <AssignArms
+        <div inert={!robotDown} className={cn('flex flex-col gap-5', !robotDown && 'opacity-50')}>
+          <RobotOptions choice={choice} detected={detected?.robot} detectedSim={detectedSim} />
+          {chosen && <YourBuild chosen={chosen} robot={robot} apply={saveChoice} onConverted={onConverted} />}
+          {mapped && hardware && (
+            <ArmMap
               wire={preset.wire}
               links={links}
               hardware={hardware}
-              confirmed={confirmedOf(preset)}
+              lives={lives}
+              checking={choice.checking}
+              said={saidOf(preset)}
               lit={lit}
               onLit={setLit}
-              onAssign={(arm, link) => assignSide(preset, arm, link)}
-              onLooksRight={() =>
-                setConfirmed((all) => ({ ...all, [preset.name]: preset.wire.robot.arms.map((arm) => arm.name) }))
-              }
+              onAssign={(arm, port) => assignArm(preset, arm, port)}
               onReread={onReread}
             />
           )}
-          <ProofOfLife choice={choice} robotDown={robotDown} guideLink={guideLink} />
-          <p className="text-[13px] text-muted">
-            Saving makes the <span className="font-mono">{preset?.name ?? '—'}</span> preset the workcell, keeping its
-            cameras and any external gripper. Tuning saved into the workcell and a swap of the arms&apos; ports go back
-            to the preset&apos;s.
-          </p>
+          <ProofOfLife choice={choice} robotDown={robotDown} guideLink={guideLink} perArm={!mapped} />
+          <ControlOptions choice={choice} />
           <ErrorNote error={apply.error} />
-        </>
+        </div>
       )}
     </>
   )
@@ -317,18 +324,6 @@ function Choice({
   return children({
     lead,
     body,
-    chosen:
-      preset && presets
-        ? {
-            preset,
-            presets,
-            found,
-            pickVersion: (version) => {
-              const picked = pickRobot(choice.robots, chosenMode, { version }, undefined)
-              if (picked) choice.setRobot(picked.robot)
-            },
-          }
-        : null,
     save: {
       unchanged,
       checking,
@@ -340,4 +335,28 @@ function Choice({
       apply: saveChoice,
     },
   })
+}
+
+/**
+ * Why the robot cannot be changed while it is active, and the way to deactivate it from here: while it runs it holds
+ * the CAN interfaces and drives the arms this choice describes, so neither can be read or swapped under it.
+ */
+function Locked() {
+  const robot = useRobot()
+  const { stop, stopping } = useRobotRun()
+  const phase = robot?.phase
+  const canStop = phase === 'up' || phase === 'estopped' || phase === 'failed'
+  return (
+    <div className="flex flex-wrap items-center gap-4 rounded-md border border-warn bg-warn-bg px-4 py-3" role="status">
+      <Lock className="size-5 shrink-0 text-warn" />
+      <p className="min-w-0 flex-1 text-sm text-ink">
+        <b>Locked while the robot is active.</b> A running robot holds the CAN interfaces and drives the arms chosen
+        here, so they can&apos;t be read or changed under it. Deactivate it to change anything here.
+      </p>
+      <Button variant="dark" size="sm" disabled={!canStop || stopping} onClick={stop}>
+        {stopping || phase === 'stopping' ? <Spinner /> : <Square className="size-4 fill-current" />}
+        Deactivate
+      </Button>
+    </div>
+  )
 }

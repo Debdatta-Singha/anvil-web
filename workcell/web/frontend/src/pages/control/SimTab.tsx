@@ -16,40 +16,37 @@ const CAMERA_RATE_HZ = 10
 const LIFT_STROKE_M = 0.3
 
 /**
- * The Sim tab, there only while the robot is in the sim: the world as MuJoCo shows it with the controls over it, and
- * beside it the session, the record button, how high the lift stands the robot and the robot's cameras under it, to
- * check a move went where it was meant to. In full screen, the world alone with its controls.
+ * Control while the robot is in the sim: the world as MuJoCo shows it with the controls over it, and beside it the
+ * session, the record button, how high the lift stands the robot, its episodes, and under them the robot's cameras,
+ * each the column's width and scrolling on their own, to check a move went where it was meant to. In full screen, the world alone with its controls.
  */
-export function SimTab({
-  glance,
-  onRestart,
-  fullscreen,
-}: {
-  glance: Glance
-  onRestart: () => void
-  fullscreen: boolean
-}) {
+export function SimTab({ glance, fullscreen }: { glance: Glance; fullscreen: boolean }) {
   if (fullscreen) return <SimView glance={glance} fullscreen />
   const cameras = (glance.saved?.cameras ?? []) as CameraConfig[]
   return (
-    <div className="flex shrink-0 flex-col gap-3 md:min-h-0 md:flex-1 md:shrink md:flex-row">
+    <div className="flex shrink-0 flex-col gap-2 md:min-h-0 md:flex-1 md:shrink md:flex-row">
       <div className="flex min-w-0 flex-col md:min-h-0 md:flex-1">
         <SimView glance={glance} />
       </div>
-      <TeleopAside glance={glance} onRestart={onRestart}>
+      <TeleopAside
+        glance={glance}
+        below={
+          cameras.length > 0 && (
+            // Its own scroll, so a robot with many cameras never scrolls the page under the world.
+            <div className="flex min-h-40 flex-1 flex-col gap-1.5 overflow-y-auto" data-testid="sim-cameras">
+              {cameras.map((camera) => (
+                <CameraView
+                  key={camera.name}
+                  camera={camera.name}
+                  rate={CAMERA_RATE_HZ}
+                  className="aspect-video shrink-0 overflow-hidden rounded-md bg-ink"
+                />
+              ))}
+            </div>
+          )
+        }
+      >
         <LiftHeight glance={glance} />
-        {cameras.length > 0 && (
-          <div className="grid shrink-0 grid-cols-2 gap-1.5" data-testid="sim-cameras">
-            {cameras.map((camera) => (
-              <CameraView
-                key={camera.name}
-                camera={camera.name}
-                rate={CAMERA_RATE_HZ}
-                className="aspect-video overflow-hidden rounded-md bg-ink"
-              />
-            ))}
-          </div>
-        )}
       </TeleopAside>
     </div>
   )

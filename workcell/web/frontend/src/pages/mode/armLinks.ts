@@ -77,14 +77,17 @@ export function portOf(arm: ArmWire, hardware: HardwareReport | undefined): stri
 }
 
 /**
- * The preset's arms as saving them states them. An arm someone put on a port is set there by hand, which outranks what
- * its drives are flashed as. An arm placed by its records keeps its declared bus, since the records place it anyway; any
- * other keeps its declared bus where that names its link on this host, and names the link where it does not.
+ * The preset's arms as saving them states them, as the matching shows them. An arm someone put on a port, or one the
+ * survey only guessed, is set there by hand, which outranks what its drives are flashed as, so what was shown is what
+ * runs. An arm placed by its records keeps its declared bus, since the records place it anyway; any other keeps its
+ * declared bus where that names its link on this host, and names the link where it does not.
  */
 export function placedArms(wire: WorkcellWire, links: ArmLink[], hardware: HardwareReport): ArmWire[] {
   return wire.robot.arms.map((arm) => {
     const placed = links.find((found) => found.arm === arm.name)
-    if (placed?.link && placed.placedBy === null) return { ...arm, bus: placed.link, bus_overridden: true }
+    if (placed?.link && (placed.placedBy === null || placed.placedBy === 'guess')) {
+      return { ...arm, bus: placed.link, bus_overridden: true }
+    }
     if (!placed?.link || placed.placedBy === 'records') return arm
     const bus = linkFor(arm.bus, hardware) === placed.link ? arm.bus : placed.link
     return { ...arm, bus }
@@ -92,23 +95,28 @@ export function placedArms(wire: WorkcellWire, links: ArmLink[], hardware: Hardw
 }
 
 /**
- * Whether someone has to say which arm is on which port, as the survey placed `links` on its own: an arm it put on no
- * port, or only guessed or went by the port's name for, as for two arms built alike or flashed alike.
+ * `edits` with `arm` put on `link`, as `assign` does, and then, where only one arm and one port with motors are left
+ * that nobody has said, that arm on that port: told one of a pair, the other is the other.
  */
-export function needsAssigning(links: ArmLink[]): boolean {
-  return links.some((link) => link.link === null || link.placedBy === 'guess' || link.placedBy === 'link_name')
-}
-
-/** The arms of the saved workcell someone set on a port by hand that this host has: said already. */
-export function setByHand(saved: WorkcellWire, hardware: HardwareReport): string[] {
-  return saved.robot.arms
-    .filter((arm) => arm.bus_overridden === true && linkFor(arm.bus, hardware) !== null)
-    .map((arm) => arm.name)
-}
-
-/** The arms said to be where they are once `arm` is said to be on its link in `next`: it, and no arm moved to make room. */
-export function confirmAssigned(confirmed: string[], links: ArmLink[], next: ArmLink[], arm: string): string[] {
-  const moved = (name: string) =>
-    links.find((link) => link.arm === name)?.link !== next.find((link) => link.arm === name)?.link
-  return [...confirmed.filter((name) => name !== arm && !moved(name)), arm]
+export function assignAndInfer(
+  links: ArmLink[],
+  edits: Record<string, string>,
+  said: string[],
+  ports: string[],
+  arm: string,
+  link: string
+): Record<string, string> {
+  const next = assign(links, edits, arm, link)
+  const saidNow = [...said.filter((name) => name !== arm), arm]
+  const portOf = (name: string) => next[name] ?? links.find((found) => found.arm === name)?.link
+  const saidPorts = saidNow.map(portOf)
+  const arms = links.map((found) => found.arm).filter((name) => !saidNow.includes(name))
+  const left = ports.filter((port) => !saidPorts.includes(port))
+  if (arms.length !== 1 || left.length !== 1) return next
+  return assign(
+    links.map((found) => ({ ...found, link: next[found.arm] ?? found.link })),
+    next,
+    arms[0]!,
+    left[0]!
+  )
 }

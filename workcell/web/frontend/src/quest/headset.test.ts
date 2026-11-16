@@ -12,7 +12,7 @@ describe('stagesOf', () => {
       { name: 'Controller batteries', stage: 'Batteries', outcome: 'passed', message: '' },
     ])
     expect(stages.map((stage) => [stage.name, stage.state])).toEqual([
-      ['Connected', 'fail'],
+      ['Connected', 'warn'],
       ['Running', 'waiting'],
       ['Batteries', 'warn'],
     ])

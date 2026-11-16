@@ -9,3 +9,21 @@ export function severityLabel(severity: string): string {
 export function isProblem(severity: string): boolean {
   return severity === 'fail' || severity === 'missing'
 }
+
+// The most lines a summary of findings runs to; past it, the rest are counted.
+const SUMMARY_LINES = 3
+
+/**
+ * `findings` as a few lines rather than one each: those that say the same thing gathered on one line, their subjects
+ * named together, the longest groups first, and past a few lines how many more there are.
+ */
+export function summarize(findings: { subject: string; detail: string }[]): string[] {
+  const groups = new Map<string, string[]>()
+  for (const { subject, detail } of findings) groups.set(detail, [...(groups.get(detail) ?? []), subject])
+  const lines = [...groups]
+    .sort(([, a], [, b]) => b.length - a.length)
+    .map(([detail, subjects]) => `${subjects.join(', ')}: ${detail}`)
+  if (lines.length <= SUMMARY_LINES) return lines
+  const rest = lines.length - (SUMMARY_LINES - 1)
+  return [...lines.slice(0, SUMMARY_LINES - 1), `and ${rest} more`]
+}

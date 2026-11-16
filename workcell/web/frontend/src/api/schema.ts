@@ -1171,8 +1171,9 @@ export interface paths {
     }
     /**
      * Get Gloves
-     * @description The glove receiver's slots and each glove's calibration, the RealHands found on the CAN links and whether the arm
-     *     on each one's side is set up as carrying it, whether they are driven, and the pairing or calibration under way.
+     * @description The glove receiver's slots and each glove's calibration and mode, the RealHands found on the CAN links, whether
+     *     each is driven and whether the arm on its side is set up as carrying it, and the pairing or calibration under
+     *     way.
      */
     get: operations['get_gloves_api_v1_gloves_get']
     put?: never
@@ -1194,7 +1195,8 @@ export interface paths {
     put?: never
     /**
      * Post Gloves Scan
-     * @description Finds which CAN links a RealHand answers on, asking each without moving it; a second or two.
+     * @description Finds which CAN links a RealHand answers on, asking each without moving it; a second or two. Each one found is
+     *     driven from then on, in its glove's mode.
      */
     post: operations['post_gloves_scan_api_v1_gloves_scan_post']
     delete?: never
@@ -1203,7 +1205,7 @@ export interface paths {
     patch?: never
     trace?: never
   }
-  '/api/v1/gloves/driving': {
+  '/api/v1/gloves/mode': {
     parameters: {
       query?: never
       header?: never
@@ -1212,11 +1214,11 @@ export interface paths {
     }
     get?: never
     /**
-     * Put Gloves Driving
-     * @description Starts sending each RealHand found its glove's angles, or stops, the hands holding their last. Activate takes the
-     *     CAN links down and up and drops a hand being driven, so start driving after it.
+     * Put Gloves Mode
+     * @description Puts one RealHand in a mode, as its glove's B would: off, holding where it is, following the glove's fingers, or
+     *     grasping. Refused for a glove with no calibration, and while pairing or calibrating.
      */
-    put: operations['put_gloves_driving_api_v1_gloves_driving_put']
+    put: operations['put_gloves_mode_api_v1_gloves_mode_put']
     post?: never
     delete?: never
     options?: never
@@ -3401,14 +3403,19 @@ export interface components {
     }
     /**
      * FoundHandView
-     * @description A RealHand found on a CAN link in `GET /gloves`, and whether the arm on its side is set up as carrying it:
-     *     `mount` is `ok`, `differs` naming what in `differs`, `unsupported` for an arm its description has no mass on, or
-     *     `no_arm` for a side with no follower.
+     * @description A RealHand found on a CAN link in `GET /gloves`: whether it is open and sent its glove's angles, or why it could
+     *     not be opened, tried again every few seconds; and whether the arm on its side is set up as carrying it: `mount` is
+     *     `ok`, `differs` naming what in `differs`, `unsupported` for an arm its description has no mass on, or `no_arm` for a
+     *     side with no follower.
      */
     FoundHandView: {
       side: components['schemas']['Side']
       /** Link */
       link: string
+      /** Driven */
+      driven: boolean
+      /** Error */
+      error: string | null
       /** Arm */
       arm: string | null
       /**
@@ -3463,6 +3470,20 @@ export interface components {
       done: boolean
     }
     /**
+     * GloveMode
+     * @description How a hand follows its glove, which the glove's B button switches and `GloveTeleop.set_mode` sets.
+     * @enum {string}
+     */
+    GloveMode: 'off' | 'follow' | 'grasp'
+    /**
+     * GloveModeChange
+     * @description `PUT /gloves/mode`: the hand to switch, and the mode to put it in, as its glove's B would.
+     */
+    GloveModeChange: {
+      side: components['schemas']['Side']
+      mode: components['schemas']['GloveMode']
+    }
+    /**
      * GlovePose
      * @description One pose the wearer holds while a glove is calibrated.
      * @enum {string}
@@ -3502,21 +3523,12 @@ export interface components {
       streaming: boolean
       /** Angles */
       angles: number[] | null
-      /** Locked */
-      locked: boolean
-    }
-    /**
-     * GlovesDriving
-     * @description `PUT /gloves/driving`: whether each RealHand found is sent its glove's angles.
-     */
-    GlovesDriving: {
-      /** Driving */
-      driving: boolean
+      mode: components['schemas']['GloveMode']
     }
     /**
      * GlovesStatus
-     * @description `GET /gloves`: the glove receiver's slots, or why it is not open; the RealHands found on the CAN links; whether
-     *     they are driven; and the pairing or calibration under way.
+     * @description `GET /gloves`: the glove receiver's slots, or why it is not open; the RealHands found on the CAN links, and
+     *     whether each is driven; and the pairing or calibration under way.
      */
     GlovesStatus: {
       /** Receiver Error */
@@ -3527,8 +3539,6 @@ export interface components {
       scanned: boolean
       /** Hands */
       hands: components['schemas']['FoundHandView'][]
-      /** Driving */
-      driving: boolean
       job: components['schemas']['GloveJobView'] | null
       procedure: components['schemas']['GloveProcedureView']
     }
@@ -4216,8 +4226,8 @@ export interface components {
      *     whether every finished episode is compressed while the robot is idle, whether the robot is served live to Foxglove
      *     while it is up, whether Activate brings the robot up in the
      *     sim rather than on the drives, which only `PUT /robot/sim` changes, and the scene the sim stands it in, the port the
-     *     web app serves on, which only `PUT /system/port` changes, which features still in
-     *     alpha the page shows, each on its own: the Quest's operator in the robot's 3D view, collision avoidance, exporting
+     *     web app serves on, which only `PUT /system/port` changes, which experimental features
+     *     the page shows, each on its own: the Quest's operator in the robot's 3D view, collision avoidance, exporting
      *     episodes to LeRobot datasets on the box, and driving RealHands from UDCap gloves, with each glove's calibration by
      *     its name, and whether the 3D view draws where each gripper can reach, what it tints each link by, whether it draws
      *     the pose the arms are told to go to, a flash on each joint a guard or a limit clamps, each gripper's trail and which
@@ -7378,7 +7388,7 @@ export interface operations {
       }
     }
   }
-  put_gloves_driving_api_v1_gloves_driving_put: {
+  put_gloves_mode_api_v1_gloves_mode_put: {
     parameters: {
       query?: never
       header?: never
@@ -7387,7 +7397,7 @@ export interface operations {
     }
     requestBody: {
       content: {
-        'application/json': components['schemas']['GlovesDriving']
+        'application/json': components['schemas']['GloveModeChange']
       }
     }
     responses: {

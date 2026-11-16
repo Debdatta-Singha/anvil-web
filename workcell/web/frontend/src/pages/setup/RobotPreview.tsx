@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 
 import { call, client } from '@/api/client'
 import type { UrdfJoint } from '@/api/motors'
-import type { WorkcellWire } from '@/api/workcell'
+import { presetRobot, type WorkcellWire } from '@/api/workcell'
 import { ErrorNote } from '@/components/ErrorNote'
+import { Loading } from '@/components/Loading'
 import { cn } from '@/lib/utils'
 import { useViewFrames } from '@/pages/robot-info/useViewFrames'
 
@@ -38,20 +39,16 @@ export default function RobotPreview({
   const variant = description ? `${description.family}/v${description.version}` : null
 
   useEffect(() => {
-    const path = { params: { path: { name } } }
     const plan = { params: { query: { variant: variant ?? '', motors: ['J1'] } } }
     Promise.all([
-      fetch(`/api/v1/workcell/presets/${name}/urdf`).then(async (reply) => {
-        if (!reply.ok) throw new Error(`GET /workcell/presets/${name}/urdf answered ${reply.status}`)
-        return reply.text()
-      }),
-      call(client.GET('/api/v1/workcell/presets/{name}/urdf/joints', path)),
+      presetRobot(name),
       motion ? call(client.GET('/api/v1/zeroing/plan', plan)) : Promise.resolve(null),
-    ]).then(([urdf, joints, planned]) => setRobot({ urdf, joints, plan: planned }), setError)
+    ]).then(([drawn, planned]) => setRobot({ ...drawn, plan: planned }), setError)
   }, [name, variant, motion])
 
   useEffect(() => {
     if (container.current === null || robot === null) return
+    setLoading(true)
     const scene = new PreviewScene(container.current)
     built.current = scene
     scene.showFrames(frames.current)
@@ -63,7 +60,7 @@ export default function RobotPreview({
     scene.load(robot.urdf, robot.joints, [], () => {
       setLoading(false)
       if (poses[0]) scene.pose(poses[0])
-      scene.showTable()
+      scene.showTable(axes)
       scene.play(poses, axes)
       if (!above) return
       scene.markBase(axes)
@@ -78,10 +75,21 @@ export default function RobotPreview({
   }, [robot, wire, above, frames])
 
   return (
-    <div ref={container} className={cn('relative h-64 overflow-hidden rounded-md border border-line', className)}>
+    <div
+      ref={container}
+      className={cn(
+        'relative h-64 overflow-hidden rounded-md border border-line [&_canvas]:transition-opacity [&_canvas]:duration-200',
+        loading && '[&_canvas]:opacity-0',
+        className
+      )}
+    >
       <ErrorNote error={error} className="m-4" />
       {loading && error === null && (
-        <span className="absolute inset-x-0 bottom-3 text-center text-sm text-muted">Loading the robot…</span>
+        <Loading
+          label="Loading the robot…"
+          family={description?.family}
+          className="pointer-events-none absolute inset-0"
+        />
       )}
     </div>
   )

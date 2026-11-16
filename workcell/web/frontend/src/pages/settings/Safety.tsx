@@ -2,7 +2,7 @@ import { TriangleAlert } from 'lucide-react'
 import { useCallback, useState } from 'react'
 import { Link } from 'react-router'
 
-import { useAlphaPreferences } from '@/api/alpha'
+import { useExperimental } from '@/api/experimental'
 import { call, client, type RobotStatus } from '@/api/client'
 import { useEvents, type StreamEvent } from '@/api/stream'
 import { ErrorNote } from '@/components/ErrorNote'
@@ -11,6 +11,7 @@ import { Card, CardLabel } from '@/components/ui/Card'
 import { Dialog, DialogClose, DialogContent } from '@/components/ui/Dialog'
 import { Switch } from '@/components/ui/Switch'
 import { useAction } from '@/lib/useAction'
+import { ExperimentalBadge } from '@/components/ui/ExperimentalBadge'
 
 import { useLoaded } from '../robot-info/data'
 import { NumberField } from './NumberField'
@@ -27,7 +28,7 @@ const OFF_WARNING =
  */
 export function Safety({ robot }: { robot: RobotStatus | undefined }) {
   const preferences = useLoaded(loadPreferences)
-  const alpha = useAlphaPreferences()
+  const experimental = useExperimental()
   const action = useAction()
   const [confirming, setConfirming] = useState(false)
   const { reload } = preferences
@@ -101,9 +102,11 @@ export function Safety({ robot }: { robot: RobotStatus | undefined }) {
           {whenApplied} How fast each joint and the tool frame move is set per controller under Tuning.
         </p>
       </Card>
-      {alpha.collision_avoidance && (
+      {experimental.collision_avoidance && (
         <Card className="gap-1">
-          <CardLabel>Collisions</CardLabel>
+          <CardLabel className="flex items-center gap-1.5">
+            Collisions <ExperimentalBadge />
+          </CardLabel>
           <p className="max-w-150 text-sm leading-5 text-muted">
             What happens as the arms close on themselves, or on a keep-out box, is set for each under{' '}
             <Link to="/settings?tab=collisions" className="font-medium text-ink underline">

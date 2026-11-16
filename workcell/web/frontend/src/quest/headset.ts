@@ -7,7 +7,7 @@ import { useHealth } from '@/health/context'
 
 type CheckStatus = Schemas['QuestCheckStatus']
 
-export type StageState = 'pass' | 'warn' | 'fail' | 'working' | 'waiting'
+export type StageState = 'pass' | 'warn' | 'working' | 'waiting'
 
 /** One stage of the headset coming up, as the device groups its checks, and how it stands. */
 export interface Stage {
@@ -25,7 +25,8 @@ export interface Hands {
 // How often a watched headset's checks are read; each read renews the page's watch of it.
 const HEADSET_POLL_MS = 1000
 
-/** The checks grouped by stage, in the order the device runs them; a stage fails on any check that failed. */
+/** The checks grouped by stage, in the order the device runs them; a stage on any check that failed is one to look at:
+ * a headset unplugged or not set up yet is a reminder, never an alarm. */
 export function stagesOf(checks: CheckStatus[]): Stage[] {
   const stages: Stage[] = []
   for (const check of checks) {
@@ -36,7 +37,7 @@ export function stagesOf(checks: CheckStatus[]): Stage[] {
   for (const stage of stages) {
     const outcomes = stage.checks.map((check) => check.outcome)
     stage.state = outcomes.includes('failed')
-      ? 'fail'
+      ? 'warn'
       : outcomes.includes('in_progress')
         ? 'working'
         : outcomes.includes('untested')

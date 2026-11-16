@@ -8,6 +8,7 @@ import type { Health, UrdfJoint } from '@/api/motors'
 import type { MountChange, PlacedMount } from '@/api/placement'
 import { useTopic, type StateData } from '@/api/stream'
 import { driverStatusOf } from '@/api/teleop'
+import { Loading } from '@/components/Loading'
 import { Button } from '@/components/ui/Button'
 
 import type { FrustumCamera } from './cameraFrustums'
@@ -99,8 +100,9 @@ export default function RobotScene({
   const mode = editing?.mode ?? 'translate'
   const container = useRef<HTMLDivElement>(null)
   const scene = useRef<PlacementScene | null>(null)
-  // Where the operator left the camera, so a scene built again after a save looks where they were looking.
-  const view = useRef<SceneView | null>(null)
+  // Where the operator left the camera, so a scene built again after a save looks where they were looking; by the robot it
+  // looked at, so another robot is framed afresh rather than seen from where the last one was.
+  const view = useRef<{ robot: string; view: SceneView | null } | null>(null)
   const [loading, setLoading] = useState(true)
   const [envelope, setEnvelope] = useState<ReachEnvelope | null>(null)
   const frames = useViewFrames(scene)
@@ -132,7 +134,8 @@ export default function RobotScene({
       (prefix) => latest.current.placing?.onPick(prefix)
     )
     scene.current = built
-    if (view.current) built.keepView(view.current)
+    const robot = joints.map((joint) => joint.name).join(' ')
+    if (view.current?.robot === robot && view.current.view) built.keepView(view.current.view)
     built.showFrames(frames.current)
     const shown = latest.current
     built.showKeepOut(shown.keepOut.boxes, shown.keepOut.tones, shown.selectedBox, shown.mode)
@@ -145,7 +148,7 @@ export default function RobotScene({
     if (placed) built.showMounts(placed.mounts, placed.selected, placed.mode)
     if (latest.current.state) built.pose(latest.current.state.q)
     return () => {
-      view.current = built.view()
+      view.current = { robot, view: built.view() }
       built.dispose()
       scene.current = null
     }
@@ -216,9 +219,7 @@ export default function RobotScene({
     <div ref={container} className="relative size-full overflow-hidden">
       {operator && !loading && <OperatorFeed scene={scene} />}
       {!loading && cameras.map((camera) => <CameraFeed key={camera.name} scene={scene} camera={camera.name} />)}
-      {loading && (
-        <span className="absolute inset-x-0 bottom-3 text-center text-sm text-muted">Loading the robot's meshes…</span>
-      )}
+      {loading && <Loading label="Loading the robot's meshes…" className="pointer-events-none absolute inset-0" />}
     </div>
   )
 }

@@ -41,13 +41,12 @@ while True:  # 10 Hz or faster: a command older than 100 ms holds the arms
 
 /** How a remote program sends the chosen controller's commands to the box, and how many have arrived. */
 export function RemoteHelp({ controller, status }: { controller: RemoteController; status: RemoteStatus | null }) {
-  const url = `${window.location.origin}/api/v1/driver/command`
   const label = REMOTE_CONTROLLERS.find((one) => one.id === controller)?.label ?? controller
   return (
     <Dialog>
       <div className="flex items-center justify-between gap-2 px-1 text-[13px] text-muted">
         <span>
-          Remote · {label} ·{' '}
+          Policy · {label} ·{' '}
           {status === null
             ? 'activate to take commands'
             : `${status.commands} command${status.commands === 1 ? '' : 's'} received`}
@@ -59,29 +58,35 @@ export function RemoteHelp({ controller, status }: { controller: RemoteControlle
           </Button>
         </DialogTrigger>
       </div>
-      <DialogContent
-        title="Sending commands"
-        description="A program on another machine, a policy say, sends commands to the box over HTTP."
-        className="max-w-150"
-      >
-        <div className="flex flex-col gap-2 text-[14px]" data-testid="remote-instructions">
-          <span>
-            <code>POST {url}</code> with one command per message:
-          </span>
-          <pre className="overflow-x-auto rounded-md bg-surface p-3 font-mono text-[12px]">{SHAPES[controller]}</pre>
-          <span>For example, from Python with nothing to install:</span>
-          <pre className="overflow-x-auto rounded-md bg-surface p-3 font-mono text-[12px]">
-            {snippet(url, controller)}
-          </pre>
-          <span className="text-muted">
-            One entry per arm, and per joint, in the workcell&apos;s order.{' '}
-            {controller === 'joint_trajectory'
-              ? 'The arms hold the last waypoint.'
-              : 'Stop sending and the arms hold where they are.'}{' '}
-            Change mode picks another controller.
-          </span>
-        </div>
+      <DialogContent title="Sending commands" description={SENDING} className="max-w-150">
+        <RemoteInstructions controller={controller} />
+        <span className="text-[14px] text-muted">Change mode picks another controller.</span>
       </DialogContent>
     </Dialog>
+  )
+}
+
+/** What a policy is, said wherever how to send its commands is. */
+export const SENDING =
+  'Your program, a policy say, sends commands to the web app over HTTP, from this machine or another.'
+
+/** Where `controller`'s commands go, their shape, and a Python program that sends them. */
+export function RemoteInstructions({ controller }: { controller: RemoteController }) {
+  const url = `${window.location.origin}/api/v1/driver/command`
+  return (
+    <div className="flex flex-col gap-2 text-[14px]" data-testid="remote-instructions">
+      <span>
+        <code>POST {url}</code> with one command per message:
+      </span>
+      <pre className="overflow-x-auto rounded-md bg-surface p-3 font-mono text-[12px]">{SHAPES[controller]}</pre>
+      <span>For example, from Python with nothing to install:</span>
+      <pre className="overflow-x-auto rounded-md bg-surface p-3 font-mono text-[12px]">{snippet(url, controller)}</pre>
+      <span className="text-muted">
+        One entry per arm, and per joint, in the workcell&apos;s order.{' '}
+        {controller === 'joint_trajectory'
+          ? 'The arms hold the last waypoint.'
+          : 'Stop sending and the arms hold where they are.'}
+      </span>
+    </div>
   )
 }

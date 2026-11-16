@@ -5,7 +5,9 @@ import {
   presets as fetchPresets,
   presetControl,
   FAMILY_ORDER,
-  keepExternalGrippers,
+  externalGripperOf,
+  hasExternalGripper,
+  withGripper,
   savedWorkcell,
   type ArmWire,
   type CameraConfig,
@@ -16,6 +18,7 @@ import {
   type WorkcellWire,
 } from '@/api/workcell'
 import { useAction } from '@/lib/useAction'
+import { simCameras } from '@/pages/settings/cameraPicks'
 
 type Report = Schemas['Report']
 
@@ -66,6 +69,8 @@ export function useModeChoice({
   const [control, setControl] = useState<Control>(initial?.control ?? 'quest')
   const [remote, setRemote] = useState<RemoteController>(initial?.remote ?? 'ee_pose')
   const [sim, setSim] = useState(initialSim)
+  // Whether the followers end in the customer's own gripper rather than the one they ship with.
+  const [externalGripper, setExternalGripper] = useState(() => hasExternalGripper(saved))
   // The scenes the sim offers, and the one chosen: `null` is the robot's stand's; `undefined` until read.
   const [scenes, setScenes] = useState<string[]>([])
   const [currentScene, setCurrentScene] = useState<string | null | undefined>(undefined)
@@ -103,10 +108,9 @@ export function useModeChoice({
     presets?.find((preset) => preset.mode.robot === robotKey && preset.mode.control === presetControl(controlId))
   const preset = presetOf(chosenRobot, control)
   const placedArms = preset && armsOf ? armsOf(preset) : preset?.wire.robot.arms
-  const arms = placedArms && keepExternalGrippers(placedArms, saved)
+  const arms = placedArms && withGripper(placedArms, saved, externalGripper)
   const placed = preset && arms ? { ...preset.wire, robot: { ...preset.wire.robot, arms } } : null
-  // The saved cameras stay, as an external gripper does: a mode is the arms and how they are driven, not what looks at
-  // them or what someone bolted on.
+  // The saved cameras stay: a mode is the arms and how they are driven, not what looks at them.
   const candidate = placed ? { ...placed, cameras: saved?.cameras ?? placed.cameras } : null
   // A check is of the preset with its arms where they were placed, so moving one asks again.
   const key = preset && arms ? `${preset.name} ${JSON.stringify(arms.map(busOf))}` : null
@@ -117,6 +121,7 @@ export function useModeChoice({
     current.robot === chosenRobot &&
     current.control === control &&
     (control !== 'remote' || current.remote === remote) &&
+    externalGripper === hasExternalGripper(saved) &&
     (armsOf === undefined || JSON.stringify(saved?.robot.arms.map(busOf)) === JSON.stringify(arms?.map(busOf)))
   const result = key === null ? undefined : checks[key]
   const held = !sim && preset !== undefined && heldFor !== undefined && heldFor(preset)
@@ -157,7 +162,8 @@ export function useModeChoice({
       const links = await call(
         client.GET('/api/v1/workcell/presets/{name}/camera-links', { params: { path: { name: preset.name } } })
       )
-      const cameras = camerasFor(kept, links)
+      // In the sim, a robot with no camera yet gets every one it carries, so it shows what a real one would.
+      const cameras = sim && kept.length === 0 ? simCameras(links) : camerasFor(kept, links)
       await call(client.PUT('/api/v1/workcell', { body: { ...placed, cameras } }))
       // A driver's options are its own: switching drivers starts the new one on its defaults, but for the remote
       // driver's, which say which controller it commands.
@@ -189,6 +195,8 @@ export function useModeChoice({
     setRemote,
     sim,
     setSim,
+    externalGripper,
+    setExternalGripper,
     scenes,
     scene,
     setScene,
@@ -218,7 +226,8 @@ export function camerasFor(cameras: CameraConfig[], links: string[]): CameraConf
   })
 }
 
-/** What of an arm saving it changes: its name, the bus it is declared on and whether someone put it there. */
+/** What of an arm saving it changes, and checking it asks again for: its name, the bus it is declared on, whether
+ * someone put it there, and whether it ends in an external gripper. */
 function busOf(arm: ArmWire) {
-  return [arm.name, arm.bus, arm.bus_overridden ?? false]
+  return [arm.name, arm.bus, arm.bus_overridden ?? false, externalGripperOf(arm) !== null]
 }

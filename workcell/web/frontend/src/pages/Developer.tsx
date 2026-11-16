@@ -9,7 +9,7 @@ import { Agents } from './developer/Agents'
 
 // Each with what it is under its name: the SDK and the web app's API are two different things, and get mixed up.
 const SECTIONS: { id: string; label: string; about: string; icon: LucideIcon }[] = [
-  { id: 'agents', label: 'Coding agents', about: 'Claude Code, Codex and more, set up for this box', icon: Bot },
+  { id: 'agents', label: 'Coding agents', about: 'Claude Code, Codex and more, set up for this machine', icon: Bot },
   { id: 'sdk', label: 'SDK docs', about: 'The anvil Python package your scripts import', icon: FileCode2 },
   {
     id: 'api',

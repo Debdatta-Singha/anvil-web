@@ -3,13 +3,15 @@
 A page connects with `?width_px=&height_px=`, the size it shows the view at, and is sent a text message `{"free_camera":
 {lookat_m, distance_m, azimuth_deg, elevation_deg}, "fovy_deg", "robot_pose": {position, orientation}}`: where the
 camera looks from now, how wide it sees vertically, and where the robot's own frame, its targets', sits in the world
-frame the camera and picks are in, orientation x y z w. Then every frame as one binary
-message, the JPEG alone. It moves the camera by sending the same message back, as often as a mouse drags, and asks
-what is at a point of the picture with `{"pick": {x, y}}`, each 0 to 1 from the top left, answered by `{"picked":
-{point_m, body}}`, or `{"picked": null}` where only sky is there. A text message
-`{"error"}` says why the view stopped, and the socket closes: the world was replaced or closed, the hardware is chosen,
-or a move was no place to look from. The world has one free camera, so two pages orbit the same one, as two people at
-MuJoCo's window would.
+frame the camera and picks are in, orientation x y z w. Then every frame as one binary message, the JPEG alone, after a
+text message `{"shows": {lookat_m, distance_m, azimuth_deg, elevation_deg}}` wherever the camera that frame was rendered
+from is not the last one's, so what the page draws over a frame lines up with it however far the picture trails the
+mouse. It moves the camera by sending `{"free_camera"}` back, as often as a mouse drags, and asks what is at a point of
+the picture with `{"pick": {x, y}}`, each 0 to 1 from the top left, answered by `{"picked": {point_m, body}}`, or
+`{"picked": null}` where only sky is there. A text message `{"error"}` says why the view stopped, and the socket closes:
+the world was replaced or closed, the hardware is chosen, or a move was no place to look from. The world has one free
+camera, so two pages orbit the same one, as two people at MuJoCo's window would, though each says only its own moves in
+`shows`.
 
 The camera is opened for the socket and closed with it, so a view nobody watches renders nothing. Its frames are read on
 a thread of its own into a one-frame slot, so a slow page sees fewer frames, never older ones, and a frame that shows
@@ -39,16 +41,19 @@ MAX_HEIGHT_PX = 1200
 
 
 class _View:
-    """One socket's view: its camera's newest frame, the move waiting to be applied, and what wakes its sender."""
+    """One socket's view: its camera's newest frame, the moves that frames may show, and what wakes its sender."""
 
-    def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
+    def __init__(self, loop: asyncio.AbstractEventLoop, free_camera: anvil.sim.FreeCamera) -> None:
         self.loop = loop
         self.ready = asyncio.Event()
         self.lock = threading.Lock()
-        self.frame: bytes | None = None
+        self.frame: tuple[bytes, int] | None = None
         self.error: str | None = None
         self.notes: list[str] = []
         self.stopped = threading.Event()
+        # Where this socket put the camera and the tick it moved at, oldest first: a frame shows the newest put before
+        # it. Only the event loop touches it.
+        self.moves: list[tuple[int, dict]] = [(-1, asdict(free_camera))]
 
     def wake(self) -> None:
         """Wakes the sender, from any thread. A loop already closed is a socket gone."""
@@ -65,7 +70,7 @@ class _View:
                     continue
                 sent = frame.jpeg
                 with self.lock:
-                    self.frame = frame.jpeg
+                    self.frame = (frame.jpeg, frame.t_ns)
                 self.wake()
         except RuntimeError as stopped:
             self.error = str(stopped)
@@ -91,7 +96,7 @@ async def serve(websocket: WebSocket, world: Callable[[], anvil.sim.World]) -> N
     except (RuntimeError, ValueError) as refused:
         await _close(websocket=websocket, error=str(refused))
         return
-    view = _View(loop=asyncio.get_running_loop())
+    view = _View(loop=asyncio.get_running_loop(), free_camera=free_camera)
     reader = camera.reader()
     thread = threading.Thread(target=view.read, kwargs={"reader": reader}, name="sim-view", daemon=True)
     thread.start()
@@ -146,11 +151,13 @@ async def _receive(websocket: WebSocket, world: anvil.sim.World, view: _View, as
             azimuth_deg=float(received["azimuth_deg"]),
             elevation_deg=float(received["elevation_deg"]),
         )
-        await asyncio.to_thread(world.set_free_camera, free_camera=free_camera)
+        moved_t_ns = await asyncio.to_thread(world.set_free_camera, free_camera=free_camera)
+        view.moves.append((moved_t_ns, asdict(free_camera)))
 
 
 async def _send(websocket: WebSocket, view: _View) -> None:
-    """Sends the newest frame whenever one arrives, and why the camera stopped once it has."""
+    """Sends the newest frame whenever one arrives, after the camera it shows, and why the camera stopped."""
+    shown: dict | None = None
     while True:
         await view.ready.wait()
         view.ready.clear()
@@ -160,7 +167,14 @@ async def _send(websocket: WebSocket, view: _View) -> None:
         for note in notes:
             await websocket.send_text(note)
         if frame is not None:
-            await websocket.send_bytes(frame)
+            jpeg, t_ns = frame
+            moves = view.moves
+            while len(moves) > 1 and moves[1][0] < t_ns:
+                moves.pop(0)
+            if moves[0][1] != shown:
+                shown = moves[0][1]
+                await websocket.send_text(json.dumps({"shows": shown}))
+            await websocket.send_bytes(jpeg)
         if view.error is not None:
             await _close(websocket=websocket, error=view.error)
             return

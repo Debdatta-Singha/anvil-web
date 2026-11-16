@@ -1,4 +1,4 @@
-import { Check, Crosshair, Hand, LoaderCircle, TriangleAlert } from 'lucide-react'
+import { Check, Crosshair, Hand, TriangleAlert } from 'lucide-react'
 import { lazy, Suspense, useState } from 'react'
 
 import { call, client, type RobotStatus, type Schemas } from '@/api/client'
@@ -6,6 +6,7 @@ import { OPENYAM_MOUNTS } from '@/api/workcell'
 import { ErrorNote } from '@/components/ErrorNote'
 import { Button } from '@/components/ui/Button'
 import { Dialog, DialogContent } from '@/components/ui/Dialog'
+import { Spinner } from '@/components/ui/Spinner'
 import { useAction } from '@/lib/useAction'
 import { cn } from '@/lib/utils'
 import { useZeroing } from '@/pages/settings/useZeroing'
@@ -134,7 +135,7 @@ export function MountDialog({
         title={stage === 'pick' ? 'Base orientation' : `Convert to ${picked?.label.toLowerCase() ?? ''}`}
         description={
           stage === 'pick'
-            ? 'How the base plate sits against the table edge, the dark line. The pictures are what matter: match yours.'
+            ? 'Your choice: mount the base plate whichever way suits your table, then pick the one that matches it. The dark line is the table edge.'
             : undefined
         }
         className={stage === 'pick' ? 'max-w-4xl' : 'max-w-3xl'}
@@ -168,11 +169,6 @@ export function MountDialog({
                     </Suspense>
                     <span className="flex flex-wrap items-center gap-2 px-2 pb-1">
                       <span className="font-semibold">{mount.label}</span>
-                      {mount.id === 'parallel' && (
-                        <span className="rounded-[5px] bg-line px-1.5 py-0.5 text-[11px] font-semibold">
-                          Recommended
-                        </span>
-                      )}
                       {mount.version === detected && (
                         <span className="rounded-[5px] bg-ink px-1.5 py-0.5 text-[11px] font-semibold text-white">
                           Your motors say
@@ -291,7 +287,7 @@ export function MountDialog({
                   ) : arm === next && run === null ? (
                     <Button variant="dark" size="sm" disabled={!down || busy} onClick={() => void begin(arm)}>
                       {action.pending === arm ? (
-                        <LoaderCircle className="size-4 animate-spin" />
+                        <Spinner className="size-4" />
                       ) : method === 'auto' ? (
                         <Crosshair className="size-4" />
                       ) : (

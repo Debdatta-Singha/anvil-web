@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 
-import { call, client } from '@/api/client'
 import { motorsOf, type Health, type UrdfJoint } from '@/api/motors'
-import type { WorkcellWire } from '@/api/workcell'
+import { presetRobot, type WorkcellWire } from '@/api/workcell'
 import { ErrorNote } from '@/components/ErrorNote'
+import { Loading } from '@/components/Loading'
 import { useArmLabels } from '@/pages/robot-info/data'
 import { Scene } from '@/pages/robot-info/scene'
 import { useViewFrames } from '@/pages/robot-info/useViewFrames'
@@ -28,14 +28,7 @@ export default function SilentScene({
   const silentKey = JSON.stringify(silent)
 
   useEffect(() => {
-    const path = { params: { path: { name } } }
-    Promise.all([
-      fetch(`/api/v1/workcell/presets/${name}/urdf`).then(async (reply) => {
-        if (!reply.ok) throw new Error(`GET /workcell/presets/${name}/urdf answered ${reply.status}`)
-        return reply.text()
-      }),
-      call(client.GET('/api/v1/workcell/presets/{name}/urdf/joints', path)),
-    ]).then(([urdf, joints]) => setRobot({ urdf, joints }), setError)
+    presetRobot(name).then(setRobot, setError)
   }, [name])
 
   useEffect(() => {
@@ -64,7 +57,11 @@ export default function SilentScene({
     <div ref={container} className="relative h-72 overflow-hidden rounded-md border border-line">
       <ErrorNote error={error} className="m-4" />
       {loading && error === null && (
-        <span className="absolute inset-x-0 bottom-3 text-center text-sm text-muted">Loading the robot's meshes…</span>
+        <Loading
+          label="Loading the robot's meshes…"
+          family={wire.robot.arms[0]?.description.family}
+          className="pointer-events-none absolute inset-0"
+        />
       )}
     </div>
   )

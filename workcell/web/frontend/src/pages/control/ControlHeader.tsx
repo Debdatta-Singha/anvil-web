@@ -1,115 +1,88 @@
-import {
-  Activity,
-  Box,
-  Camera,
-  ChevronDown,
-  Database,
-  LoaderCircle,
-  Maximize,
-  OctagonPause,
-  Power,
-  Square,
-  TriangleAlert,
-  Undo2,
-} from 'lucide-react'
-import { useState } from 'react'
+import * as Popover from '@radix-ui/react-popover'
+import { Bot, Camera, ChevronDown, Database, Gamepad2, LayoutGrid, OctagonPause, TriangleAlert } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 
-import { call, client, type RobotStatus } from '@/api/client'
+import { call, client } from '@/api/client'
+import { readNetwork } from '@/api/network'
 import { gapLabel, holdOf, pairLabel, type NearCollision } from '@/api/collisions'
-import { STEP_LABELS } from '@/api/teleop'
 import { BoxAddress } from '@/components/BoxAddress'
-import { ErrorNote } from '@/components/ErrorNote'
+import { FaultIndicator, Version } from '@/components/Header'
+import { RecordingBadge } from '@/components/RecordingBadge'
 import { GlobalControls } from '@/components/GlobalControls'
+import { RobotButtons } from '@/components/RobotRun'
 import { Logo } from '@/components/Logo'
-import { Button } from '@/components/ui/Button'
 import { Dialog } from '@/components/ui/Dialog'
+import { Switch } from '@/components/ui/Switch'
 import { useHealth } from '@/health/context'
 import type { HealthTone } from '@/health/categories'
-import { tilesOf, type Tile } from '@/health/tiles'
-import { useAction } from '@/lib/useAction'
+import { TILE_KINDS, tilesOf, type Tile, type TileExtras, type TileKind } from '@/health/tiles'
+import { usePoll } from '@/lib/usePoll'
 import { cn } from '@/lib/utils'
+import { ExperimentalBadge } from '@/components/ui/ExperimentalBadge'
 
 import { ChangeMode } from '../ChangeMode'
 import { ControlLabel } from '../mode/ControlLabel'
-import { problemsOf, type Glance, type Run } from './glance'
+import { problemsOf, type Glance } from './glance'
 import { clockText } from './time'
+import { showTile, useShownTiles } from './tileChoice'
 
-/** What the robot is doing, beside its buttons: the step a run is on, else its phase. */
-function stateOf(
-  robot: RobotStatus | undefined,
-  run: Run | null
-): { tone: 'ok' | 'off' | 'bad' | 'busy'; label: string } {
-  if (run?.step) return { tone: 'busy', label: STEP_LABELS[run.step] }
-  switch (robot?.phase) {
-    case undefined:
-      return { tone: 'off', label: 'Not connected' }
-    case 'down':
-      return { tone: 'off', label: 'Inactive' }
-    case 'starting':
-      return { tone: 'busy', label: 'Activating…' }
-    case 'up':
-      return { tone: 'ok', label: robot.homed ? 'Active' : 'Not homed' }
-    case 'homing':
-      return { tone: 'busy', label: 'Homing…' }
-    case 'burning_in':
-      return { tone: 'busy', label: 'Burn-in running' }
-    case 'stopping':
-      return { tone: 'busy', label: 'Deactivating…' }
-    case 'estopped':
-      return { tone: 'bad', label: 'E-stopped' }
-    case 'failed':
-      return { tone: 'bad', label: 'Fault · drives holding' }
-  }
-}
-
-const DOT = { ok: 'bg-ok', off: 'bg-off', bad: 'bg-bad animate-pulse', busy: 'bg-accent animate-pulse' }
+// Anvil's site, tagged so its analytics see a visit came from the web app's logo.
+const SITE_URL = 'https://anvil.bot/?utm_source=anvil-web&utm_medium=app&utm_content=logo'
 
 /**
- * The bar on top of the Command Center: the mode and the robot's own controls, then the tiles that say at a glance
- * whether everything is well, each tapped to the details that explain it.
+ * The bar on top of the command center and Settings, the same on both: the mode and the robot's own controls, then, on
+ * the command center, the tiles that say at a glance whether everything is well, each tapped to the details that
+ * explain it. Without them, a recording is a badge in the bar.
  */
 export function ControlHeader({
   glance,
-  run,
-  onActivate,
+  withTiles = true,
   onWorkcellChanged,
 }: {
   glance: Glance
-  run: Run | null
-  onActivate: () => void
+  withTiles?: boolean
   onWorkcellChanged: () => void
 }) {
-  const { robot, saved, driver, recording, mode } = glance
-  const action = useAction()
+  const { robot, saved, mode } = glance
   const [modeOpen, setModeOpen] = useState(false)
-  const phase = robot?.phase
-  const busy = action.pending !== null || run !== null
-  const isRecording = recording?.recording === true
-  const state = stateOf(robot, run)
   const { categories, open: openCategory } = useHealth()
-  // Active already, the button reads Return to home pose and attaches a driver Hold detached too. Never while an
-  // episode records, since it moves the robot.
-  const canActivate = saved !== null && saved !== undefined && !isRecording && (phase === 'down' || phase === 'up')
-  const activateTitle =
-    phase === 'up'
-      ? `Back to the home pose${driver === null ? ', then attaches the driver' : ''}`
-      : `Brings the robot up ${robot?.sim ? 'in the sim' : 'on the hardware'}, moves it to the home pose and attaches the driver`
+  // Only the ones chosen, in the order they always come; with none chosen and nothing recording, the row is gone.
+  const shown = useShownTiles()
+  const extras = useTileExtras(withTiles ? shown : [])
+  const tiles = withTiles ? tilesOf(glance, categories, extras).filter((tile) => shown.includes(tile.kind)) : []
+  const recording = glance.recording?.recording === true
+  // While the picker is open its row is kept, so the picker is not taken from under the cursor: the row neither
+  // collapses with the last tile off nor takes the picker with the first on.
+  const [picking, setPicking] = useState<{ row: boolean } | null>(null)
+  const rowNow = tiles.length > 0 || recording
+  const row = picking === null ? rowNow : picking.row || rowNow
+  const pickerInRow = picking === null ? rowNow : picking.row
+  const pick = (open: boolean) => setPicking(open ? { row: rowNow } : null)
 
   return (
-    <header className="flex shrink-0 flex-col gap-2 border-b border-line bg-card pt-2.5 pr-4 pb-2.5 pl-3">
+    <header
+      className={cn(
+        'flex shrink-0 flex-col gap-2 bg-card pt-2.5 pr-4 pb-1 pl-3',
+        // The command center's tabs draw the line under it; elsewhere it draws its own.
+        !withTiles && 'border-b border-line pb-2.5'
+      )}
+    >
       {/* Wraps on a phone, so the e-stop at its end stays on screen. */}
       <div className="flex min-w-0 items-center gap-2 max-sm:flex-wrap">
-        <Link to="/" className="shrink-0 px-2 hover:text-ink" aria-label="Command Center">
-          <Logo />
-        </Link>
+        <span className="flex shrink-0 flex-col items-start px-2">
+          <a href={SITE_URL} target="_blank" rel="noopener" className="hover:text-ink" aria-label="Anvil's website">
+            <Logo />
+          </a>
+          <Version />
+        </span>
         <Dialog open={modeOpen} onOpenChange={setModeOpen}>
           <button
             type="button"
             onClick={() => setModeOpen(true)}
             disabled={robot === undefined}
-            aria-label={`Hardware mode: ${mode?.robotLabel ?? 'none chosen'}${robot?.sim ? ', in the sim' : ''}. Change mode`}
-            className="flex h-11 w-44 shrink-0 cursor-pointer items-center justify-between gap-2 rounded-sm border border-line-strong px-3 text-left hover:bg-surface disabled:cursor-not-allowed disabled:opacity-40"
+            aria-label={`Mode: ${mode?.robotLabel ?? 'none chosen'}${robot?.sim ? ', in the sim' : ''}. Change the robot or its control`}
+            className="flex h-11 max-w-72 min-w-36 shrink cursor-pointer items-center justify-between gap-2 rounded-sm border border-line-strong px-3 text-left hover:bg-surface disabled:cursor-not-allowed disabled:opacity-40"
           >
             <span className="flex min-w-0 flex-col leading-tight">
               <span className="flex min-w-0 items-center gap-1.5">
@@ -140,64 +113,28 @@ export function ControlHeader({
             />
           )}
         </Dialog>
+        {withTiles && !pickerInRow && <TilePicker open={picking !== null} onOpenChange={pick} />}
         <span className="flex-1" />
         <BoxAddress />
-        <span className="hidden min-w-0 flex-col px-1 md:flex" data-testid="phase">
-          <span className="flex min-w-0 items-center gap-2 text-[13px] font-semibold">
-            <span className={cn('size-2.5 shrink-0 rounded-full', DOT[state.tone])} />
-            <span className="truncate">{state.label}</span>
-          </span>
-          <CollisionLine collisions={robot?.collisions} />
-        </span>
-        <Button
-          variant="primary"
-          size="sm"
-          disabled={busy || !canActivate}
-          title={isRecording ? 'An episode is recording: stop it first' : activateTitle}
-          onClick={onActivate}
-        >
-          {run?.kind === 'activate' || phase === 'starting' ? (
-            <LoaderCircle className="animate-spin" />
-          ) : phase === 'up' ? (
-            <Undo2 />
-          ) : (
-            <Power />
-          )}
-          {phase === 'up' ? 'Return to home pose' : 'Activate'}
-        </Button>
-        <Button
-          variant="dark"
-          size="sm"
-          disabled={busy || (phase !== 'up' && phase !== 'estopped' && phase !== 'failed')}
-          title={
-            phase === 'burning_in'
-              ? 'A burn-in holds the robot: stop it first'
-              : phase === 'failed'
-                ? 'Turns the torque off where the arms stand, with no dehome after a fault: support them first'
-                : phase === 'estopped'
-                  ? 'Turns the torque off where the arms froze, with no dehome: support them first, or Release, then Deactivate to go back to rest'
-                  : 'Takes the arms back to rest, then turns the torque off'
-          }
-          onClick={() =>
-            action.run('deactivate', () => call(client.DELETE('/api/v1/robot', { body: { dehome: true } })))
-          }
-        >
-          {action.pending === 'deactivate' || phase === 'stopping' ? (
-            <LoaderCircle className="animate-spin" />
-          ) : (
-            <Square className="size-4 fill-current" />
-          )}
-          Deactivate
-        </Button>
+        <FaultIndicator />
+        {!withTiles && <RecordingBadge />}
+        <CollisionLine collisions={robot?.collisions} />
+        <RobotButtons />
         <GlobalControls />
       </div>
-      <ErrorNote error={action.error} />
-      <div className="flex h-14 gap-1 overflow-x-auto">
-        <RecordingTile recording={glance.recording} />
-        {tilesOf(glance, categories).map((tile) => (
-          <HealthTile key={tile.id} tile={tile} onOpen={() => openCategory(tile.opens)} />
-        ))}
-      </div>
+      {withTiles && row && (
+        <>
+          {/* Sets the tiles apart from the bar as a level of their own, inside the header's padding. */}
+          <div aria-hidden className="h-px bg-line" />
+          <div className="flex h-14 gap-1.5 overflow-x-auto">
+            <RecordingTile recording={glance.recording} />
+            {tiles.map((tile) => (
+              <HealthTile key={tile.id} tile={tile} onOpen={() => openCategory(tile.opens)} />
+            ))}
+            {pickerInRow && <TilePicker className="self-end" open={picking !== null} onOpenChange={pick} />}
+          </div>
+        </>
+      )}
     </header>
   )
 }
@@ -213,25 +150,25 @@ function titleOf(collisions: NearCollision[]): string {
 }
 
 /**
- * Under the phase, what a collision rule does and how near: `Hold · 43 mm` in amber, flashing as the stop takes hold,
- * or `Warn · 18 mm`, quieter. Its line is kept while nothing is near, so the phase never moves; the bar has no room for
- * more, which its title and the tabs' bar give.
+ * Beside the robot's state, what a collision rule does and how near: `Hold · 43 mm` in amber, flashing as the stop
+ * takes hold, or `Warn · 18 mm`, quieter; nothing while none acts. What else, its title and the tabs' bar say.
  */
 function CollisionLine({ collisions }: { collisions: NearCollision[] | undefined }) {
   const shown = shownOf(collisions)
   const held = shown?.state === 'holding'
+  if (shown === undefined) return null
   return (
     <span
       data-testid="collision-line"
       title={collisions === undefined ? undefined : titleOf(collisions)}
       className={cn(
         'flex items-center gap-1 rounded-[6px] px-1 text-[11px] leading-4 whitespace-nowrap text-hold-ink',
-        shown === undefined && 'invisible',
         held ? 'animate-hold-flash bg-hold font-bold text-ink' : 'border border-dashed border-hold font-semibold'
       )}
     >
+      <ExperimentalBadge className="size-4 border-0 bg-transparent" />
       {held ? <OctagonPause className="size-3" /> : <TriangleAlert className="size-3" />}
-      {held ? 'Hold' : 'Warn'} · {shown === undefined ? '00 mm' : gapLabel(shown.distance_m)}
+      {held ? 'Hold' : 'Warn'} · {gapLabel(shown.distance_m)}
     </span>
   )
 }
@@ -260,25 +197,23 @@ function CollisionDot({ collisions }: { collisions: NearCollision[] | undefined 
 }
 
 const TABS = [
-  { id: 'teleop', label: 'Teleop', to: '/', Icon: Camera },
-  { id: 'info', label: 'Robot info', to: '/info', Icon: Activity },
-  { id: 'sim', label: 'Sim', to: '/sim', Icon: Box },
+  { id: 'control', label: 'Control', to: '/', Icon: Gamepad2 },
+  { id: 'info', label: 'Robot', to: '/info', Icon: Bot },
+  { id: 'cameras', label: 'Cameras', to: '/cameras', Icon: Camera },
   { id: 'data', label: 'Data', to: '/data', Icon: Database },
 ] as const
 
 export type Tab = (typeof TABS)[number]['id']
 
 /**
- * Teleop, Robot info, Sim while the robot is in the sim, and Data, on a bar of their own under the header; Robot info
- * counts the problems it explains. The room the bar leaves after them says what a collision rule acts on, where nothing
- * else is to move.
+ * Control, Robot, Cameras and Data, on a bar of their own under the header; Robot counts the problems it explains. The
+ * room the bar leaves says what a collision rule acts on, where nothing else is to move.
  */
-export function ControlTabs({ tab, glance, onFullscreen }: { tab: Tab; glance: Glance; onFullscreen: () => void }) {
+export function ControlTabs({ tab, glance }: { tab: Tab; glance: Glance }) {
   const problems = problemsOf(glance)
-  const shown = TABS.filter(({ id }) => id !== 'sim' || glance.robot?.sim === true)
   return (
-    <nav aria-label="Page" className="flex h-11.5 shrink-0 items-end gap-1 border-b border-line-strong bg-card px-4">
-      {shown.map(({ id, label, to, Icon }) => (
+    <nav aria-label="Page" className="flex h-11.5 shrink-0 items-end gap-1 border-b border-line bg-card px-3">
+      {TABS.map(({ id, label, to, Icon }) => (
         <Link
           key={id}
           to={to}
@@ -292,7 +227,7 @@ export function ControlTabs({ tab, glance, onFullscreen }: { tab: Tab; glance: G
         >
           <Icon className="size-4.5" />
           {/* Icons alone on a phone, where four names would push full screen off the bar. */}
-          <span className={cn(shown.length > 3 && 'max-sm:sr-only')}>{label}</span>
+          <span className="max-sm:sr-only">{label}</span>
           {id === 'info' && problems > 0 && (
             <span className="flex h-5 min-w-5 animate-pulse items-center justify-center rounded-full bg-bad px-1.5 text-xs font-bold text-white">
               {problems}
@@ -303,42 +238,7 @@ export function ControlTabs({ tab, glance, onFullscreen }: { tab: Tab; glance: G
       <span className="flex min-w-0 flex-1 justify-end">
         <CollisionDot collisions={glance.robot?.collisions} />
       </span>
-      <button
-        type="button"
-        aria-label="Full screen"
-        title="Full screen: this tab alone (Esc leaves)"
-        className="mb-0.5 flex size-10 shrink-0 cursor-pointer items-center justify-center self-center rounded-sm text-muted hover:bg-surface hover:text-ink"
-        onClick={onFullscreen}
-      >
-        <Maximize className="size-5" />
-      </button>
     </nav>
-  )
-}
-
-function RecordingTile({ recording }: { recording: Glance['recording'] }) {
-  const isRecording = recording?.recording === true
-  const elapsed = isRecording ? (recording.elapsed_s ?? 0) : 0
-  return (
-    <div
-      role="status"
-      aria-label={isRecording ? `Recording, ${clockText(elapsed)}` : 'Not recording'}
-      data-testid="recording"
-      className={cn(
-        'flex w-34 shrink-0 items-center gap-2 rounded-[10px] px-2.5 whitespace-nowrap',
-        isRecording ? 'bg-accent text-ink' : 'bg-surface text-muted'
-      )}
-    >
-      <span
-        className={cn('size-3 shrink-0 rounded-full', isRecording ? 'animate-pulse bg-ink' : 'border-2 border-current')}
-      />
-      <span className="flex min-w-0 flex-col leading-tight">
-        <span className="text-[11px] font-semibold tracking-[0.06em] uppercase">
-          {isRecording ? 'Recording' : 'Not recording'}
-        </span>
-        <span className="font-mono text-[17px] font-semibold">{isRecording ? clockText(elapsed) : '— —'}</span>
-      </span>
-    </div>
   )
 }
 
@@ -349,7 +249,27 @@ const TILE_TONES: Record<HealthTone, { frame: string; label: string; dot: string
   neutral: { frame: 'bg-surface border-transparent', label: 'text-muted', dot: 'bg-off', value: 'text-ink' },
 }
 
-/** One tile at a glance; tapped, its category's details open over the page. */
+/** An episode recording, as a tile ahead of the rest, flickering; nothing at all while none is. */
+function RecordingTile({ recording }: { recording: Glance['recording'] }) {
+  if (recording?.recording !== true) return null
+  const elapsed = recording.elapsed_s ?? 0
+  return (
+    <div
+      role="status"
+      aria-label={`Recording, ${clockText(elapsed)}`}
+      data-testid="recording"
+      className="flex w-34 shrink-0 items-center gap-2.5 rounded-[10px] bg-ink px-3 whitespace-nowrap text-white"
+    >
+      <span className="size-3 shrink-0 animate-pulse rounded-full bg-bad" />
+      <span className="flex min-w-0 flex-col leading-tight">
+        <span className="text-[11px] font-semibold tracking-[0.06em] uppercase">Recording</span>
+        <span className="font-mono text-[17px] font-semibold">{clockText(elapsed)}</span>
+      </span>
+    </div>
+  )
+}
+
+/** One tile at a glance, as wide as what it says and no wider; tapped, its category's details open over the page. */
 function HealthTile({ tile, onOpen }: { tile: Tile; onOpen: () => void }) {
   const tone = TILE_TONES[tile.tone]
   const aria = `${tile.label}: ${tile.value}${
@@ -361,7 +281,7 @@ function HealthTile({ tile, onOpen }: { tile: Tile; onOpen: () => void }) {
       onClick={onOpen}
       aria-label={aria}
       className={cn(
-        'flex min-w-0 flex-auto cursor-pointer flex-col justify-center gap-0.5 rounded-[10px] border-2 px-2 text-left',
+        'flex max-w-64 min-w-36 shrink-0 cursor-pointer flex-col justify-center gap-0.5 rounded-[10px] border-2 pr-4 pl-2.5 text-left',
         tone.frame
       )}
     >
@@ -377,4 +297,87 @@ function HealthTile({ tile, onOpen }: { tile: Tile; onOpen: () => void }) {
       <span className={cn('truncate font-mono text-[17px] font-semibold', tone.value)}>{tile.value}</span>
     </button>
   )
+}
+
+/** The tiles the header shows, chosen from a small button beside them; none chosen gives their row back, and the button
+ * moves up beside the mode. */
+function TilePicker({
+  className,
+  open,
+  onOpenChange,
+}: {
+  className?: string
+  open: boolean
+  onOpenChange: (open: boolean) => void
+}) {
+  const shown = useShownTiles()
+  const trigger = useRef<HTMLButtonElement>(null)
+  // Where the button stood when the picker opened: the tiles it turns on and off move the button, never the picker.
+  const pinned = useRef<{ getBoundingClientRect: () => DOMRect } | null>(null)
+  return (
+    <Popover.Root
+      open={open}
+      onOpenChange={(next) => {
+        const rect = trigger.current?.getBoundingClientRect()
+        if (next && rect) pinned.current = { getBoundingClientRect: () => rect }
+        onOpenChange(next)
+      }}
+    >
+      {open && <Popover.Anchor virtualRef={pinned} />}
+      <Popover.Trigger
+        ref={trigger}
+        aria-label="Choose the tiles"
+        title="Choose the tiles"
+        className={cn(
+          'flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted hover:bg-surface hover:text-ink data-[state=open]:bg-surface',
+          className
+        )}
+      >
+        <LayoutGrid className="size-4.5" />
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Content
+          align="end"
+          sideOffset={8}
+          className="z-50 flex w-64 flex-col gap-1 rounded-lg border border-line bg-card p-2 text-sm shadow-xl"
+        >
+          <span className="px-2 pt-1 pb-1.5 text-xs font-semibold text-muted">Tiles in the header</span>
+          {TILE_KINDS.map(({ kind, label }) => (
+            <label
+              key={kind}
+              className="flex h-9 cursor-pointer items-center justify-between gap-3 rounded-sm px-2 hover:bg-surface"
+            >
+              {label}
+              <Switch checked={shown.includes(kind)} onCheckedChange={(on) => showTile(kind, on)} aria-label={label} />
+            </label>
+          ))}
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
+  )
+}
+
+// How often the disk tile reads the disk again while shown: free space falls slowly, but a recording fills it.
+const DISK_PERIOD_MS = 30_000
+
+/** What the shown tiles need beyond the glance: the disk, read again now and then, and the network, read once. */
+function useTileExtras(shown: TileKind[]): TileExtras {
+  const [extras, setExtras] = useState<TileExtras>({})
+  const wantsDisk = shown.includes('disk')
+  const wantsNetwork = shown.includes('network')
+  const readDisk = useCallback(() => {
+    call(client.GET('/api/v1/episodes/disk')).then(
+      (disk) => setExtras((was) => ({ ...was, disk })),
+      () => setExtras((was) => ({ ...was, disk: undefined }))
+    )
+  }, [])
+  usePoll(readDisk, wantsDisk ? DISK_PERIOD_MS : null)
+  useEffect(() => {
+    if (!wantsNetwork) return
+    readNetwork().then(
+      (network) => setExtras((was) => ({ ...was, network })),
+      () => setExtras((was) => ({ ...was, network: undefined }))
+    )
+  }, [wantsNetwork])
+  return extras
 }

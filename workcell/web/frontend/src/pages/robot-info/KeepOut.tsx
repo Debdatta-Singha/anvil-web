@@ -4,6 +4,7 @@ import { Link } from 'react-router'
 import type { Schemas } from '@/api/client'
 import { actionLabel, type CollisionBox } from '@/api/collisions'
 import { cn } from '@/lib/utils'
+import { ExperimentalBadge } from '@/components/ui/ExperimentalBadge'
 
 import type { Tone } from './clearance'
 
@@ -31,7 +32,9 @@ export function KeepOutCard({
   return (
     <div className="flex w-full shrink-0 flex-col gap-1 rounded-md border border-line px-3.5 py-3">
       <span className="mb-0.5 flex items-center justify-between text-xs font-semibold text-muted">
-        Keep-out boxes
+        <span className="flex items-center gap-1.5">
+          Keep-out boxes <ExperimentalBadge />
+        </span>
         <Link
           to="/settings?tab=collisions"
           className="-my-2 -mr-2 flex h-8 items-center gap-1.5 rounded-sm px-2 text-xs hover:bg-surface hover:text-ink"

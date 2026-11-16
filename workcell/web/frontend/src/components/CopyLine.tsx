@@ -2,22 +2,7 @@ import { Check, Copy } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
 import { Button } from '@/components/ui/Button'
-
-/**
- * Puts `text` on the clipboard. The page is plain HTTP on any address but localhost, where browsers withhold the
- * Clipboard API, so a selected textarea and `execCommand` stand in for it there.
- */
-async function copy(text: string): Promise<void> {
-  if (window.isSecureContext) return navigator.clipboard.writeText(text)
-  const area = document.createElement('textarea')
-  area.value = text
-  area.style.position = 'fixed'
-  area.style.opacity = '0'
-  document.body.append(area)
-  area.select()
-  document.execCommand('copy')
-  area.remove()
-}
+import { copyText } from '@/lib/copyText'
 
 /** A command or URL to copy, in mono, with its copy button. */
 export function CopyLine({ text, label }: { text: string; label: string }) {
@@ -35,7 +20,7 @@ export function CopyLine({ text, label }: { text: string; label: string }) {
         size="icon"
         aria-label={`Copy ${label}`}
         title={copied ? 'Copied' : `Copy ${label}`}
-        onClick={() => void copy(text).then(() => setCopied(true))}
+        onClick={() => void copyText(text).then(() => setCopied(true))}
       >
         {copied ? <Check className="size-4 text-ok" /> : <Copy className="size-4" />}
       </Button>

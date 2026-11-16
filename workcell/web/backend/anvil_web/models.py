@@ -540,16 +540,19 @@ class GloveSlotView(BaseModel):
     calibrated: bool
     streaming: bool
     angles: list[float] | None
-    locked: bool
+    mode: anvil.apps.GloveMode
 
 
 class FoundHandView(BaseModel):
-    """A RealHand found on a CAN link in `GET /gloves`, and whether the arm on its side is set up as carrying it:
-    `mount` is `ok`, `differs` naming what in `differs`, `unsupported` for an arm its description has no mass on, or
-    `no_arm` for a side with no follower."""
+    """A RealHand found on a CAN link in `GET /gloves`: whether it is open and sent its glove's angles, or why it could
+    not be opened, tried again every few seconds; and whether the arm on its side is set up as carrying it: `mount` is
+    `ok`, `differs` naming what in `differs`, `unsupported` for an arm its description has no mass on, or `no_arm` for a
+    side with no follower."""
 
     side: anvil.workcell.Side
     link: str
+    driven: bool
+    error: str | None
     arm: str | None
     mount: Literal["ok", "differs", "unsupported", "no_arm"]
     differs: list[str]
@@ -575,14 +578,13 @@ class GloveProcedureView(BaseModel):
 
 
 class GlovesStatus(BaseModel):
-    """`GET /gloves`: the glove receiver's slots, or why it is not open; the RealHands found on the CAN links; whether
-    they are driven; and the pairing or calibration under way."""
+    """`GET /gloves`: the glove receiver's slots, or why it is not open; the RealHands found on the CAN links, and
+    whether each is driven; and the pairing or calibration under way."""
 
     receiver_error: str | None
     slots: list[GloveSlotView]
     scanned: bool
     hands: list[FoundHandView]
-    driving: bool
     job: GloveJobView | None
     procedure: GloveProcedureView
 
@@ -593,10 +595,11 @@ class GloveSide(BaseModel, extra="forbid"):
     side: anvil.workcell.Side
 
 
-class GlovesDriving(BaseModel, extra="forbid"):
-    """`PUT /gloves/driving`: whether each RealHand found is sent its glove's angles."""
+class GloveModeChange(BaseModel, extra="forbid"):
+    """`PUT /gloves/mode`: the hand to switch, and the mode to put it in, as its glove's B would."""
 
-    driving: bool
+    side: anvil.workcell.Side
+    mode: anvil.apps.GloveMode
 
 
 class QuestEnabled(BaseModel):

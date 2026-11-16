@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight, LoaderCircle, Maximize2 } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Maximize2 } from 'lucide-react'
 import { Link } from 'react-router'
 
 import type { Schemas } from '@/api/client'
@@ -7,6 +7,7 @@ import type { WorkcellWire } from '@/api/workcell'
 import { ErrorNote } from '@/components/ErrorNote'
 import { Button, buttonVariants } from '@/components/ui/Button'
 import { DialogContent } from '@/components/ui/Dialog'
+import { Spinner } from '@/components/ui/Spinner'
 
 import { EpisodeOutcome } from './EpisodeOutcome'
 import { annotationTime, useAnnotations } from './episodeAnnotations'
@@ -115,7 +116,7 @@ function PeekBody({
       <div className="relative h-[52vh] min-h-56 overflow-hidden rounded-lg bg-ink">
         {inspection.value === undefined && inspection.error === null && (
           <span className="flex size-full items-center justify-center gap-2 text-sm text-subtle">
-            <LoaderCircle className="size-4 animate-spin" />
+            <Spinner className="size-4" />
             Reading the episode…
           </span>
         )}
