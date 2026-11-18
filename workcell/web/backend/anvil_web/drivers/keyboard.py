@@ -1,4 +1,4 @@
-"""The keyboard and mouse driver: a page's keys, clicks and touch screen sticks through `ee_pose`, polled on a thread of
+"""The keyboard and mouse driver: a page's keys, clicks and on-screen sliders through `ee_pose`, polled on a thread of
 its own.
 
 The page says which keys are held and how far its sticks are pushed at `POST /driver/keyboard`, again and again while
@@ -16,6 +16,7 @@ from typing import Any
 
 import anvil.apps
 import anvil.control
+import anvil.recorder
 import anvil.workcell
 from pydantic import BaseModel, Field
 
@@ -48,8 +49,8 @@ class Goal(BaseModel, extra="forbid"):
 
 
 class KeyboardInput(BaseModel, extra="forbid"):
-    """What the page says, as often as it says it: every key `held` now, by name; how far its sticks are pushed, a touch
-    screen's, `move_view` and `turn_view` along and about the view's forward, left and up, each from -1 to 1; the keys
+    """What the page says, as often as it says it: every key `held` now, by name; how far its on-screen sliders are
+    pushed, `move_view` and `turn_view` along and about the view's forward, left and up, each from -1 to 1; the keys
     `pressed` since it last said, once each; the way its view faces, `heading_rad` about world +z from +x, what W drives
     toward; and, where the operator chose one, the arm to `drive` or a spot clicked as a `goal`."""
 
@@ -87,6 +88,7 @@ class Keyboard:
     ) -> None:
         self._runtime = runtime
         self._recording = recording
+        recording.declare(channel=anvil.recorder.Channel(topic=INPUT_TOPIC, message_encoding="json"))
         self._period_s = 1.0 / options.command_hz
         self._arm_names = [arm.name for arm in robot_config.arms]
         # Seeded with what the loop is commanding, so the first command changes nothing.
@@ -125,7 +127,9 @@ class Keyboard:
                 move_view=keyboard_input.move_view,
                 turn_view=keyboard_input.turn_view,
             )
-        self._recording.log(topic=INPUT_TOPIC, message=keyboard_input.model_dump(mode="json"))
+        self._recording.log(
+            topic=INPUT_TOPIC, message=keyboard_input.model_dump_json().encode(), t_ns=time.monotonic_ns()
+        )
 
     def config_json(self) -> str:
         with self._lock:

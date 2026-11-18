@@ -19,8 +19,9 @@ AGENTS_MD = """# {name}
 
 Python on an Anvil workcell, through the `anvil` SDK.
 
-- The `anvil` MCP server, {url}, serves the SDK's documentation for the version installed on this machine.
-  `.mcp.json` names it; an agent that does not read that file adds it by that address.
+- The `anvil` MCP server, {url}, serves the SDK's documentation for the version installed on this machine, and
+  tools that drive the web app's robot. `.mcp.json` names it; an agent that does not read that file adds it by that
+  address.
 - `uv run python main.py` runs a script; `uv add <package>` adds a dependency. `anvil` is the `anvil-robotics`
   release the web app here runs, with the sim.
 - The web app, http://localhost:{port}, holds the arms while its robot is up: bring the robot down there before a

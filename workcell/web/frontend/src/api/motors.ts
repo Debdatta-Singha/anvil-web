@@ -57,7 +57,7 @@ const STATUS_LABELS: Record<string, string> = {
   Overvoltage: 'Over voltage',
   Undervoltage: 'Under voltage',
   Overcurrent: 'Over current',
-  MosOvertemperature: 'Driver too hot',
+  MosOvertemperature: 'Drive electronics too hot',
   CoilOvertemperature: 'Motor too hot',
   Overload: 'Overload',
 }

@@ -36,15 +36,15 @@ requires-dist = [
 
 [[package]]
 name = "anvil-robotics"
-version = "2.0.0b6"
+version = "2.0.0b7"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cffi" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/e7/41/b0b7acc69e18cd9ce221c2b8a5effdb8e018f3650e9d75513717d7c54a66/anvil_robotics-2.0.0b6-py3-none-macosx_11_0_arm64.whl", hash = "sha256:c863281990fa90a7cccc54bbef5e1f9cd1ab88dc17f0d2bcf5b3d03e41e2dc93", size = 33397813, upload-time = "2026-11-16T11:11:20.581Z" },
-    { url = "https://files.pythonhosted.org/packages/f2/77/a882ff9c5bd71e98ef76e196732d0711ecabb00006857c904478a569c2a1/anvil_robotics-2.0.0b6-py3-none-manylinux_2_17_aarch64.whl", hash = "sha256:8bc3f19f5659df076f3438be216c6eefa17bbc4e68796f993c7c03b009b65363", size = 34523668, upload-time = "2026-11-16T11:11:24.164Z" },
-    { url = "https://files.pythonhosted.org/packages/4d/2b/5614c485c59d029cdf3cc894076d8954594eeeebde024e30a8d3fb5d8a51/anvil_robotics-2.0.0b6-py3-none-manylinux_2_39_x86_64.whl", hash = "sha256:3ef1b8ae1fc6dbf1c536f0929a129622acba4f2d6b3013da0dc814b554b3b1c1", size = 36763511, upload-time = "2026-11-16T11:11:27.775Z" },
+    { url = "https://files.pythonhosted.org/packages/da/d3/fc14be7d445b16966099ca270462caa7af0c10ce2e4b3f2eff3e9a964f3d/anvil_robotics-2.0.0b7-py3-none-macosx_11_0_arm64.whl", hash = "sha256:c051c09b7e61017114c07db4e97a5b320a2c51e9a9594d4023ac43cc885457ef", size = 31292972, upload-time = "2026-11-18T10:20:43.622Z" },
+    { url = "https://files.pythonhosted.org/packages/87/bb/561f39fb5276f071faec2548f815b89358160fc94638c6eb02b6a8e4e5db/anvil_robotics-2.0.0b7-py3-none-manylinux_2_17_aarch64.whl", hash = "sha256:00c81377d940f25be035a1c001fa72f9c19750bd33bc50ed7613be72f4cbdfaa", size = 32377468, upload-time = "2026-11-18T10:20:46.548Z" },
+    { url = "https://files.pythonhosted.org/packages/4a/fb/b77a2294fef44c5e128a12400d36c53b2bc9fa7294b866e3f86ef36420d1/anvil_robotics-2.0.0b7-py3-none-manylinux_2_39_x86_64.whl", hash = "sha256:7ab44eee78f92da54af259a2d35f2e22026062a44b3b2732fd861eaa27d53887", size = 34630720, upload-time = "2026-11-18T10:20:49.67Z" },
 ]
 
 [package.optional-dependencies]

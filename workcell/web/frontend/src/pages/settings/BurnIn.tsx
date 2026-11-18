@@ -125,8 +125,7 @@ export function BurnIn() {
         <div className="flex flex-col gap-0.5">
           <CardLabel>Burn-in</CardLabel>
           <span className="text-sm text-muted">
-            Every joint to its limits and through combined poses, over and over, so a cable that snags or a connector
-            that drops out shows itself. It starts and ends at rest: a homed robot is dehomed first.
+            Runs every joint through its range, over and over, to shake out loose cables and connectors.
           </span>
         </div>
         {running ? (
@@ -160,8 +159,8 @@ export function BurnIn() {
                 className="max-w-120"
               >
                 <p className="text-[15px] text-ink-2">
-                  The driver is detached for the run. The robot is activated without homing if it is down, and dehomed
-                  to rest first if it is homed.
+                  Control is turned off for the run. The robot is activated without homing if it is down, and dehomed to
+                  rest first if it is homed.
                 </p>
                 <div className="flex justify-end gap-2.5">
                   <DialogClose asChild>

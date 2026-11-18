@@ -18,6 +18,7 @@ import {
   type GripperPreset,
   type TuningProfile,
 } from '@/api/tuning'
+import { gripperLabel, variantLabel } from '@/api/workcell'
 import { ErrorNote } from '@/components/ErrorNote'
 import { Button } from '@/components/ui/Button'
 import { Card, CardLabel } from '@/components/ui/Card'
@@ -63,7 +64,8 @@ export function Profiles({
   const gripperPresets = gripperPresetsOf(loaded.value)
   const busy = action.pending !== null
   // What needs the robot running: a switch, and a preset taken from what runs.
-  const runningWhy = blocked ?? (live ? null : 'Activate the robot to switch profiles or save what runs')
+  // Saving a preset takes what the controller runs; switching to one needs no robot, and the next Activate starts on it.
+  const runningWhy = blocked ?? (live ? null : 'Activate the robot to save what it runs')
   // A gripper preset is shared between controllers, so a profile it is in may be another controller's.
   const nameOf = (id: number) => {
     const found = loaded.value?.profiles.find((profile) => profile.id === id)
@@ -82,7 +84,8 @@ export function Profiles({
       const settings = await call(
         client.POST('/api/v1/tuning/profiles/{profile_id}/apply', { params: { path: { profile_id: profile.id } } })
       )
-      onApplied(settings as ControllerSettings)
+      // With the robot down nothing runs: the profile is kept for the next Activate.
+      if (settings !== null) onApplied(settings as ControllerSettings)
     })
   const patchProfile = (
     profile: TuningProfile,
@@ -129,8 +132,7 @@ export function Profiles({
         <div className="flex flex-col gap-1">
           <CardLabel>Profiles · {controllerLabel(controller)}</CardLabel>
           <p className="max-w-[100ch] text-sm leading-5 text-muted">
-            A profile pairs an arm preset with a gripper preset. Switch to one and the gains ramp there; the next
-            Activate starts on it. A preset is saved from what runs, and changing it changes every profile made with it.
+            Saved sets of gains to switch between. The next Activate starts on the one switched to last.
           </p>
         </div>
         <Dialog open={making} onOpenChange={setMaking}>
@@ -170,7 +172,7 @@ export function Profiles({
               armPresets={armPresets}
               gripperPresets={gripperPresets}
               busy={busy}
-              runningWhy={runningWhy}
+              runningWhy={blocked}
               switching={action.pending === `switch ${profile.id}`}
               onSwitch={() => void switchTo(profile)}
               onPatch={(body) => void patchProfile(profile, body)}
@@ -219,9 +221,9 @@ export function Profiles({
             <PresetRow
               key={preset.id}
               name={preset.name}
-              tag={preset.gripper}
+              tag={gripperLabel(preset.gripper)}
               line={gripperPresetLine(preset)}
-              unfit={preset.fits ? null : `No arm here carries a ${preset.gripper}`}
+              unfit={preset.fits ? null : `No arm here carries the ${gripperLabel(preset.gripper)}`}
               usedBy={preset.profiles.map(nameOf)}
               busy={busy}
               runningWhy={runningWhy}
@@ -511,7 +513,7 @@ function ArmDetail({ preset }: { preset: ArmPreset }) {
       {preset.arms.map((arm) => (
         <table key={`${arm.role} ${arm.variant}`} className="w-full max-w-md font-mono text-xs">
           <caption className="pb-1 text-left font-sans text-[11px] font-semibold text-muted">
-            {arm.role} {arm.variant}
+            {arm.role} {variantLabel(arm.variant)}
             {arm.tcp_max_mps !== null && arm.tcp_max_mps !== undefined && ` · tool ≤ ${gainText(arm.tcp_max_mps)} m/s`}
           </caption>
           <thead>

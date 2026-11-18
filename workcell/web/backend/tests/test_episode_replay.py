@@ -14,6 +14,8 @@ from anvil_web import app, config
 from anvil_web.drivers.episode_replay import hardware_warnings
 
 DRIVER = "/api/v1/driver"
+DRIVING = "/api/v1/driving"
+COMMAND = "/api/v1/policy/command"
 CHECK = "/api/v1/driver/replay-check"
 RECORDING = "/api/v1/recording"
 # How far the recorded move takes the first joint from the home pose: enough to see, safe anywhere near home.
@@ -53,7 +55,7 @@ def test_an_episode_replayed_by_its_joint_angles_holds_where_it_ended_and_anothe
     client: TestClient,
 ) -> None:
     _up_and_homed(client=client)
-    assert client.put(DRIVER, json={"name": "remote", "options": {"controller": "joint"}}).status_code == 200
+    assert client.put(DRIVING, json={"by": "policy"}).status_code == 200
     num_actuators = app.robot.layout.num_actuators
     q_rad = list(app.robot.snapshot().q[:num_actuators])
     q_rad[0] += STEP_RAD
@@ -64,16 +66,16 @@ def test_an_episode_replayed_by_its_joint_angles_holds_where_it_ended_and_anothe
         deadline_s = time.monotonic() + HOMING_TIMEOUT_S
         while abs(app.robot.snapshot().q[0] - q_rad[0]) > SETTLED_RAD:
             assert time.monotonic() < deadline_s, f"joint 1 at {app.robot.snapshot().q[0]}, sent {q_rad[0]}"
-            assert client.post(f"{DRIVER}/command", json=target).status_code == 204
+            assert client.post(COMMAND, json=target).status_code == 204
             time.sleep(POLL_S)
         held_until_s = time.monotonic() + HELD_ON_RECORD_S
         while time.monotonic() < held_until_s:
-            assert client.post(f"{DRIVER}/command", json=target).status_code == 204
+            assert client.post(COMMAND, json=target).status_code == 204
             time.sleep(POLL_S)
         ended.extend(app.robot.snapshot().q[:num_actuators])
 
     options = {"mode": "joint_angles", **_recorded(client=client, drive=move_and_hold)}
-    assert client.delete(DRIVER).status_code == 200
+    assert client.put(DRIVING, json={"by": "teleop"}).status_code == 200
     # Home again, so the replay has the move to make.
     assert client.post(f"{ROBOT}/home").status_code == 202
     wait_for_phase(client=client, phase="up")

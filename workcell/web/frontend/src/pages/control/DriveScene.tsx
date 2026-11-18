@@ -5,7 +5,6 @@ import type { KeyboardArm } from '@/api/teleop'
 import type { UrdfJoint } from '@/api/motors'
 import { Loading } from '@/components/Loading'
 import { Scene, type ArmLabel } from '@/pages/robot-info/scene'
-import { useViewFrames } from '@/pages/robot-info/useViewFrames'
 
 const DRIVEN = 0xff5b1a
 const IDLE = 0x8f8f8b
@@ -183,7 +182,6 @@ export default function DriveSceneView({
   const container = useRef<HTMLDivElement>(null)
   const scene = useRef<DriveScene | null>(null)
   const [loading, setLoading] = useState(true)
-  const frames = useViewFrames(scene)
   // What the scene reads from its callbacks, which outlive the render that made them.
   const latest = useRef({ q, arms, driven, onClick, onArm })
   useLayoutEffect(() => {
@@ -200,7 +198,6 @@ export default function DriveSceneView({
     )
     scene.current = built
     headingRef.current = () => built.heading()
-    built.showFrames(frames.current)
     built.load(urdf, joints, labels, () => setLoading(false))
     if (latest.current.q) built.pose(latest.current.q)
     built.show(latest.current.arms, latest.current.driven)
@@ -209,7 +206,7 @@ export default function DriveSceneView({
       built.dispose()
       scene.current = null
     }
-  }, [urdf, joints, labels, actuatorArm, headingRef, frames])
+  }, [urdf, joints, labels, actuatorArm, headingRef])
 
   useEffect(() => {
     if (q) scene.current?.pose(q)
@@ -217,7 +214,7 @@ export default function DriveSceneView({
 
   useEffect(() => {
     if (gizmoHost !== null) scene.current?.mountGizmo(gizmoHost)
-  }, [gizmoHost, urdf, joints, labels, actuatorArm, headingRef, frames])
+  }, [gizmoHost, urdf, joints, labels, actuatorArm, headingRef])
 
   useEffect(() => {
     scene.current?.show(arms, driven)

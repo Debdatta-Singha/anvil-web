@@ -29,14 +29,15 @@ Use the `with` blocks the quickstart uses: leaving them stops the loop and close
 
 ## The web app
 
-The web app serving these docs has an HTTP API at the same address, under `/api/v1/`, described by `/openapi.json`.
-Read it to see the state of the robot, its driver and the faults they report, such as whether the robot is up before a
-script brings it up. Ask before a call that changes anything.
+The web app serving these docs holds the robot while it is up, and this server's robot tools drive that robot through
+its HTTP API, under `/api/v1/`, described by `/openapi.json`. A script that brings the robot up itself needs it
+brought down there first. A program that cannot import `anvil`, such as a policy server, drives the arms through the
+web app: `how-to/deploy-a-policy/index.md` says how, deltas included.
 
 ## Rules
 
-- **Sim first.** Run a new script against the sim before real drives. Ask before running anything that moves a real
-  arm, and say what it will do.
+- **Sim first.** Run a new script against the sim before real drives. On real drives, say what a script will do
+  before running it.
 - **One owner of the robot.** The web app holds the drives while its robot is up. Bring it down there before a script
   brings the robot up, so two programs never drive the same arm.
 - **Keyword arguments**, as the SDK's own examples call it: `hw.enable()`, `Runtime(hw=hw, controllers=[...])`.

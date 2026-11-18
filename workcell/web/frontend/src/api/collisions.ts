@@ -14,7 +14,7 @@ export const ACTIONS: { value: CollisionAction; label: string; help: string }[] 
   {
     value: 'hold',
     label: 'Hold',
-    help: 'Holds the arms short; the driver stays attached, and driving back out is let through at once.',
+    help: 'Holds the arms short; control stays on, and driving back out is let through at once.',
   },
   {
     value: 'warn',

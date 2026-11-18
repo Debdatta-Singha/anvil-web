@@ -193,3 +193,15 @@ export function simCameras(links: string[]): CameraConfig[] {
   const picks = initialPicks([], [], links).map((pick) => ({ ...pick, included: true }))
   return camerasOf(picks, () => defaultMode([]))
 }
+
+/**
+ * What a pick is streamed by, live: one the workcell saved by the name it saved it under, which opens the workcell's
+ * cameras rather than holding its device apart from them; any other device on this box by its path; `null` for a
+ * device not plugged in, or a link the sim renders only once it is saved.
+ */
+export function streamOf(pick: CameraPick, initial: CameraPick[]): string | null {
+  if (pick.device !== '' && !pick.plugged) return null
+  const saved = initial.find((was) => was.key === pick.key && was.included)
+  if (saved !== undefined) return saved.name
+  return pick.device !== '' ? pick.device : null
+}

@@ -3,6 +3,7 @@ import { useCallback } from 'react'
 import { call, client } from '@/api/client'
 import { ErrorNote } from '@/components/ErrorNote'
 import { Card, CardLabel } from '@/components/ui/Card'
+import { InfoTip } from '@/components/ui/InfoTip'
 import { Switch } from '@/components/ui/Switch'
 import { useAction } from '@/lib/useAction'
 
@@ -35,11 +36,11 @@ export function Startup() {
               {strict ? 'On: the robot starts only when all of it is there' : 'Off: the robot starts with what answers'}
             </span>
             <p className="max-w-150 text-sm leading-5 text-muted">
-              On, Activate stops when part of the robot does not answer: a motor, a CAN link that will not open, a drive
-              that will not enable, or a camera that will not open. Off, it brings the robot up without that part: a
-              missing motor or arm is left disabled and reports no reply, a camera that will not open is left out, and
-              each part it started without shows as a warning on the Control tile. Either way, Activate refuses a robot
-              that is not the one configured, such as a motor of the wrong model.
+              On, Activate stops if a motor, CAN link or camera does not answer. Off, the robot comes up without it, and
+              the Control tile says what is missing.{' '}
+              <InfoTip>
+                Either way, Activate refuses a robot that is not the one configured, such as a motor of the wrong model.
+              </InfoTip>
             </p>
           </div>
           <Switch

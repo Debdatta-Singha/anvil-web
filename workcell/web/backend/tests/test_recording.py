@@ -1,5 +1,6 @@
 """The cameras and a recording over HTTP, in the sim, with the robot's own camera links rendered."""
 
+import base64
 import json
 import time
 from datetime import datetime
@@ -38,6 +39,9 @@ CLOSE_S = 1.0
 CLIENT = "act-checkpoint-7"
 # Why the operator says the episode failed.
 NOTE = "dropped the cube"
+# A sensor of the customer's own, and the JSON Schema its readings follow.
+FORCE_TOPIC = "/wrist/force"
+FORCE_SCHEMA = {"type": "object", "properties": {"f_n": {"type": "number"}}}
 
 
 def test_a_recording_needs_the_robot_up(client: TestClient) -> None:
@@ -127,6 +131,7 @@ def test_the_cameras_stream_and_an_episode_records_them(client: TestClient, monk
     assert client.post(f"{ROBOT}/home").status_code == 202
     wait_for_phase(client=client, phase="up")
 
+    _declare_own_channel(client=client)
     assert client.post("/api/v1/recording", json={"task": "a test"}).status_code == 202
     deadline_s = time.monotonic() + HOMING_TIMEOUT_S
     while not (status := client.get("/api/v1/recording").json())["recording"]:
@@ -137,11 +142,13 @@ def test_the_cameras_stream_and_an_episode_records_them(client: TestClient, monk
     episode_url = f"/api/v1/episodes/{status['session']}/{int(episode.stem)}"
     _check_refused_while_recording(client=client, episode_url=episode_url)
     _drive_then_estop(client=client)
+    logged_ns = _log_on_own_channel(client=client)
     stopped = client.request("DELETE", "/api/v1/recording", json={"discard": False, "outcome": "failure", "note": NOTE})
     assert stopped.status_code == 200, stopped.text
     assert stopped.json()["messages_written"] > 0
     assert episode.is_file()
     _check_said(episode=episode)
+    _check_own_channel(episode=episode, logged_ns=logged_ns)
     assert [
         (one["name"], one["episodes"], one["pinned"], one["task"]) for one in client.get("/api/v1/sessions").json()
     ] == [(status["session"], 1, True, "a test")], "a recording naming no session goes into a new one, pinned"
@@ -149,7 +156,7 @@ def test_the_cameras_stream_and_an_episode_records_them(client: TestClient, monk
     assert client.get(f"{episode_url}.mcap").content == episode.read_bytes()
     _check_inspect(client=client, episode_url=episode_url)
     said = _check_annotated(client=client, episode_url=episode_url)
-    _check_compressed(client=client, episode_url=episode_url, said=said)
+    _check_compressed(client=client, episode=episode, episode_url=episode_url, said=said)
 
     assert client.get(f"/api/v1/cameras/{CAMERA_LINKS[0]}/frame").content.startswith(JPEG_START)
     with client.websocket_connect("/api/v1/cameras/stream") as camera_socket:
@@ -184,10 +191,11 @@ def _check_closed_unwatched(client: TestClient) -> None:
 
 
 def _drive_then_estop(client: TestClient) -> None:
-    """A remote client naming itself drives the episode being recorded, which counts as it goes, then the e-stop and
-    the release."""
-    attached = client.put("/api/v1/driver", json={"name": "remote", "options": {"client": CLIENT}})
-    assert attached.status_code == 200, attached.text
+    """A policy naming itself is handed the arms in the episode being recorded, which counts as it goes, then the
+    e-stop and the release."""
+    assert client.put("/api/v1/policy", json={"client": CLIENT}).status_code == 204
+    handed = client.put("/api/v1/driving", json={"by": "policy"})
+    assert handed.status_code == 200, handed.text
     time.sleep(RECORD_S)
     live = client.get("/api/v1/recording").json()
     assert live["can_good_pct"] is not None, live
@@ -197,8 +205,9 @@ def _drive_then_estop(client: TestClient) -> None:
 
 
 def _check_said(episode: Path) -> None:
-    """The web app's own events, in order: nobody driving as the episode opened, the remote client by name, the e-stop,
-    and the release, which drops the driver; and how the operator said it went."""
+    """The web app's own events, in order: no driver and an unnamed policy as the episode opened, the operator
+    driving, the policy by name and handed the arms, the e-stop, and the release, which hands them back; and how the
+    operator said it went."""
     with episode.open("rb") as stream:
         reader = make_reader(stream, decoder_factories=[DecoderFactory()])
         said = [
@@ -208,16 +217,69 @@ def _check_said(episode: Path) -> None:
         ]
         outcome = {record.name: record.metadata for record in reader.iter_metadata()}["anvil.outcome"]
     assert outcome == {"outcome": "failure", "note": NOTE}
-    drivers = [
-        (kind, fields.get("driver"), json.loads(fields.get("options", "{}")).get("client")) for kind, fields in said
-    ]
+    named = {"driver": "driver", "policy": "client", "driving": "by"}
+    drivers = [(kind, fields.get(named.get(kind, ""))) for kind, fields in said]
     assert drivers == [
-        ("driver", "none", None),
-        ("driver", "remote", CLIENT),
-        ("estop", None, None),
-        ("driver", "none", None),
-        ("estop.released", None, None),
+        ("driver", "none"),
+        ("policy", ""),
+        ("driving", "teleop"),
+        ("policy", CLIENT),
+        ("driving", "policy"),
+        ("estop", None),
+        ("driving", "teleop"),
+        ("estop.released", None),
     ], said
+
+
+def _b64(data: bytes) -> str:
+    return base64.b64encode(data).decode()
+
+
+def _declare_own_channel(client: TestClient) -> None:
+    """A sensor's channel, declared before any episode: one the SDK would refuse is refused, and nothing is posted on a
+    topic never declared."""
+    refused = client.put("/api/v1/recording/channels", json={"topic": FORCE_TOPIC, "message_encoding": "protobuf"})
+    assert (refused.status_code, refused.json()["code"]) == (422, "refused"), refused.text
+    unknown = client.post("/api/v1/recording/messages", json={"messages": [{"topic": "/nowhere", "data": _b64(b"{}")}]})
+    assert (unknown.status_code, unknown.json()["code"]) == (422, "undeclared"), unknown.text
+    schema = {"name": "WristForce", "encoding": "jsonschema", "data": _b64(json.dumps(FORCE_SCHEMA).encode())}
+    channel = {"topic": FORCE_TOPIC, "message_encoding": "json", "schema": schema}
+    declared = client.put("/api/v1/recording/channels", json=channel)
+    assert declared.status_code == 204, declared.text
+    assert channel in client.get("/api/v1/recording/channels").json()
+
+
+def _log_on_own_channel(client: TestClient) -> int:
+    """Two readings on the sensor's channel, one at the stamp it was taken, one at the web app's; and the channel, which
+    the episode now has, refused redeclared otherwise. Returns the first's stamp."""
+    taken_ns = time.monotonic_ns()
+    readings = [
+        {"topic": FORCE_TOPIC, "data": _b64(b'{"f_n": 1.5}'), "t_ns": taken_ns},
+        {"topic": FORCE_TOPIC, "data": _b64(b'{"f_n": 2.5}')},
+    ]
+    posted = client.post("/api/v1/recording/messages", json={"messages": readings})
+    assert posted.status_code == 204, posted.text
+    otherwise = client.put("/api/v1/recording/channels", json={"topic": FORCE_TOPIC, "message_encoding": "msgpack"})
+    assert (otherwise.status_code, otherwise.json()["code"]) == (422, "refused"), otherwise.text
+    assert "declared in this episode already" in otherwise.json()["message"]
+    return taken_ns
+
+
+def _check_own_channel(episode: Path, logged_ns: int) -> None:
+    """The sensor's channel is in the episode with its schema, its readings in order, the first at its own stamp."""
+    with episode.open("rb") as stream:
+        reader = make_reader(stream)
+        offset_ns = int(
+            {record.name: record.metadata for record in reader.iter_metadata()}["anvil.episode"][
+                "wall_minus_monotonic_ns"
+            ]
+        )
+        logged = list(reader.iter_messages(topics=[FORCE_TOPIC]))
+    assert [json.loads(message.data) for _schema, _channel, message in logged] == [{"f_n": 1.5}, {"f_n": 2.5}]
+    schema, channel, first = logged[0]
+    assert (channel.message_encoding, schema.name, schema.encoding) == ("json", "WristForce", "jsonschema")
+    assert json.loads(schema.data) == FORCE_SCHEMA
+    assert first.log_time - offset_ns == logged_ns
 
 
 def _check_listed(client: TestClient, episode: Path, messages_written: int) -> None:
@@ -277,18 +339,28 @@ def _check_annotated(client: TestClient, episode_url: str) -> list[dict]:
     return said
 
 
-def _check_compressed(client: TestClient, episode_url: str, said: list[dict]) -> None:
-    """Compressing the episode replaces it with a smaller file the list says is compressed, whose frames still come
-    back as JPEGs and which still says what was `said` about it."""
+def _camera_bytes(episode: Path) -> int:
+    """What the episode's cameras take: their messages' bytes, the rest of the file, its state and indexes, aside."""
+    with episode.open("rb") as stream:
+        messages = make_reader(stream).iter_messages()
+        return sum(len(message.data) for _schema, channel, message in messages if channel.topic.startswith("/camera/"))
+
+
+def _check_compressed(client: TestClient, episode: Path, episode_url: str, said: list[dict]) -> None:
+    """Compressing the episode replaces its cameras' frames with smaller video the list says is compressed, whose frames
+    still come back as JPEGs and which still says what was `said` about it. The cameras alone are weighed: a second of
+    them is a few kilobytes of a file of megabytes, so the whole file's size is the container's as much as theirs."""
     [recorded] = client.get("/api/v1/episodes").json()
     assert not recorded["compressed"], recorded
+    frames_bytes = _camera_bytes(episode=episode)
     assert client.post(f"{episode_url}/compress").status_code == 202
     deadline_s = time.monotonic() + HOMING_TIMEOUT_S
     # Done once the worker has let go of it too: the file is renamed into place a moment before the worker says so.
     while not (listed := client.get("/api/v1/episodes").json()[0])["compressed"] or listed["compressing"]:
         assert time.monotonic() < deadline_s, f"never compressed: {client.get('/api/v1/events').json()[-3:]}"
         time.sleep(POLL_S)
-    assert listed["size_bytes"] < recorded["size_bytes"], (listed, recorded)
+    video_bytes = _camera_bytes(episode=episode)
+    assert 0 < video_bytes < frames_bytes, (video_bytes, frames_bytes)
     assert listed["recorded_at"] == recorded["recorded_at"], "compressing moves when the file was written, not this"
     for t_s in (0.5, 99):
         compressed_frame = client.get(f"{episode_url}/inspect/frame", params={"camera": CAMERA_LINKS[0], "t_s": t_s})

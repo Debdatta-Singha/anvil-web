@@ -10,8 +10,8 @@ import { useAction } from '@/lib/useAction'
 import { cn } from '@/lib/utils'
 
 import { useLoaded } from '../robot-info/data'
-import { NO_FRAMES, type ViewFrames } from '../robot-info/frames'
-import { FRAMES, frustumCameras, OVERLAYS, patchFrame, type Overlay } from '../robot-info/layers'
+import { FramePicker } from '../robot-info/FramePicker'
+import { frustumCameras, OVERLAYS, type Overlay } from '../robot-info/layers'
 import { TINT_LABELS, type Tint } from '../robot-info/tint'
 
 const loadPreferences = () => call(client.GET('/api/v1/preferences'))
@@ -35,22 +35,9 @@ const TINT_HELP: Record<Tint, string> = {
 const OVERLAY_HELP: Record<Overlay, string> = {
   view_target_ghost:
     'A translucent copy of the arms where the active controller tells them to go. Where it parts from the robot, the arms lag their command.',
-  view_clamp_flash:
-    'Each joint glows orange while a guard or its joint limit holds back what the controller asked of it, and fades out once it lets go: why an arm sticks.',
+  view_clamp_flash: 'A joint glows orange while a limit holds it back: why an arm sticks.',
   view_gripper_trails: 'A fading line behind each gripper, through where it has been over the last 3 seconds.',
-  view_reach_envelope:
-    'Dots on the outer surface of the space each follower’s gripper can reach within its joint limits, worked out once for the arm and stood where the workcell places it. Dots inside a keep-out box are hidden, so the space left to work in shows.',
-}
-
-// What each kind of frame is, at more length than the 3D view's own panel has room for.
-const FRAME_HELP: Record<keyof ViewFrames, string> = {
-  world:
-    'The frame every Cartesian target, IK goal and collision gap is given in, at the URDF’s root. The gizmo in the corner of each 3D view shows it too, and turns the view to look along an axis when one is tapped.',
-  units:
-    'Where each unit, the torso or a single arm on its plate, stands as Placement mounts it. At a mount turned no way it lies square with the world.',
-  arms: 'The link each arm’s first joint turns on, which need not lie square with the unit it stands on.',
-  links: 'A small frame at every link of the URDF, fixed ones such as the tool frame and the camera links among them.',
-  names: 'Each drawn frame’s link name beside it, as the URDF names it.',
+  view_reach_envelope: 'Dots on the edge of where each gripper can reach, minus any keep-out box.',
 }
 
 /** What the page's 3D views draw: over the robot on Robot info, and an episode's recorded pose in Inspect. */
@@ -59,7 +46,6 @@ export function View3d() {
   const action = useAction()
   const tint = preferences.value?.view_tint ?? 'off'
   const frustums = preferences.value?.view_frustums ?? {}
-  const frames = preferences.value?.view_frames ?? NO_FRAMES
   const cameras = frustumCameras(useHealth().glance.saved)
   const replay = preferences.value?.view_episode_replay_3d ?? true
   const { reload } = preferences
@@ -79,11 +65,6 @@ export function View3d() {
   const setFrustum = (camera: string, next: boolean) =>
     action.run(`frustum:${camera}`, async () => {
       await call(client.PATCH('/api/v1/preferences', { body: { view_frustums: { [camera]: next } } }))
-      reload()
-    })
-  const setFrame = (key: keyof ViewFrames, next: boolean) =>
-    action.run(`frames:${key}`, async () => {
-      await patchFrame(key, next)
       reload()
     })
   const disabled = preferences.value === undefined || action.pending !== null
@@ -144,39 +125,15 @@ export function View3d() {
           </div>
         ))}
       </Card>
-      <Card className="gap-0 p-0">
-        <div className="flex flex-col gap-1 px-5 pt-5 pb-3">
-          <CardLabel>Coordinate frames</CardLabel>
-          <p className="max-w-150 text-sm leading-5 text-muted">
-            Axes drawn in every 3D view, red x, green y and blue z, each kind on its own, faint where the robot hides
-            them.
-          </p>
-        </div>
-        {FRAMES.map(({ key, label, icon: Icon }) => (
-          <div key={key} className="flex items-start gap-4 border-t border-line p-5">
-            <span className="flex size-9 shrink-0 items-center justify-center rounded-md bg-surface text-ink-2">
-              <Icon className="size-4.5" />
-            </span>
-            <div className="flex min-w-0 flex-1 flex-col gap-1">
-              <span className="font-semibold">{label}</span>
-              <p className="max-w-150 text-sm leading-5 text-muted">{FRAME_HELP[key]}</p>
-            </div>
-            <Switch
-              checked={frames[key]}
-              disabled={disabled}
-              onCheckedChange={(next) => void setFrame(key, next)}
-              aria-label={label}
-            />
-          </div>
-        ))}
+      <Card className="gap-3">
+        <CardLabel>Coordinate frames</CardLabel>
+        <FramePicker />
       </Card>
       <Card className="gap-0 p-0">
         <div className="flex flex-col gap-1 px-5 pt-5 pb-3">
           <CardLabel>Camera views</CardLabel>
           <p className="max-w-150 text-sm leading-5 text-muted">
-            What each camera on a robot link sees, as a pyramid from its lens at its lens&rsquo;s field of view, with
-            its live image a few times a second at the far end. A camera whose view is shown is opened while the 3D view
-            is; one turned off is neither opened nor fetched for it.
+            What each camera on the robot sees, drawn as a pyramid with its live image at the end.
           </p>
         </div>
         {cameras.length === 0 && (

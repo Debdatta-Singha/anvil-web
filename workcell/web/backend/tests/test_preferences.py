@@ -156,13 +156,16 @@ def test_a_field_this_release_cannot_read_or_does_not_know_is_kept_through_a_sav
 
 def changed_preferences() -> config.Preferences:
     """Preferences with each thing an operator chooses chosen, every value one a default is unlikely ever to become: a
-    driver and its options, where episodes go and the session pinned, the setup guide's progress, the Quest's
-    configuration and the keyboard's each edited, the force feedback turned on, the robot's start and limits, a
-    collision rule and a keep-out box's, a slower gain slew, a tuning profile, an annotation, the alpha features, a
-    glove's calibration, the 3D view's overlays and camera views, the cameras kept to the box, the health window and the
+    driver and its options, who drives and DAgger with a policy, where episodes go and the session pinned, the setup
+    guide's progress, the Quest's configuration, its axis locks among it, and the keyboard's each edited, the force
+    feedback turned on, the motor protection's levels changed, the robot's start and limits, a collision rule and a
+    keep-out box's, a slower gain slew, a tuning profile, an annotation, the alpha features, a glove's calibration, the
+    3D view's overlays, coordinate frames and camera views, the cameras kept to the box, the health window and the
     sim's scene. A version 5 file holds the first of those, up to the annotation."""
     quest_config = anvil.apps.QuestConfig.shipped(family="openyam")
     quest_config.position_scale = 1.7
+    quest_config.axis_lock = ["world:z", "gripper:z"]
+    quest_config.bind(button="right_a", action=anvil.apps.QuestAction.toggle_axis_lock(arms="left"))
     keyboard_config = anvil.apps.KeyboardConfig()
     keyboard_config.speed_mps = 0.17
     shipped_quest = json.loads(anvil.apps.QuestConfig.shipped(family="openyam").to_json())
@@ -170,6 +173,8 @@ def changed_preferences() -> config.Preferences:
     return config.Preferences(
         driver="quest",
         options={"arm": "left"},
+        drives=config.Drives.BOTH,
+        dagger=True,
         episodes_root=Path("/data/anvil-episodes"),
         pinned_session="picks",
         setup_guide=config.SetupGuide(completed=["arms", "cameras"]),
@@ -178,6 +183,10 @@ def changed_preferences() -> config.Preferences:
         },
         keyboard_config=config.differences(shipped=shipped_keyboard, kept=json.loads(keyboard_config.to_json())),
         force_feedback={"enabled": True},
+        motor_protection={
+            "temperature": {"levels": [{"below_cutoff_c": 12.5, "action": "disable"}], "clear_c": 7.5},
+            "torque": {"levels": [{"share": 0.45, "for_s": 1.5, "action": "park"}], "clear_share": 0.1},
+        },
         strict_start=True,
         position_limits=False,
         self_collision=config.CollisionRule(action=config.CollisionAction.WARN, margin_m=0.03),
@@ -215,6 +224,9 @@ def changed_preferences() -> config.Preferences:
         view_reach_envelope=True,
         view_tint=config.Tint.TEMPERATURE,
         view_frustums={"head": False},
+        view_frames=config.ViewFrames(
+            preset=config.FramePreset.CUSTOM, custom=["left_tcp", "world"], names=True, name_size_px=14
+        ),
         cameras_on_box_only=True,
         health_window=config.HealthWindow.LAST_10_S,
         sim_scene="fruit_bowl",
@@ -245,6 +257,15 @@ def test_every_preferences_file_a_release_saved_reads_as_it_was_saved() -> None:
         config.update_preferences(change=lambda preferences: preferences)
         resaved = json.loads(config.PREFERENCES_PATH.read_text())
         assert {"view_target_ghost", "port", "sim"}.isdisjoint(resaved), f"{saved.name}'s defaults stayed"
+
+
+def test_a_quest_button_that_carried_its_axis_lock_reads_as_the_arms_lock() -> None:
+    """Version 1 kept the lock on the button; version 2 keeps it as the arm's, so it survives the button rebound."""
+    config.PREFERENCES_PATH.parent.mkdir(parents=True, exist_ok=True)
+    bindings = {"right_a": "toggle_axis_lock:right:world:x"}
+    config.PREFERENCES_PATH.write_text(json.dumps({"version": 1, "quest_configs": {"openyam": {"bindings": bindings}}}))
+    kept = config.load_preferences().quest_configs["openyam"]
+    assert (kept["bindings"]["right_a"], kept["axis_lock"]) == ("toggle_axis_lock:right", ["gripper:z", "world:x"])
 
 
 def _shape(text: str) -> dict[str, object]:

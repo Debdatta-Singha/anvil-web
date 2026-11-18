@@ -11,9 +11,9 @@ the requests queue as the action's name. The backend does those on the routes' o
 
 from typing import Any, Protocol
 
-from . import episode_replay, floating, keyboard, leader_follower, quest, remote
+from . import episode_replay, floating, keyboard, leader_follower, quest
 
-DRIVERS = {module.NAME: module for module in (quest, leader_follower, remote, episode_replay, keyboard, floating)}
+DRIVERS = {module.NAME: module for module in (quest, leader_follower, episode_replay, keyboard, floating)}
 
 
 class Driver(Protocol):
@@ -26,7 +26,8 @@ class Driver(Protocol):
         """Stops driving and hands the arms to `joint`."""
 
     def pause(self) -> None:
-        """Stops sending commands until `resume`, while something else moves the arms; returns once none will go."""
+        """Stops sending commands until `resume`, while something else moves the arms, a motion or the policy
+        handed them; returns once none will go. A driver reading a device goes on reading it."""
 
     def resume(self) -> None: ...
 

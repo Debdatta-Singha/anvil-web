@@ -133,8 +133,7 @@ export function QuestHaptics({
       <div className="flex flex-col gap-1">
         <CardLabel>Haptics</CardLabel>
         <p className="text-[13px] leading-[18px] text-muted">
-          Each cue plays a burst of pulses; one that lasts plays it again at its repeat for as long as it lasts. Open a
-          cue to set the two controllers apart. The headset's streamer must be 1.3.0 or newer to feel any of these.
+          What the controllers feel, and when. Needs streamer 1.3.0 or newer.
         </p>
       </div>
       <div
@@ -212,7 +211,9 @@ export function QuestHaptics({
         })}
       </div>
       {!attached && (
-        <p className="text-[13px] leading-[18px] text-muted">Attach the Quest driver to feel a cue from here.</p>
+        <p className="text-[13px] leading-[18px] text-muted">
+          Turn on Quest teleop, with Activate, to feel a cue from here.
+        </p>
       )}
     </Card>
   )

@@ -18,7 +18,8 @@ from anvil_web import app, config, robot
 
 # How near the last home row a finished homing leaves the arms, as the gate holds it.
 AT_HOME_RAD = 0.02
-DRIVER = "/api/v1/driver"
+DRIVING = "/api/v1/driving"
+COMMAND = "/api/v1/policy/command"
 SIM = "/api/v1/robot/sim"
 # The openyam's wrist pitch, which folded to its stop from home puts the hand into link 2.
 WRIST_ACTUATOR = 3
@@ -209,7 +210,8 @@ def test_the_sim_is_switched_only_while_down_and_the_hardware_leaves_no_world_be
 
 def test_a_scene_chosen_while_up_is_the_one_the_next_activate_stands_the_robot_in(client: TestClient) -> None:
     """The sim offers its scenes but the stands' own, and a preference names one, refused where the sim has none of the
-    name. Chosen while the robot is up, it leaves the world it runs in alone; the next Activate stands it in the new."""
+    name. Chosen while the robot is up, it leaves the world it runs in alone; the next Activate stands it in the new.
+    Chosen while it is down, the world is the new one at once."""
     scenes = client.get(f"{SIM}/scenes").json()
     assert "fruit_bowl" in scenes, scenes
     assert "lift" not in scenes, scenes
@@ -225,6 +227,11 @@ def test_a_scene_chosen_while_up_is_the_one_the_next_activate_stands_the_robot_i
     wait_for_phase(client=client, phase="down")
     assert client.post(ROBOT).status_code == 200
     config.SIM_WORLD.world(robot=robot.load_workcell().robot).place(body="apple", position_m=[0.48, 0.0, 0.5])
+    assert client.request("DELETE", ROBOT, json={"dehome": False}).status_code == 202
+    wait_for_phase(client=client, phase="down")
+    assert client.patch("/api/v1/preferences", json={"sim_scene": None}).status_code == 200
+    with pytest.raises(anvil.OperationError, match="apple"):
+        config.SIM_WORLD.world(robot=robot.load_workcell().robot).place(body="apple", position_m=[0.48, 0.0, 0.5])
 
 
 def test_the_estop_freezes_a_homing_run_where_it_is_and_release_goes_on_from_there(client: TestClient) -> None:
@@ -345,7 +352,7 @@ def test_a_driver_sending_an_arm_into_itself_is_held_short_and_drives_back_out(c
     # Held only once homed: the test is about driving an arm into itself, not homing with the hold on.
     within_arm = {"within_arm_collision": {"action": "hold"}}
     assert client.patch("/api/v1/preferences", json=within_arm).status_code == 200
-    assert client.put(DRIVER, json={"name": "remote", "options": {"controller": "joint"}}).status_code == 200
+    assert client.put(DRIVING, json={"by": "policy"}).status_code == 200
     # The event log is the process's, so it holds what tests before this one on the same worker posted.
     since_ns = time.monotonic_ns()
     num_actuators = app.robot.layout.num_actuators
@@ -376,7 +383,7 @@ def test_a_driver_sending_an_arm_into_itself_is_held_short_and_drives_back_out(c
         driving=pushing,
     )
     assert all(holds), f"the hold let go {holds.count(False)} times of {len(holds)} looks while pushed"
-    assert app.robot.driver is not None, "the driver stays attached"
+    assert client.get("/api/v1/policy").json()["driving"] == "policy", "the policy keeps the arms"
     # The arm coasts on a little past the targets the stop holds it to, and settles back to them, short of touching.
     clearance = anvil.workcell.Clearance(robot=app.robot.robot_config)
     deadline_s = time.monotonic() + HOMING_TIMEOUT_S
@@ -435,7 +442,7 @@ def test_a_homing_run_into_a_keep_out_box_stops_short_and_the_robot_stays_up(cli
     while not client.get(ROBOT).json()["keep_out"]:
         assert time.monotonic() < deadline_s, "the page was never told how near the box stands"
         time.sleep(POLL_S)
-    assert client.put(DRIVER, json={"name": "remote", "options": {"controller": "joint"}}).status_code == 200
+    assert client.put(DRIVING, json={"by": "policy"}).status_code == 200
     _drive(
         client=client,
         q=homed,
@@ -444,7 +451,7 @@ def test_a_homing_run_into_a_keep_out_box_stops_short_and_the_robot_stays_up(cli
         driving=lambda: app.robot.snapshot().q[BASE_ACTUATOR] < homed[BASE_ACTUATOR] + SWING_RAD - BACK_OUT_RAD,
     )
     assert not app.robot.collision_stop.holding(), "swinging away from the post is never held"
-    assert client.delete(DRIVER).status_code == 200
+    assert client.put(DRIVING, json={"by": "teleop"}).status_code == 200
 
     assert client.post(f"{ROBOT}/rehome").status_code == 202
     wait_for_phase(client=client, phase="up")
@@ -523,7 +530,7 @@ def test_a_box_that_warns_lets_the_arm_through_and_one_that_holds_stops_it(clien
     tip = robot_config.chains()[0].fk(q=[swung[actuator] for actuator in arm.chain_actuators]).position
     post = {"name": "post", "center_m": list(tip), "size_m": [POST_SIZE_M] * 3}
     _put_boxes(client=client, boxes=[{**post, "rule": {"action": "warn"}}])
-    assert client.put(DRIVER, json={"name": "remote", "options": {"controller": "joint"}}).status_code == 200
+    assert client.put(DRIVING, json={"by": "policy"}).status_code == 200
     _drive(
         client=client,
         q=homed,
@@ -597,5 +604,5 @@ def _drive(client: TestClient, q: list[float], actuator: int, goal_rad: float, d
         assert time.monotonic() < deadline_s, f"still driving at {app.robot.snapshot().q[: len(q)]}"
         left_rad = goal_rad - target[actuator]
         target[actuator] += math.copysign(min(DRIVE_RAD_S * POLL_S, abs(left_rad)), left_rad)
-        client.post(f"{DRIVER}/command", json={"controller": "joint", "q_rad": target, "grips": [{"opening_m": 0.0}]})
+        client.post(COMMAND, json={"controller": "joint", "q_rad": target, "grips": [{"opening_m": 0.0}]})
         time.sleep(POLL_S)

@@ -1,21 +1,12 @@
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
-import { Bell, CircleAlert, CircleCheck, EyeOff, TriangleAlert, X } from 'lucide-react'
+import { Bell, CircleAlert, CircleCheck, TriangleAlert, X } from 'lucide-react'
 import { useEffect } from 'react'
 import { useNavigate } from 'react-router'
 
 import { cn } from '@/lib/utils'
 
 import { useHealth } from './context'
-import {
-  clearAll,
-  clearNotice,
-  dismissToast,
-  hideStrip,
-  markAllRead,
-  TOAST_MS,
-  useNotices,
-  type Notice,
-} from './notifications'
+import { clearAll, clearNotice, dismissToast, markAllRead, TOAST_MS, useNotices, type Notice } from './notifications'
 
 function ToneIcon({ tone }: { tone: Notice['tone'] }) {
   return tone === 'bad' ? (
@@ -39,7 +30,7 @@ function when(at: Date): string {
   return at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
 }
 
-/** A notice as it pops up, bottom right, fading on its own: what lasts stays on the status strip and in the bell. */
+/** A notice as it pops up, bottom right, fading on its own: every one stays in the bell. */
 function Toast({ notice }: { notice: Notice }) {
   const follow = useFollow()
   useEffect(() => {
@@ -179,67 +170,5 @@ export function NoticeBell() {
         </DropdownMenu.Content>
       </DropdownMenu.Portal>
     </DropdownMenu.Root>
-  )
-}
-
-// The strip says this many problems by name; the rest it counts.
-const STRIP_NAMED = 4
-
-/**
- * What is off-nominal now, atop every page's content, one line: each problem in a few words, opening its details, red
- * where one is, else amber. In the content rather than above the bar, so the bar's controls never move for it. Hidden, it stays away until a problem comes up again or worsens; the tiles and the bell
- * still say it.
- */
-export function StatusStrip() {
-  const follow = useFollow()
-  const shown = useNotices().filter((notice) => notice.condition && notice.clearedAt === null && !notice.hidden)
-  if (shown.length === 0) return null
-  const bad = shown.some((notice) => notice.tone === 'bad')
-  const rest = shown.slice(STRIP_NAMED)
-  return (
-    <div
-      role="status"
-      aria-label="Off-nominal"
-      className={cn(
-        'flex h-10 shrink-0 items-center gap-2 overflow-hidden rounded-lg border px-3',
-        bad ? 'border-bad-line bg-bad-bg' : 'border-warn/30 bg-warn-bg'
-      )}
-    >
-      {bad ? (
-        <CircleAlert className="size-4 shrink-0 text-bad" />
-      ) : (
-        <TriangleAlert className="size-4 shrink-0 text-warn" />
-      )}
-      <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
-        {shown.slice(0, STRIP_NAMED).map((notice) => (
-          <button
-            key={notice.key}
-            type="button"
-            title={notice.detail ?? notice.text}
-            onClick={() => follow(notice)}
-            className={cn(
-              'h-7 shrink-0 cursor-pointer truncate rounded-full border bg-card px-3 text-[13px] font-medium hover:bg-surface',
-              notice.tone === 'bad' ? 'border-bad-line text-bad-ink' : 'border-warn/30 text-warn'
-            )}
-          >
-            {notice.text}
-          </button>
-        ))}
-        {rest.length > 0 && (
-          <span className="shrink-0 text-[13px] text-muted" title={rest.map((notice) => notice.text).join('\n')}>
-            +{rest.length} more
-          </span>
-        )}
-      </div>
-      <button
-        type="button"
-        onClick={hideStrip}
-        title="Hide until something else comes up"
-        className="flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-sm px-2 text-[13px] text-muted hover:bg-card hover:text-ink"
-      >
-        <EyeOff className="size-3.5" />
-        Hide
-      </button>
-    </div>
   )
 }

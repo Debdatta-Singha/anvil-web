@@ -65,7 +65,7 @@ class Compressor:
         if self._recording.recording or self._recording.starting:
             return "an episode is being recorded"
         if self._robot.driver is not None:
-            return "a driver is attached"
+            return "the arms are being controlled"
         if (phase := self._robot.phase) in MOVING:
             return f"the robot is {phase}"
         if self._zeroing.running:

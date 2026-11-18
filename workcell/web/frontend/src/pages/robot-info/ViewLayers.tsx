@@ -10,8 +10,9 @@ import { Switch } from '@/components/ui/Switch'
 import { useAction } from '@/lib/useAction'
 import { cn } from '@/lib/utils'
 
-import { NO_FRAMES } from './frames'
-import { FRAMES, OVERLAYS, patchFrame, TINT_BLURBS, TINT_SHORT } from './layers'
+import { FramePicker } from './FramePicker'
+import { framesDrawn, NO_FRAMES } from './frames'
+import { OVERLAYS, TINT_BLURBS, TINT_SHORT } from './layers'
 import type { Tint } from './tint'
 
 const patch = (body: Partial<Schemas['Preferences']>) => call(client.PATCH('/api/v1/preferences', { body }))
@@ -35,10 +36,10 @@ export function ViewLayers({
   const frames = preferences?.view_frames ?? NO_FRAMES
   const shown =
     OVERLAYS.filter(({ key }) => preferences?.[key] === true).length +
-    FRAMES.filter(({ key }) => frames[key]).length +
+    (framesDrawn(frames) ? 1 : 0) +
     (tint === 'off' ? 0 : 1) +
     cameras.filter((camera) => frustums[camera] !== false).length
-  const total = OVERLAYS.length + FRAMES.length + 1 + cameras.length
+  const total = OVERLAYS.length + 1 + 1 + cameras.length
 
   return (
     <>
@@ -144,20 +145,9 @@ export function ViewLayers({
                   </div>
                 </Section>
                 <Section title="Coordinate frames">
-                  {FRAMES.map(({ key, label, icon: Icon, blurb }) => (
-                    <Row
-                      key={key}
-                      icon={
-                        <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-surface text-ink-2">
-                          <Icon className="size-4" />
-                        </span>
-                      }
-                      label={label}
-                      blurb={blurb}
-                      checked={frames[key]}
-                      onChange={(next) => void action.run(`frames:${key}`, () => patchFrame(key, next))}
-                    />
-                  ))}
+                  <div className="px-4 pb-1">
+                    <FramePicker />
+                  </div>
                 </Section>
               </div>
             </div>

@@ -9,7 +9,7 @@ import {
   type PlacedMount,
   type Placement as PlacementData,
 } from '@/api/placement'
-import type { WorkcellWire } from '@/api/workcell'
+import { gripperLabel, type WorkcellWire } from '@/api/workcell'
 import { ErrorNote } from '@/components/ErrorNote'
 import { Loading } from '@/components/Loading'
 import { Button } from '@/components/ui/Button'
@@ -42,12 +42,12 @@ const degrees = (rad: number) => Math.round(((rad * 180) / Math.PI) * 10) / 10
 const radians = (deg: number) => (deg * Math.PI) / 180
 
 /**
- * Placement: where each unit of the robot stands on the bench and which way it faces, dragged in a 3D view of the robot
- * or typed in, and which printed fingers each gripper carries. Each change is saved as it is made, and the robot comes
+ * Configure workcell: where each unit of the robot stands on the bench and which way it faces, dragged in a 3D view of
+ * the robot or typed in, which printed fingers each gripper carries, and the homing run. Each change is saved as it is made, and the robot comes
  * up as saved; it is changed only with the robot stopped, since the controllers and the collision stop stand the arms
  * where the robot came up with them. Export hands the robot as it stands over as a URDF with its meshes.
  */
-export function Placement() {
+export function ConfigureWorkcell() {
   const { placement, error, move, swapFingers } = usePlacement()
   const { glance } = useHealth()
   const [picked, setPicked] = useState<string | null | undefined>(undefined)
@@ -58,7 +58,7 @@ export function Placement() {
     return (
       <Card className="items-center gap-2 py-10 text-center">
         <span className="text-xl font-semibold">No workcell chosen yet</span>
-        <span className="max-w-110 text-[15px] text-muted">Pick the robot and how you drive it under Arms.</span>
+        <span className="max-w-110 text-[15px] text-muted">Pick the robot and how you control it under Setup.</span>
       </Card>
     )
   }
@@ -69,16 +69,48 @@ export function Placement() {
   const selected =
     picked === undefined && placement.mounts.length === 1 ? placement.mounts[0]!.prefix : (picked ?? null)
 
+  const fingers = (
+    <div className="flex flex-col gap-2 border-t border-line pt-3">
+      <div className="flex flex-col gap-0.5">
+        <span className="text-sm font-semibold">Fingers</span>
+        <span className="text-[13px] text-muted">
+          The printed fingers each gripper carries: they set the tool point and what the collision checks see.
+        </span>
+      </div>
+      {placement.fingers.map((held) => (
+        <div key={held.arm} className="flex flex-wrap items-center gap-3">
+          <span className="w-36 text-sm font-semibold">{armLabel(glance.saved, held.arm)}</span>
+          <span className="w-36 text-[13px] text-muted">{gripperLabel(held.gripper)}</span>
+          {held.fingers === null ? (
+            <span className="text-sm text-muted">Fingers are part of the gripper</span>
+          ) : (
+            <select
+              aria-label={`${armLabel(glance.saved, held.arm)} fingers`}
+              className={SELECT}
+              value={held.fingers}
+              disabled={up}
+              onChange={(event) => swapFingers(held.arm, event.target.value)}
+            >
+              {held.sets.map((name) => (
+                <option key={name} value={name}>
+                  {fingerLabel(name)}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+      ))}
+    </div>
+  )
+
   return (
     <div className="flex flex-col gap-4">
       <Card className="gap-3">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="flex flex-col gap-1">
-            <CardLabel>Where the robot stands</CardLabel>
+            <CardLabel>Mounting</CardLabel>
             <p className="max-w-150 text-sm leading-5 text-muted">
-              Stand each unit where it is bolted down on your bench, at any angle: upright, hung, on a wall or tilted.
-              Control, gravity compensation and the collision checks all go by this, so match the bench. To check it,
-              start Float and let go of the arms: they stay put when this is right and drift when it is not.
+              Drag each unit to where it is bolted on your bench. Control and collision checks depend on it matching.
             </p>
           </div>
           <Button asChild variant="quiet" size="sm">
@@ -90,7 +122,7 @@ export function Placement() {
         {up && <p className="text-sm font-medium text-warn">Stop the robot to move its units or swap their fingers.</p>}
         {placement.mounts.length === 0 ? (
           <p className="text-sm text-muted">
-            This workcell was saved before units could be placed. Choose the robot again under Arms to place them.
+            This workcell was saved before units could be placed. Choose the robot again under Setup to place them.
           </p>
         ) : (
           <MountEditor
@@ -103,41 +135,10 @@ export function Placement() {
             onMove={move}
           />
         )}
+        {fingers}
         <ErrorNote error={error} />
       </Card>
       <Homing />
-      <Card className="gap-3">
-        <div className="flex flex-col gap-1">
-          <CardLabel>Fingers</CardLabel>
-          <p className="max-w-150 text-sm leading-5 text-muted">
-            The printed fingers each gripper carries. They set where the gripper&rsquo;s tool point is and what the
-            collision checks see.
-          </p>
-        </div>
-        {placement.fingers.map((held) => (
-          <div key={held.arm} className="flex flex-wrap items-center gap-3 border-t border-line pt-2">
-            <span className="w-36 text-sm font-semibold">{armLabel(glance.saved, held.arm)}</span>
-            <span className="w-36 font-mono text-[13px] text-muted">{held.gripper}</span>
-            {held.fingers === null ? (
-              <span className="text-sm text-muted">Fingers are part of the gripper</span>
-            ) : (
-              <select
-                aria-label={`${armLabel(glance.saved, held.arm)} fingers`}
-                className={SELECT}
-                value={held.fingers}
-                disabled={up}
-                onChange={(event) => swapFingers(held.arm, event.target.value)}
-              >
-                {held.sets.map((name) => (
-                  <option key={name} value={name}>
-                    {fingerLabel(name)}
-                  </option>
-                ))}
-              </select>
-            )}
-          </div>
-        ))}
-      </Card>
     </div>
   )
 }
@@ -183,7 +184,7 @@ function MountEditor({
   const live = isLive(glance.robot) ? glance.state : undefined
   return (
     <div className="flex flex-col gap-2">
-      <div className="relative h-[28rem] overflow-hidden rounded-md bg-[#f7f7f5]">
+      <div className="relative h-[32rem] overflow-hidden rounded-md bg-[#f7f7f5]">
         {urdf.error !== null && <ErrorNote error={urdf.error} className="m-10" />}
         <Overlap placement={placement} />
         {urdf.value !== undefined && joints !== undefined && (
@@ -234,41 +235,44 @@ function MountEditor({
         </Button>
         <span className="text-[13px] text-muted">
           {selected === null || disabled
-            ? 'Tap a unit in the view or below to place it.'
+            ? 'Click a unit in the view to place it.'
             : mode === 'translate'
               ? `Drag an arrow to slide ${mountLabel(selected, glance.saved)}, or the square to move it across the floor.`
-              : `Drag a ring to turn ${mountLabel(selected, glance.saved)}, in 5° steps. Type any other angle below.`}
+              : `Drag a ring to turn ${mountLabel(selected, glance.saved)}, in 5° steps.`}
         </span>
       </div>
-      <div className="overflow-x-auto">
-        <table className="w-full min-w-[760px] text-left text-sm">
-          <thead className="text-[13px] text-muted">
-            <tr>
-              <th className="py-2 pr-3 font-semibold">Unit</th>
-              <th className="py-2 pr-3 font-semibold">Forward, mm</th>
-              <th className="py-2 pr-3 font-semibold">Left, mm</th>
-              <th className="py-2 pr-3 font-semibold">Up, mm</th>
-              <th className="py-2 pr-3 font-semibold">Heading, °</th>
-              <th className="py-2 pr-3 font-semibold">Stands</th>
-              <th className="py-2 pr-3 font-semibold">Roll, °</th>
-              <th className="py-2 font-semibold">Pitch, °</th>
-            </tr>
-          </thead>
-          <tbody>
-            {placement.mounts.map((mount) => (
-              <MountRow
-                key={mount.prefix}
-                mount={mount}
-                label={mountLabel(mount.prefix, glance.saved)}
-                selected={mount.prefix === selected && !disabled}
-                disabled={disabled}
-                onSelect={() => onSelect(mount.prefix === selected ? null : mount.prefix)}
-                onMove={onMove}
-              />
-            ))}
-          </tbody>
-        </table>
-      </div>
+      <details className="group">
+        <summary className="w-fit cursor-pointer text-[13px] text-muted hover:text-ink">Type exact values</summary>
+        <div className="overflow-x-auto pt-2">
+          <table className="w-full min-w-[760px] text-left text-sm">
+            <thead className="text-[13px] text-muted">
+              <tr>
+                <th className="py-2 pr-3 font-semibold">Unit</th>
+                <th className="py-2 pr-3 font-semibold">Forward, mm</th>
+                <th className="py-2 pr-3 font-semibold">Left, mm</th>
+                <th className="py-2 pr-3 font-semibold">Up, mm</th>
+                <th className="py-2 pr-3 font-semibold">Heading, °</th>
+                <th className="py-2 pr-3 font-semibold">Stands</th>
+                <th className="py-2 pr-3 font-semibold">Roll, °</th>
+                <th className="py-2 font-semibold">Pitch, °</th>
+              </tr>
+            </thead>
+            <tbody>
+              {placement.mounts.map((mount) => (
+                <MountRow
+                  key={mount.prefix}
+                  mount={mount}
+                  label={mountLabel(mount.prefix, glance.saved)}
+                  selected={mount.prefix === selected && !disabled}
+                  disabled={disabled}
+                  onSelect={() => onSelect(mount.prefix === selected ? null : mount.prefix)}
+                  onMove={onMove}
+                />
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </details>
     </div>
   )
 }

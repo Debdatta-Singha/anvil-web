@@ -3,10 +3,8 @@ import { useState } from 'react'
 
 import { call, client, errorText } from '@/api/client'
 import { REMOTE_CONTROLLERS, type RemoteController } from '@/api/workcell'
-import { ErrorNote } from '@/components/ErrorNote'
 import { Button } from '@/components/ui/Button'
 import { Spinner } from '@/components/ui/Spinner'
-import { useAction } from '@/lib/useAction'
 import { cn } from '@/lib/utils'
 
 import { CameraStage } from './CameraStage'
@@ -38,27 +36,10 @@ export function PolicyTab({ glance, fullscreen, idle }: { glance: Glance; fullsc
   )
 }
 
-/** The controller a policy commands, as the attached driver has it, else as the mode saved it. */
-function controllerOf(glance: Glance): RemoteController {
-  if (glance.driver?.kind === 'remote') return glance.driver.status.controller
-  return glance.mode?.remote ?? 'ee_pose'
-}
-
-/** How a policy drives the arms: which controller, the command's shape, and one sent by hand to see it land. */
+/** How a policy drives the arms: each controller's command shape, and one sent by hand to see it land. Each command
+ *  names its own controller, so choosing one here only shows its shape. */
 function PolicyConsole({ glance }: { glance: Glance }) {
-  const switching = useAction()
-  const controller = controllerOf(glance)
-  const attached = glance.driver?.kind === 'remote'
-
-  async function choose(next: RemoteController) {
-    await switching.run(next, async () => {
-      await call(client.PATCH('/api/v1/preferences', { body: { driver: 'remote', options: { controller: next } } }))
-      if (!attached) return
-      // The arms hold between the two, as on any switch of driver.
-      await call(client.DELETE('/api/v1/driver'))
-      await call(client.PUT('/api/v1/driver', { body: { name: 'remote', options: { controller: next } } }))
-    })
-  }
+  const [controller, setController] = useState((glance.robot?.policy?.controller ?? 'ee_pose') as RemoteController)
 
   return (
     <section className="flex flex-col gap-4 rounded-lg bg-card p-4" data-testid="policy-console">
@@ -74,22 +55,17 @@ function PolicyConsole({ glance }: { glance: Glance }) {
               key={option.id}
               type="button"
               aria-pressed={option.id === controller}
-              disabled={switching.pending !== null}
-              onClick={() => void choose(option.id)}
+              onClick={() => setController(option.id)}
               className={cn(
                 'flex cursor-pointer flex-col gap-1 rounded-md border-2 px-4 py-3 text-left disabled:cursor-not-allowed',
                 option.id === controller ? 'border-ink bg-card' : 'border-surface bg-surface hover:border-line-strong'
               )}
             >
-              <span className="flex items-center gap-2 text-[15px] font-semibold">
-                {option.label}
-                {switching.pending === option.id && <Spinner className="size-4" />}
-              </span>
+              <span className="flex items-center gap-2 text-[15px] font-semibold">{option.label}</span>
               <span className="text-[13px] text-muted">{option.description}</span>
             </button>
           ))}
         </div>
-        <ErrorNote error={switching.error} />
       </section>
       <RemoteInstructions controller={controller} />
       <TryIt key={controller} glance={glance} controller={controller} />
@@ -118,7 +94,7 @@ function TryIt({ glance, controller }: { glance: Glance; controller: RemoteContr
     try {
       // The program's own endpoint, sent as a program would: the command as typed, checked by the backend alone.
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      await call(client.POST('/api/v1/driver/command', { body: body as any }))
+      await call(client.POST('/api/v1/policy/command', { body: body as any }))
       setAnswer({ ok: true, text: '204: taken' })
     } catch (error) {
       setAnswer({ ok: false, text: errorText(error) })

@@ -12,11 +12,11 @@ const CHIP: Record<Health, string> = {
   unreachable: 'bg-[#f6d3cf] text-[#8e3b34]',
 }
 
-/** What the driver says of an arm, beside its row: the Quest's clutch state, whether a follower follows, or whether it
- * floats free. */
-function armState(driver: DriverStatus | null, arm: string): string | null {
+/** What drives an arm, beside its row: the program while it has the arms, else what the driver says of it, the
+ * Quest's clutch state, whether a follower follows, or whether it floats free. */
+function armState(driver: DriverStatus | null, program: boolean, arm: string): string | null {
+  if (program) return 'program'
   if (driver === null) return null
-  if (driver.kind === 'remote') return 'remote'
   if (driver.kind === 'episode_replay') return 'replay'
   if (driver.kind === 'float') return driver.status.floating ? 'floating' : null
   if (driver.kind === 'keyboard') return driver.status.driven === arm ? 'keys' : null
@@ -38,7 +38,7 @@ export function MotorGrid({ glance, onJoint }: { glance: Glance; onJoint: (actua
   return (
     <div className="flex shrink-0 flex-col gap-1.5 rounded-lg bg-card p-2">
       {armsOf(motors).map((arm) => {
-        const said = armState(driver, arm)
+        const said = armState(driver, robot?.policy?.driving === 'policy', arm)
         return (
           <div key={arm} className="flex items-center gap-1.5">
             <span className="flex w-24 shrink-0 flex-col px-1 leading-tight">

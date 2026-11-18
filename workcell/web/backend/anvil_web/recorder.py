@@ -13,7 +13,7 @@ import os
 import shutil
 import threading
 import time
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -82,6 +82,10 @@ class Recording:
         self._stopped = threading.Event()
         # The episode this process recorded last and kept, which a headset's outcome mark labels while none records.
         self.last: Path | None = None
+        # Every channel of a driver's or a client's own, by topic, declared into each episode as it is first logged on.
+        self._channels: dict[str, anvil.recorder.Channel] = {}
+        # Those declared into the episode being recorded.
+        self._declared: dict[str, anvil.recorder.Channel] = {}
 
     @property
     def recording(self) -> bool:
@@ -109,7 +113,7 @@ class Recording:
         name: str,
         task: str | None,
         operator: str | None,
-        driver: Mapping[str, str],
+        drivers: Sequence[tuple[str, Mapping[str, str]]],
         readiness: anvil.hw.Report | None,
     ) -> None:
         """Starts the next episode of the session `name` under `root`, on a worker; refused while the disk under it is
@@ -136,7 +140,7 @@ class Recording:
                 "name": name,
                 "task": task,
                 "operator": operator,
-                "driver": driver,
+                "drivers": drivers,
                 "readiness": readiness,
             },
             name="recording",
@@ -218,7 +222,7 @@ class Recording:
         name: str,
         task: str | None,
         operator: str | None,
-        driver: Mapping[str, str],
+        drivers: Sequence[tuple[str, Mapping[str, str]]],
         readiness: anvil.hw.Report | None,
     ) -> None:
         try:
@@ -227,12 +231,15 @@ class Recording:
             session = anvil.recorder.Session(root=root, name=name, task=task, operator=operator)
             recorder = anvil.recorder.Recorder(workcell=workcell, runtime=runtime, cameras=cameras, readiness=readiness)
             recorder.start(session=session)
-            # Who drives the arms as the episode opens; a driver attached or detached after says so itself.
-            recorder.event(source=SOURCE, kind="driver", fields=driver)
+            # Who drives the arms as the episode opens, each an event of its kind; a driver or a policy attached or
+            # detached after, or a switch between the two, says so itself.
+            for kind, fields in drivers:
+                recorder.event(source=SOURCE, kind=kind, fields=fields)
             self.session, self.started_at, self.error = session, datetime.now(tz=UTC), None
             self._started_s = time.monotonic()
             config.RECORDING_MARKER_PATH.write_text(str(recorder.path))
             self._stopped = threading.Event()
+            self._declared = {}
             self.recorder = recorder
             threading.Thread(
                 target=self._watch_disk, kwargs={"root": root, "stopped": self._stopped}, name="disk", daemon=True
@@ -308,13 +315,36 @@ class Recording:
         with contextlib.suppress(RuntimeError):
             recorder.event(source=SOURCE, kind=kind, fields=fields)
 
-    def log(self, topic: str, message: object) -> None:
-        """Writes `message` on `topic`, a channel of the web app's own, into the episode being recorded, if one is."""
+    def declare(self, channel: anvil.recorder.Channel) -> None:
+        """Declares `channel`, one of a driver's or a client's own, into every episode from now on: into the one being
+        recorded at once, which refuses another channel on a topic it has, and into each later one as it is first logged
+        on. One declared again on its topic replaces it from the next episode."""
+        recorder = self.recorder
+        if recorder is not None and recorder.recording():
+            recorder.declare(channel=channel)
+            self._declared[channel.topic] = channel
+        self._channels[channel.topic] = channel
+
+    def channels(self) -> list[anvil.recorder.Channel]:
+        """Every channel declared, by topic."""
+        return [self._channels[topic] for topic in sorted(self._channels)]
+
+    def log(self, topic: str, message: bytes, t_ns: int) -> None:
+        """Writes `message` on `topic`, a channel `declare` declared, at `t_ns`, into the episode being recorded, if one
+        is; refused for a topic never declared, recording or not."""
+        channel = self._channels.get(topic)
+        if channel is None:
+            message = f"{topic} is not declared; PUT /api/v1/recording/channels with its channel first"
+            raise ApiError(status_code=422, code="undeclared", message=message)
         recorder = self.recorder
         if recorder is None or not recorder.recording():
             return
+        # A stop on another thread may win the race; the episode it was for is closed by then.
         with contextlib.suppress(RuntimeError):
-            recorder.log(topic=topic, message=message)
+            if self._declared.get(topic) is not channel:
+                recorder.declare(channel=channel)
+                self._declared[topic] = channel
+            recorder.log(topic=topic, message=message, t_ns=t_ns)
 
     def _take(self) -> None:
         if not self._lock.acquire(blocking=False):

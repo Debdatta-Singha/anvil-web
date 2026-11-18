@@ -16,6 +16,7 @@ import {
   locationKeyOf,
   namesProblem,
   saveCameras,
+  streamOf,
   type CameraLocation,
   type CameraPick,
 } from '@/pages/settings/cameraPicks'
@@ -172,7 +173,7 @@ function PlaceCameras({
             <PlaceCard
               key={pick.key}
               pick={pick}
-              streamed={streamOf(pick, initial, inSim)}
+              streamed={streamOf(pick, initial)}
               locations={pick.device === '' ? locations.filter((location) => location.link === pick.link) : locations}
               onPlace={(location) => place(pick, location)}
               onMode={(mode) => setChanges((was) => ({ ...was, [pick.key]: { ...was[pick.key], mode } }))}
@@ -228,16 +229,6 @@ function PlaceCard({
       </div>
     </div>
   )
-}
-
-/**
- * What a pick is streamed by: a device on this box by its path, which reads through the workcell's camera on it when
- * that is open; one the sim renders by the name the workcell saved it under; `null` for one with neither.
- */
-function streamOf(pick: CameraPick, initial: CameraPick[], inSim: boolean): string | null {
-  const saved = initial.find((was) => was.key === pick.key && was.included)
-  if (inSim && saved !== undefined) return saved.name
-  return pick.device !== '' && pick.plugged ? pick.device : null
 }
 
 /** Why the cameras cannot be saved as placed: two at one location, or a name used twice; `null` when they can be. */

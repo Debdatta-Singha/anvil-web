@@ -92,8 +92,7 @@ function Receiver({ status, pending, run }: CardProps) {
           ))}
           <div className="flex items-start justify-between gap-6 border-t border-line pt-3">
             <p className="max-w-120 text-sm leading-5 text-muted">
-              To pair a glove into an empty slot, press Pair, turn the glove on and hold its power button until its
-              lights flash green. Unpairing clears both slots at once: the receiver cannot clear just one.
+              Press Pair, then hold the glove&rsquo;s power button until its lights flash green. Unpair clears both.
             </p>
             <Button
               size="sm"
@@ -200,9 +199,7 @@ function Hands({ status, robot, pending, run }: CardProps & { robot: RobotStatus
       {differing.length > 0 && (
         <div className="flex items-start justify-between gap-6 border-t border-line pt-3">
           <p className="max-w-120 text-sm leading-5 text-muted">
-            An arm carrying a RealHand states it as its external gripper, with the hand&rsquo;s mass for gravity
-            compensation and its CAN ID, which the arm&rsquo;s motors must not use.{' '}
-            {up ? 'Stop the robot to change its arms.' : ''}
+            An arm carrying a RealHand needs it set as its gripper. {up ? 'Stop the robot to change its arms.' : ''}
           </p>
           <Button
             size="sm"

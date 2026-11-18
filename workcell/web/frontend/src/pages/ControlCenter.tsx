@@ -2,11 +2,11 @@ import { useCallback, useMemo, useState } from 'react'
 import { useLocation } from 'react-router'
 
 import { FaultNotice } from '@/components/FaultNotice'
+import { ProtectionNotice } from '@/components/ProtectionNotice'
 import { FullscreenBar } from '@/components/Fullscreen'
 import { FullscreenContext } from '@/components/fullscreenContext'
 import { RunNotes } from '@/components/RobotRun'
 import { useHealth } from '@/health/context'
-import { StatusStrip } from '@/health/Notices'
 import { useFullscreen } from '@/lib/useFullscreen'
 import { cn } from '@/lib/utils'
 import { QuestWaiting } from '@/quest/QuestWaiting'
@@ -22,9 +22,9 @@ import { TeleopTab } from './control/TeleopTab'
 /**
  * The Command Center, the one screen: the header with the robot's controls and the health tiles, then Control, the way
  * the mode drives the robot with the recording beside it, Cameras, at `/cameras`, Robot, at `/info`, or Data, the
- * sessions and episodes on the machine, at `/data`. Control follows the mode: a policy's console under the cameras, or
- * under the sim's world in the sim; else the sim's world in the sim, and on the hardware the cameras or the keyboard's
- * own view. What each reads is the page's health, read once for every page. Any tab fills the screen alone, nothing
+ * sessions and episodes on the machine, at `/data`. Control follows the mode: with a policy, its console under the
+ * cameras, or under the sim's world in the sim; else the sim's world in the sim, and on the hardware the cameras or the
+ * keyboard's own view. What each reads is the page's health, read once for every page. Any tab fills the screen alone, nothing
  * else on it but the way back, where the way in was: Control and Cameras as the view they show, edge to edge.
  */
 export function ControlCenter() {
@@ -61,12 +61,12 @@ export function ControlCenter() {
             !fullscreen ? 'px-3 pt-3 pb-3' : tab !== 'control' && tab !== 'cameras' && 'px-3 pt-16 pb-3'
           )}
         >
-          {!fullscreen && <StatusStrip />}
           {!fullscreen && <RunNotes />}
           {!fullscreen && <FaultNotice robot={robot} />}
+          {!fullscreen && <ProtectionNotice robot={robot} />}
           {!fullscreen && <QuestWaiting glance={glance} />}
           {tab === 'control' ? (
-            glance.mode?.control === 'remote' ? (
+            glance.mode?.policy === true ? (
               <PolicyTab glance={glance} fullscreen={fullscreen} idle={idle} />
             ) : robot?.sim === true ? (
               <SimTab glance={glance} fullscreen={fullscreen} />

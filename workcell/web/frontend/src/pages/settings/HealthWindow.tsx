@@ -46,9 +46,7 @@ export function HealthWindow() {
           <CardLabel>Count lost frames over</CardLabel>
           <span className="text-[17px] font-semibold">{WINDOWS.find(({ id }) => id === window)?.summary}</span>
           <p className="max-w-150 text-sm leading-5 text-muted">
-            The CAN health and Camera health tiles show the live rate, and turn red when more than {100 - GOOD_PCT_MIN}%
-            of the drives&rsquo; CAN frames, or of a camera&rsquo;s frames, were lost over this window, or when the rate
-            falls too low. Between episodes, per episode counts nothing lost and judges the rate alone.
+            The CAN and camera tiles turn red when more than {100 - GOOD_PCT_MIN}% of frames were lost over this window.
           </p>
         </div>
         <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Count lost frames over">

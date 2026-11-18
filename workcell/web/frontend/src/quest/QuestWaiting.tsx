@@ -6,7 +6,7 @@ import { questProblemOf, type Glance } from '@/pages/control/glance'
 
 /**
  * Why teleop is not driving yet, said in full where the operator is waiting on it: the robot is up for the Quest and
- * the headset is not ready. Elsewhere that is one calm line on the status strip. Closed, it stays closed until the
+ * the headset is not ready. Elsewhere that is a notice in the bell. Closed, it stays closed until the
  * headset is held up by something else.
  */
 export function QuestWaiting({ glance }: { glance: Glance }) {

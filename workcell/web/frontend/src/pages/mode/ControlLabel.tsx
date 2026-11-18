@@ -1,8 +1,7 @@
-import { CONTROLS, type Control } from '@/api/workcell'
+import { controlLabel, type Mode } from '@/api/workcell'
 
-/** A control's name; `fallback` for none. */
-export function ControlLabel({ control, fallback = '—' }: { control: Control | undefined; fallback?: string }) {
-  const option = CONTROLS.find((candidate) => candidate.id === control)
-  if (option === undefined) return fallback
-  return <span className="truncate">{option.label}</span>
+/** A mode's control by name, as `controlLabel` says it; `fallback` for no mode. */
+export function ControlLabel({ mode, fallback = '—' }: { mode: Mode | null | undefined; fallback?: string }) {
+  if (mode === null || mode === undefined) return fallback
+  return <span className="truncate">{controlLabel(mode)}</span>
 }

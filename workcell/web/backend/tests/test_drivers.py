@@ -3,31 +3,42 @@
 import json
 import math
 import time
+from collections.abc import Callable
+from pathlib import Path
 
 import anvil.apps
+import anvil.control
+import anvil.kinematics
 import anvil.workcell
 import pytest
 from conftest import HOMING_TIMEOUT_S, POLL_S, PRESET, ROBOT, off_target, wait_for_phase
 from fastapi.testclient import TestClient
+from mcap.reader import make_reader
+from mcap_protobuf.decoder import DecoderFactory
 
-from anvil_web import app, config
-from anvil_web.drivers import quest, remote
-from anvil_web.models import ApiError
+from anvil_web import app, config, policy, recorder
+from anvil_web.drivers import quest
 
 DRIVER = "/api/v1/driver"
+POLICY = "/api/v1/policy"
+COMMAND = f"{POLICY}/command"
 QUEST = "/api/v1/quest"
 # How near the last home row the arms stay while nothing drives them.
 AT_HOME_RAD = 0.02
-# How far a remote client moves the first joint: enough to see, small enough to be safe anywhere near home.
-REMOTE_STEP_RAD = 0.2
+# How far a policy moves the first joint: enough to see, small enough to be safe anywhere near home.
+POLICY_STEP_RAD = 0.2
 # How far the keyboard flies the gripper up and a click sends it aside, and how near the tip has to come.
 KEYBOARD_RISE_M = 0.03
 CLICK_ASIDE_M = 0.04
-# How far from its solve a remote ee_pose target 3 m off is, at least: what tells the client it is out of reach.
+# How far from its solve a policy's ee_pose target 3 m off is, at least: what tells the client it is out of reach.
 OUT_OF_REACH_M = 1.0
 ARRIVED_M = 0.01
 # How long the arms are watched floating: longer than the controller holds a stream it has stopped hearing.
 FLOAT_S = 1.0
+# How far a policy moves and turns the tool frame by a delta, and how near its goal the measured tool comes.
+DELTA_M = 0.03
+DELTA_RAD = 0.3
+ARRIVED_RAD = 0.05
 
 
 def _save(preset: str) -> None:
@@ -156,6 +167,47 @@ def test_leader_follower_follows_on_a_workcell_with_leaders(client: TestClient) 
     wait_for_phase(client=client, phase="down")
 
 
+def test_taking_over_from_a_policy_brings_the_leader_to_the_follower_first(client: TestClient) -> None:
+    """A policy moved the follower away from its leader; taking over plays the leader to it, the follower held, and only
+    then does leader-follower drive, with nothing left for the follower to move to."""
+    _save(preset="OPENYAM_V1_SINGLE_LEADER_FOLLOWER")
+    layout = anvil.workcell.WorkcellConfig.presets()["OPENYAM_V1_SINGLE_LEADER_FOLLOWER"].robot.layout()
+    follower, leader = (list(arm.chain_actuators) for arm in layout.arms)
+    assert client.post(ROBOT).status_code == 200
+    assert client.post(f"{ROBOT}/home").status_code == 202
+    wait_for_phase(client=client, phase="up")
+    assert client.put(DRIVER, json={"name": "leader_follower"}).status_code == 200
+    assert client.put("/api/v1/driving", json={"by": "policy"}).json()["driving"] == "policy"
+
+    q_rad = list(app.robot.snapshot().q[: layout.num_actuators])
+    q_rad[follower[0]] += POLICY_STEP_RAD
+    trajectory = {"controller": "joint_trajectory", "points": [{"time_from_start_ns": 1_000_000_000, "q_rad": q_rad}]}
+    assert client.post(COMMAND, json=trajectory).status_code == 204
+    deadline_s = time.monotonic() + HOMING_TIMEOUT_S
+    while abs(app.robot.snapshot().q[follower[0]] - q_rad[follower[0]]) > AT_HOME_RAD:
+        assert time.monotonic() < deadline_s, "the policy's trajectory never arrived"
+        time.sleep(POLL_S)
+    time.sleep(0.5)
+    held = list(app.robot.snapshot().q)
+
+    assert client.put("/api/v1/driving", json={"by": "teleop"}).json()["driving"] == "teleop"
+    drift_rad = 0.0
+    while client.get(ROBOT).json()["phase"] != "up" or client.get(ROBOT).json()["active"] != "leader_follower":
+        assert time.monotonic() < deadline_s, "the leader was never brought to the follower"
+        drift_rad = max(drift_rad, *(abs(app.robot.snapshot().q[i] - held[i]) for i in follower))
+        time.sleep(POLL_S)
+    for _ in range(int(FLOAT_S / POLL_S)):
+        drift_rad = max(drift_rad, *(abs(app.robot.snapshot().q[i] - held[i]) for i in follower))
+        time.sleep(POLL_S)
+    assert drift_rad < AT_HOME_RAD, f"the follower moved {drift_rad} rad through the takeover"
+    q = app.robot.snapshot().q
+    assert all(abs(q[lead] - q[follow]) < AT_HOME_RAD for follow, lead in zip(follower, leader, strict=True)), (
+        f"follower {[q[i] for i in follower]}, leader {[q[i] for i in leader]}"
+    )
+    assert client.request("DELETE", ROBOT, json={"dehome": False}).status_code == 202
+    wait_for_phase(client=client, phase="down")
+
+
 def test_float_floats_every_joint_from_wherever_the_arms_stand(client: TestClient) -> None:
     """Attached unhomed, the loop sends every actuator with no position or velocity gain, gravity compensation alone,
     and keeps sending it so for longer than the controller takes a stream to be stale; detaching hands the arms back to
@@ -183,13 +235,19 @@ def test_float_floats_every_joint_from_wherever_the_arms_stand(client: TestClien
 
 
 def test_force_feedback_is_set_live_and_kept_for_the_next_robot_up(client: TestClient) -> None:
-    """A patch reaches the leaders' gains at once, a share past the follower's stiffness is refused and kept nowhere,
-    and the robot brought up next comes up with what was set."""
-    _save(preset="OPENYAM_V1_SINGLE_LEADER_FOLLOWER")
+    """Set with the robot down, even on a workcell without leaders yet, it is kept; a patch reaches the leaders' gains
+    at once, a share past the follower's stiffness is refused and kept nowhere, and the robot brought up next comes up
+    with what was set."""
+    _save(preset="OPENYAM_V1_SINGLE")
     feedback = "/api/v1/force-feedback"
-    assert client.get(feedback).json()["code"] == "no_robot"
+    shipped = anvil.control.ForceFeedback()
+    assert client.get(feedback).json() == {"enabled": shipped.enabled, "stiffness_share": shipped.stiffness_share}
+    assert client.patch(feedback, json={"stiffness_share": 0.1}).json() == {"enabled": False, "stiffness_share": 0.1}
+    assert client.patch(feedback, json={"stiffness_share": 1.5}).status_code == 422
+    assert config.load_preferences().force_feedback == {"stiffness_share": 0.1}
+    _save(preset="OPENYAM_V1_SINGLE_LEADER_FOLLOWER")
     assert client.post(ROBOT).status_code == 200
-    assert client.get(feedback).json()["enabled"] is False
+    assert client.get(feedback).json() == {"enabled": False, "stiffness_share": 0.1}
 
     assert client.patch(feedback, json={"enabled": True, "stiffness_share": 0.3}).json() == {
         "enabled": True,
@@ -219,67 +277,219 @@ def test_a_driver_detaching_under_a_read_is_no_driver(client: TestClient, monkey
     assert (response.status_code, response.json()["code"]) == (404, "no_driver")
 
 
-def test_a_remote_client_streams_joint_targets_and_the_arm_follows(client: TestClient) -> None:  # noqa: PLR0915  one robot up for every controller remote drives
-    """Attached for `joint`, each command goes to the loop: the first joint goes where it is sent, a pose command is
-    refused as another controller's, and with the driver gone a command has nowhere to go, even one already on its way
-    through the driver as it went. Attached for
-    `joint_trajectory`, one trajectory sent once plays through. Attached for `ee_pose`, a pose goes through the SDK's
-    constructor, which refuses one it could not drive."""
+def test_a_policy_drives_each_controller_only_once_handed_the_arms(client: TestClient) -> None:
+    """Beside the keyboard driver, the policy's commands are refused until it is first handed the arms. Then each
+    command makes its own controller active: joint targets stream and the arm follows, a trajectory sent once plays
+    through, and a pose goes through the SDK's constructor, which refuses one it could not drive. A headset's toggle
+    hands the arms back, the keyboard's controller active again and the policy refused, though seen to run. The episode
+    recorded meanwhile says who drove when, and as whom."""
     assert client.post(ROBOT).status_code == 200
+    assert client.put("/api/v1/driving", json={"by": "policy"}).json()["code"] == "not_homed"
     assert client.post(f"{ROBOT}/home").status_code == 202
     wait_for_phase(client=client, phase="up")
-    attached = client.put(DRIVER, json={"name": "remote", "options": {"controller": "joint"}})
-    assert attached.status_code == 200, attached.text
-    assert client.get(ROBOT).json()["active"] == "joint"
+    assert client.put(DRIVER, json={"name": "keyboard"}).status_code == 200
+    assert client.put(POLICY, json={"client": "policy@1"}).status_code == 204
+    assert client.post("/api/v1/recording").status_code == 202
+    while not (recording := client.get("/api/v1/recording").json())["recording"]:
+        time.sleep(POLL_S)
 
     q_rad = list(app.robot.snapshot().q[: app.robot.layout.num_actuators])
-    q_rad[0] += REMOTE_STEP_RAD
+    q_rad[0] += POLICY_STEP_RAD
     target = {"controller": "joint", "q_rad": q_rad, "grips": [{"opening_m": 0.0}]}
+    assert client.post(COMMAND, json=target).json()["code"] == "no_policy"
+    assert client.put("/api/v1/driving", json={"by": "policy"}).json()["driving"] == "policy"
+    assert client.put(DRIVER, json={"name": "keyboard"}).json()["code"] == "policy_driving"
     deadline_s = time.monotonic() + HOMING_TIMEOUT_S
     while abs(app.robot.snapshot().q[0] - q_rad[0]) > AT_HOME_RAD:
         assert time.monotonic() < deadline_s, f"joint 1 at {app.robot.snapshot().q[0]}, sent {q_rad[0]}"
-        assert client.post(f"{DRIVER}/command", json=target).status_code == 204
+        assert client.post(COMMAND, json=target).status_code == 204
         time.sleep(POLL_S)
-    assert client.get(DRIVER).json()["status"]["commands"] > 0
+    assert client.get(POLICY).json()["controller"] == "joint"
 
-    pose = {"controller": "ee_pose", "arms": [{"position_m": [0.3, 0, 0.3], "orientation": [0, 0, 0, 1], "grip_m": 0}]}
-    assert client.post(f"{DRIVER}/command", json=pose).json()["code"] == "wrong_controller"
-    on_its_way = app.robot.driver
-    assert isinstance(on_its_way, remote.Remote)
-    assert client.delete(DRIVER).status_code == 200
-    assert client.post(f"{DRIVER}/command", json=target).json()["code"] == "no_remote_driver"
-    listed = {driver["name"]: driver for driver in client.get("/api/v1/drivers").json()}
-    assert listed["remote"]["last_options"] == {"controller": "joint", "client": None}, "what switching back attaches"
-    with pytest.raises(ApiError) as late:
-        on_its_way.send(target=remote.JointTarget.model_validate(target))
-    assert late.value.body.code == "no_remote_driver"
-
-    trajectory_options = {"name": "remote", "options": {"controller": "joint_trajectory"}}
-    assert client.put(DRIVER, json=trajectory_options).status_code == 200
-    q_rad[0] -= REMOTE_STEP_RAD
+    q_rad[0] -= POLICY_STEP_RAD
     trajectory = {"controller": "joint_trajectory", "points": [{"time_from_start_ns": 1_000_000_000, "q_rad": q_rad}]}
-    assert client.post(f"{DRIVER}/command", json=trajectory).status_code == 204, "sent once, played through"
+    assert client.post(COMMAND, json=trajectory).status_code == 204, "sent once, played through"
+    assert client.get(ROBOT).json()["active"] == "joint_trajectory"
     while abs(app.robot.snapshot().q[0] - q_rad[0]) > AT_HOME_RAD:
         assert time.monotonic() < deadline_s, f"joint 1 at {app.robot.snapshot().q[0]}, played to {q_rad[0]}"
         time.sleep(POLL_S)
     trajectory["points"][0]["time_from_start_ns"] = 0
-    assert client.post(f"{DRIVER}/command", json=trajectory).json()["code"] == "refused", "a step is joint's job"
-    assert client.delete(DRIVER).status_code == 200
+    assert client.post(COMMAND, json=trajectory).json()["code"] == "refused", "a step is joint's job"
 
-    assert client.put(DRIVER, json={"name": "remote"}).status_code == 200, "ee_pose is the default"
-    pose["arms"][0]["hold"] = True
-    assert client.post(f"{DRIVER}/command", json=pose).status_code == 204
-    pose["arms"][0] |= {"hold": False, "position_m": [0.0, 3.0, 0.5]}
-    assert client.post(f"{DRIVER}/command", json=pose).status_code == 204, "out of reach, it goes as near as it can"
-    while (residual_m := client.get(ROBOT).json()["tcp"][0]["ik_residual_m"]) < OUT_OF_REACH_M:
-        assert time.monotonic() < deadline_s, f"a target 3 m off is reported {residual_m} m from its solve"
-        assert client.post(f"{DRIVER}/command", json=pose).status_code == 204
+    _policy_poses_go_through_the_sdk(client=client, deadline_s=deadline_s)
+
+    app.robot.requests.put("take_over")
+    while client.get(POLICY).json()["driving"] != "teleop":
+        assert time.monotonic() < deadline_s, "the headset's toggle never handed the arms back"
         time.sleep(POLL_S)
-    pose["arms"][0] |= {"hand_speed_mps": -1.0}
-    refused = client.post(f"{DRIVER}/command", json=pose).json()
-    assert refused["code"] == "refused", refused
+    assert client.get(ROBOT).json()["active"] == "ee_pose"
+    assert client.post(COMMAND, json=target).json()["code"] == "teleop_driving"
+    assert client.get(POLICY).json()["blocked"] == 1, "a policy observing while teleop drives is seen to run"
+    assert client.request("DELETE", "/api/v1/recording", json={"discard": False}).status_code == 200
+    assert _who_drove(episode=Path(recording["path"])) == [
+        ("driver", "keyboard"),
+        ("policy", "policy@1"),
+        ("driving", "teleop"),
+        ("driving", "policy"),
+        ("driving", "teleop"),
+    ]
     assert client.request("DELETE", ROBOT, json={"dehome": False}).status_code == 202
     wait_for_phase(client=client, phase="down")
+
+
+def _policy_poses_go_through_the_sdk(client: TestClient, deadline_s: float) -> None:
+    """A policy's pose that holds is taken, one out of reach goes as near as it can, and one the SDK's constructor
+    could not drive is refused."""
+    pose = {"controller": "ee_pose", "arms": [{"position_m": [0.3, 0, 0.3], "orientation": [0, 0, 0, 1], "grip_m": 0}]}
+    pose["arms"][0]["hold"] = True
+    assert client.post(COMMAND, json=pose).status_code == 204
+    pose["arms"][0] |= {"hold": False, "position_m": [0.0, 3.0, 0.5]}
+    assert client.post(COMMAND, json=pose).status_code == 204, "out of reach, it goes as near as it can"
+    while (residual_m := client.get(ROBOT).json()["tcp"][0]["ik_residual_m"]) < OUT_OF_REACH_M:
+        assert time.monotonic() < deadline_s, f"a target 3 m off is reported {residual_m} m from its solve"
+        assert client.post(COMMAND, json=pose).status_code == 204
+        time.sleep(POLL_S)
+    pose["arms"][0] |= {"hand_speed_mps": -1.0}
+    refused = client.post(COMMAND, json=pose).json()
+    assert refused["code"] == "refused", refused
+
+
+def _who_drove(episode: Path) -> list[tuple[str, str]]:
+    """The episode's `driver`, `policy` and `driving` events, each as its kind and what it names, in order."""
+    with episode.open("rb") as stream:
+        reader = make_reader(stream, decoder_factories=[DecoderFactory()])
+        said = [
+            (event.kind, {field.key: field.value for field in event.fields})
+            for _schema, _channel, _message, event in reader.iter_decoded_messages(topics=["/events"])
+            if event.source == recorder.SOURCE
+        ]
+    named = {"driver": "driver", "policy": "client", "driving": "by"}
+    return [(kind, fields[named[kind]]) for kind, fields in said if kind in named]
+
+
+def test_a_pose_delta_moves_along_and_turns_about_the_frame_it_names() -> None:
+    """Seen from a tool frame turned a quarter about the world's z, the gripper's x is the world's y: a move along it
+    goes along y, and a quarter turn about it leaves the gripper's x where it was, where the same turn about the world's
+    x carries it up to z."""
+    half = math.sqrt(0.5)
+    observed = [anvil.kinematics.Pose(position=[1.0, 0.0, 0.0], orientation=[0.0, 0.0, half, half])]
+
+    def moved(frame: str, position_m: list[float], rotation_rad: list[float]) -> list[float]:
+        """Where the delta puts the tool frame, then where it turns the gripper's x."""
+        delta = {"position_m": position_m, "rotation_rad": rotation_rad, "grip_m": 0.0}
+        target = policy.EePoseTarget(arms=[delta], relative_to_t_ns=1, frame=frame)
+        arm = policy.absolute_pose(target=target, observed=observed).arms[0]
+        return [*arm.position_m, *_x_axis(orientation=arm.orientation)]
+
+    still, quarter = [0.0, 0.0, 0.0], [math.pi / 2, 0.0, 0.0]
+    assert moved(frame="world", position_m=[0.0, 0.1, 0.0], rotation_rad=still) == pytest.approx([1, 0.1, 0, 0, 1, 0])
+    assert moved(frame="gripper", position_m=[0.1, 0.0, 0.0], rotation_rad=still) == pytest.approx([1, 0.1, 0, 0, 1, 0])
+    assert moved(frame="world", position_m=still, rotation_rad=quarter) == pytest.approx([1, 0, 0, 0, 0, 1])
+    assert moved(frame="gripper", position_m=still, rotation_rad=quarter) == pytest.approx([1, 0, 0, 0, 1, 0])
+
+
+def _x_axis(orientation: list[float]) -> list[float]:
+    """Where the unit quaternion `orientation` turns the x axis: its rotation matrix's first column."""
+    x, y, z, w = orientation
+    return [1 - 2 * (y * y + z * z), 2 * (x * y + z * w), 2 * (x * z - y * w)]
+
+
+def test_a_policy_moves_by_deltas_from_a_state_it_observed(client: TestClient) -> None:
+    """A delta names a state the stream sent and goes there plus it, sent again and again as each step of a chunk is:
+    joints by their positions, a trajectory's every waypoint, and the tool frame along and about the world's axes or
+    the gripper's own. A state the stream never sent is refused, as is a pose delta that does not say its frame."""
+    assert client.post(ROBOT).status_code == 200
+    assert client.post(f"{ROBOT}/home").status_code == 202
+    wait_for_phase(client=client, phase="up")
+    deadline_s = time.monotonic() + HOMING_TIMEOUT_S
+    num_actuators = app.robot.layout.num_actuators
+    delta_q_rad = [POLICY_STEP_RAD] + [0.0] * (num_actuators - 1)
+
+    assert client.put("/api/v1/driving", json={"by": "policy"}).json()["driving"] == "policy"
+    observed = _observed(client=client)
+    relative = {
+        "controller": "joint",
+        "q_rad": delta_q_rad,
+        "grips": [{"opening_m": 0.0}],
+        "relative_to_t_ns": observed["t_ns"],
+    }
+    goal_rad = observed["data"]["q"][0] + POLICY_STEP_RAD
+    _settles(client=client, command=relative, off=lambda: _joint_off(goal_rad=goal_rad), deadline_s=deadline_s)
+    relative["relative_to_t_ns"] = 1
+    assert client.post(COMMAND, json=relative).json()["code"] == "unknown_state"
+
+    observed = _observed(client=client)
+    trajectory = {
+        "controller": "joint_trajectory",
+        "points": [{"time_from_start_ns": 1_000_000_000, "q_rad": delta_q_rad}],
+        "relative_to_t_ns": observed["t_ns"],
+    }
+    assert client.post(COMMAND, json=trajectory).status_code == 204, "sent once, played through"
+    goal_rad = observed["data"]["q"][0] + POLICY_STEP_RAD
+    while (miss := _joint_off(goal_rad=goal_rad)) is not None:
+        assert time.monotonic() < deadline_s, miss
+        time.sleep(POLL_S)
+
+    observed = _observed(client=client)
+    tool = app.robot.tool_poses(q=observed["data"]["q"])[0]
+    up = {"position_m": [0.0, 0.0, DELTA_M], "grip_m": 0.0}
+    relative = {"controller": "ee_pose", "arms": [up], "relative_to_t_ns": observed["t_ns"]}
+    assert client.post(COMMAND, json=relative).json()["code"] == "refused", "no frame"
+    relative["frame"] = "world"
+    goal = anvil.kinematics.Pose(
+        position=[tool.position[0], tool.position[1], tool.position[2] + DELTA_M], orientation=tool.orientation
+    )
+    _settles(client=client, command=relative, off=lambda: _tool_off(client=client, goal=goal), deadline_s=deadline_s)
+
+    observed = _observed(client=client)
+    turned = {"position_m": [0.0, 0.0, DELTA_M], "rotation_rad": [0.0, 0.0, DELTA_RAD], "grip_m": 0.0}
+    relative = {"controller": "ee_pose", "arms": [turned], "relative_to_t_ns": observed["t_ns"], "frame": "gripper"}
+    tool = app.robot.tool_poses(q=observed["data"]["q"])[0]
+    arm = policy.absolute_pose(target=policy.EePoseTarget.model_validate(relative), observed=[tool]).arms[0]
+    goal = anvil.kinematics.Pose(position=arm.position_m, orientation=arm.orientation)
+    _settles(client=client, command=relative, off=lambda: _tool_off(client=client, goal=goal), deadline_s=deadline_s)
+    assert client.request("DELETE", ROBOT, json={"dehome": False}).status_code == 202
+    wait_for_phase(client=client, phase="down")
+
+
+def _observed(client: TestClient) -> dict:
+    """The next `state` the stream sends: what a policy observes, and the stamp its deltas name."""
+    with client.websocket_connect("/api/v1/stream") as socket:
+        socket.send_text(json.dumps({"subscribe": {"state": 30}}))
+        while (envelope := socket.receive_json())["topic"] != "state":
+            pass
+    return envelope
+
+
+def _settles(client: TestClient, command: dict, off: Callable[[], str | None], deadline_s: float) -> None:
+    """Sends `command` again and again until `off` finds the arm at its goal, then for `FLOAT_S` more, and finds it
+    there still: a delta goes no further than the state it names plus it, however often it is sent."""
+    while (miss := off()) is not None:
+        assert time.monotonic() < deadline_s, f"never reached its goal: {miss}"
+        assert client.post(COMMAND, json=command).status_code == 204
+        time.sleep(POLL_S)
+    settled_s = time.monotonic()
+    while time.monotonic() - settled_s < FLOAT_S:
+        assert client.post(COMMAND, json=command).status_code == 204
+        time.sleep(POLL_S)
+    assert (miss := off()) is None, f"left its goal: {miss}"
+
+
+def _joint_off(goal_rad: float) -> str | None:
+    """How far the first joint is from `goal_rad`, `None` when it is there."""
+    q_rad = app.robot.snapshot().q[0]
+    return None if abs(q_rad - goal_rad) <= AT_HOME_RAD else f"joint 1 at {q_rad}, not {goal_rad}"
+
+
+def _tool_off(client: TestClient, goal: anvil.kinematics.Pose) -> str | None:
+    """How far the one arm's measured tool frame is from `goal`, `None` when it is there."""
+    tcp = client.get(ROBOT).json()["tcp"][0]
+    off_m = math.dist(tcp["position_m"], goal.position)
+    dot = abs(sum(a * b for a, b in zip(tcp["orientation"], goal.orientation, strict=True)))
+    off_rad = 2 * math.acos(min(1.0, dot))
+    if off_m <= ARRIVED_M and off_rad <= ARRIVED_RAD:
+        return None
+    return f"tool frame {off_m:.4f} m and {off_rad:.3f} rad from its goal"
 
 
 def _tip_m(client: TestClient) -> list[float]:

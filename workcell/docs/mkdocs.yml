@@ -36,11 +36,15 @@ nav:
       - Run on real arms: how-to/run-on-real-arms.md
       - Record episodes and export a dataset: how-to/record-and-export.md
       - Replay an episode: how-to/replay-an-episode.md
+      - Deploy a policy: how-to/deploy-a-policy.md
       - Watch a robot live in Foxglove: how-to/watch-live-in-foxglove.md
+      - Protect the motors from heat and overload: how-to/protect-the-motors.md
+      - Log your own data into an episode: how-to/log-your-own-data.md
   - Explanation:
       - Actuators, joints and arms: explanation/actuators-joints-and-arms.md
       - The sim: explanation/the-sim.md
       - Collision stop and speed limits: explanation/collision-stop-and-speed-limits.md
+      - Absolute and delta actions: explanation/absolute-and-delta-actions.md
   - Reference:
       - reference/index.md
       - anvil.workcell: reference/workcell.md

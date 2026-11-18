@@ -1,6 +1,7 @@
 import { useCallback } from 'react'
 
 import { ApiError, call, client, type Schemas } from '@/api/client'
+import { robotName } from '@/api/workcell'
 import { ErrorNote } from '@/components/ErrorNote'
 import { DialogContent } from '@/components/ui/Dialog'
 import { Spinner } from '@/components/ui/Spinner'
@@ -31,7 +32,7 @@ type Identity =
 
 const ROBOT_TYPES: Record<NameRecord['robot_type'], string> = {
   unknown: 'Unknown robot',
-  openarm: 'OpenArm',
+  openarm: 'OpenARM',
   openyam: 'OpenYAM',
   gripper: 'Standalone gripper',
 }
@@ -86,7 +87,12 @@ function identityRows(identity: Identity): [string, React.ReactNode][] {
   if (identity.outcome === 'unread') return [['Record', `Could not be read: ${identity.error}`]]
   const { record, calibration } = identity
   const rows: [string, React.ReactNode][] = [
-    ['Robot', `${ROBOT_TYPES[record.robot_type]} v${record.robot_version}`],
+    [
+      'Robot',
+      record.robot_type === 'openarm' || record.robot_type === 'openyam'
+        ? robotName(record.robot_type, record.robot_version)
+        : ROBOT_TYPES[record.robot_type],
+    ],
     ['Joint', `J${record.joint}`],
     ['Side', record.side === 'left' ? 'Left' : 'Right'],
   ]

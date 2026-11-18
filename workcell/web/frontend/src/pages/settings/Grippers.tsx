@@ -83,9 +83,7 @@ export function Grippers({ saved, onSaved }: { saved: WorkcellWire; onSaved: () 
       <div className="flex flex-col gap-1">
         <CardLabel>External gripper</CardLabel>
         <p className="max-w-150 text-sm leading-5 text-muted">
-          Your own end effector, a dexterous hand for example, which your code drives. Give its weight, so the arm holds
-          it up, and the CAN IDs it answers on if it shares the arm&apos;s bus, so they are kept clear of the arm&apos;s
-          own motors.
+          Your own end effector, driven by your code. Give its weight, and its CAN IDs if it shares the arm&apos;s bus.
         </p>
       </div>
       <div className="flex flex-col divide-y divide-line">

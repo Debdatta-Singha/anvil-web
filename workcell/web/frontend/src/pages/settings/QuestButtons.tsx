@@ -1,19 +1,10 @@
 import { useCallback, useEffect, useState } from 'react'
 
 import { ApiError, call, client, type Schemas } from '@/api/client'
-import {
-  axisLockName,
-  buttonLabel,
-  defaultArgument,
-  type LockedArms,
-  parseAxisLock,
-  parseAxisLockBinding,
-  parseBinding,
-} from '@/api/teleop'
+import { buttonLabel, defaultArgument, type LockedArms, parseBinding } from '@/api/teleop'
 import { loadProfiles, profilesOf, type TuningProfile } from '@/api/tuning'
-import type { WorkcellWire } from '@/api/workcell'
+import { familyLabel, type WorkcellWire } from '@/api/workcell'
 import { ErrorNote } from '@/components/ErrorNote'
-import { Button } from '@/components/ui/Button'
 import { Card, CardLabel } from '@/components/ui/Card'
 import { Spinner } from '@/components/ui/Spinner'
 import { Switch } from '@/components/ui/Switch'
@@ -22,9 +13,9 @@ import { usePoll } from '@/lib/usePoll'
 import { cn } from '@/lib/utils'
 
 import { useLoaded } from '../robot-info/data'
-import { AxisLockPicker, LockSummary } from './AxisLockPicker'
+import { AxisLockSetting } from './AxisLockSetting'
 import { NumberField } from './NumberField'
-import { type AnnotationPreset, QuestAnnotations } from './QuestAnnotations'
+import type { AnnotationPreset } from './Annotations'
 import { type HapticsWire, QuestHaptics } from './QuestHaptics'
 import { Empty } from './Tuning'
 
@@ -50,7 +41,7 @@ const ACTION_TITLES: Record<string, string> = {
   set_scale: 'Set reach scale',
   toggle_velocity: 'Velocity feed-forward',
   toggle_rigid: 'Arms rigid',
-  toggle_axis_lock: 'Axis lock',
+  toggle_axis_lock: 'Axis lock on / off',
   rehome: 'Back to the home pose',
   record_start: 'Start recording',
   record_stop: 'Stop recording',
@@ -61,18 +52,19 @@ const ACTION_TITLES: Record<string, string> = {
   controller_on: 'Controller on',
   controller_off: 'Controller off',
   toggle_controller: 'Controller on / off',
+  take_over: 'Take over from the policy / hand back',
 }
 
 const FRAMES = [
   {
     id: 'gripper',
     label: 'Gripper',
-    help: "A motion along the controller's own axes moves the gripper along its own: once the two have turned apart across a declutch, up is wherever the gripper's matching axis points.",
+    help: "Moves follow the gripper's own axes, whichever way it points.",
   },
   {
     id: 'world',
     label: 'World',
-    help: "Up, forward and right in the headset's space move the robot up, forward and right, whichever way the gripper faces. Forward is set by a Recenter button.",
+    help: 'Up is up and forward is forward, whichever way the gripper faces. Recenter sets forward.',
   },
 ] as const
 
@@ -106,7 +98,7 @@ export function QuestButtons({ saved }: { saved: WorkcellWire | null | undefined
     action.run(name, async () => setView(await call(client.PATCH('/api/v1/quest/config', { body }))))
 
   if (saved === null || (loadError instanceof ApiError && loadError.code === 'no_workcell')) {
-    return <Empty title="No workcell chosen yet" line="Pick the robot and how you drive it under Arms." />
+    return <Empty title="No workcell chosen yet" line="Pick the robot and how you control it under Setup." />
   }
   if (view === null) {
     return loadError === null ? (
@@ -122,6 +114,8 @@ export function QuestButtons({ saved }: { saved: WorkcellWire | null | undefined
     velocity_ff: boolean
     rigid: boolean
     axis_locks: (string | null)[]
+    // The axes each arm keeps while locked; absent from an app that keeps them on its buttons instead.
+    axis_lock?: string[]
     bindings: Record<string, string>
     holds: Record<string, string>
     hold_ns: number
@@ -137,109 +131,85 @@ export function QuestButtons({ saved }: { saved: WorkcellWire | null | undefined
     <div className="flex flex-col gap-4">
       <p className="px-1 text-sm leading-5 text-muted">
         {attached
-          ? 'The Quest driver is attached: a change here takes effect on the headset at once, and is kept for the next time it attaches. A headset button changes these too, and the page shows it.'
-          : `Kept for the next time the Quest driver attaches to an ${view.family} robot; Activate attaches it.`}
+          ? 'Changes take effect on the headset at once.'
+          : `Kept for the next time Quest teleop drives an ${familyLabel(view.family)}.`}
       </p>
       <ErrorNote error={action.error ?? loadError ?? presets.error} />
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1fr_1.2fr]">
-        <Card className="gap-4">
-          <CardLabel>Motion</CardLabel>
-          <div className="flex flex-col gap-2">
-            <span className="font-semibold">Motion frame</span>
-            <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Motion frame">
-              {FRAMES.map((frame) => (
-                <button
-                  key={frame.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={config.motion_frame === frame.id}
-                  disabled={busy}
-                  onClick={() => config.motion_frame !== frame.id && patch('frame', { motion_frame: frame.id })}
-                  className={cn(
-                    'h-11 cursor-pointer rounded-sm text-sm font-semibold disabled:cursor-not-allowed',
-                    config.motion_frame === frame.id ? 'bg-ink text-white' : 'bg-surface hover:bg-surface-2'
-                  )}
-                >
-                  {frame.label}
-                </button>
-              ))}
-            </div>
-            <span className="text-[13px] leading-[18px] text-muted">
-              {FRAMES.find((frame) => frame.id === config.motion_frame)?.help}
-            </span>
-          </div>
-          <label className="flex items-center justify-between gap-4">
-            <span className="flex flex-col gap-0.5">
-              <span className="font-semibold">Reach scale</span>
-              <span className="text-[13px] leading-[18px] text-muted">
-                Multiplies how far the controller's motion carries; rotation is never scaled.
-              </span>
-            </span>
-            <NumberField
-              label="Reach scale"
-              className="w-24"
-              value={config.position_scale}
-              disabled={busy}
-              onCommit={(value) => patch('scale', { position_scale: value })}
-            />
-          </label>
-          <Toggle
-            title="Velocity feed-forward"
-            help="On, each arm's target rate goes out as its velocity target, so kd stops braking a move you asked for. Off, kd damps the measured velocity."
-            checked={config.velocity_ff}
-            disabled={busy}
-            onChange={(checked) => patch('velocity', { velocity_ff: checked })}
-          />
-          <Toggle
-            title="Arms rigid"
-            help={
-              followers < 2
-                ? 'For two arms: this workcell has one, so there is no pair to lock.'
-                : 'The two arms move as one body, as for a box held in both jaws: the hand on the clutch drives its arm and the other follows at the transform between them. Neither jaw moves while it is on.'
-            }
-            checked={config.rigid}
-            disabled={busy || (followers < 2 && !config.rigid)}
-            onChange={(checked) => patch('rigid', { rigid: checked })}
-          />
-          <div className="flex flex-col gap-1.5">
-            <span className="flex flex-col gap-0.5">
-              <span className="font-semibold">Axis lock</span>
-              <span className="text-[13px] leading-[18px] text-muted">
-                An arm under a lock moves only along the axes it keeps, through any number of clutches, until its button
-                is pressed again. Bind Axis lock to a button to pick the axes.
-              </span>
-            </span>
-            {config.axis_locks.slice(0, Math.max(1, Math.min(followers, 2))).map((lock, index) => (
-              <div key={index} className="flex min-h-9 items-center justify-between gap-3 text-sm">
-                <span>
-                  <span className="text-muted">
-                    {followers > 1 ? (index === 0 ? 'Left arm' : 'Right arm') : 'Arm'}:{' '}
-                  </span>
-                  {lock === null ? 'every axis' : <LockSummary lock={parseAxisLock(lock)} />}
-                </span>
-                {lock !== null && (
-                  <Button
-                    size="sm"
+      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[1fr_1.2fr]">
+        <div className="flex flex-col gap-4">
+          <Card className="gap-4">
+            <CardLabel>Motion</CardLabel>
+            <div className="flex flex-col gap-2">
+              <span className="font-semibold">Motion frame</span>
+              <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Motion frame">
+                {FRAMES.map((frame) => (
+                  <button
+                    key={frame.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={config.motion_frame === frame.id}
                     disabled={busy}
-                    onClick={() =>
-                      patch('release lock', {
-                        axis_locks: config.axis_locks.map((held, at) => (at === index ? null : held)),
-                      })
-                    }
+                    onClick={() => config.motion_frame !== frame.id && patch('frame', { motion_frame: frame.id })}
+                    className={cn(
+                      'h-11 cursor-pointer rounded-sm text-sm font-semibold disabled:cursor-not-allowed',
+                      config.motion_frame === frame.id ? 'bg-ink text-white' : 'bg-surface hover:bg-surface-2'
+                    )}
                   >
-                    Release
-                  </Button>
-                )}
+                    {frame.label}
+                  </button>
+                ))}
               </div>
-            ))}
-          </div>
-        </Card>
-        <Card className="gap-3">
+              <span className="text-[13px] leading-[18px] text-muted">
+                {FRAMES.find((frame) => frame.id === config.motion_frame)?.help}
+              </span>
+            </div>
+            <label className="flex items-center justify-between gap-4">
+              <span className="flex flex-col gap-0.5">
+                <span className="font-semibold">Reach scale</span>
+                <span className="text-[13px] leading-[18px] text-muted">
+                  Multiplies how far the controller's motion carries; rotation is never scaled.
+                </span>
+              </span>
+              <NumberField
+                label="Reach scale"
+                className="w-24"
+                value={config.position_scale}
+                disabled={busy}
+                onCommit={(value) => patch('scale', { position_scale: value })}
+              />
+            </label>
+            <Toggle
+              title="Velocity feed-forward"
+              help="Smoother, less sluggish following of fast hand moves."
+              checked={config.velocity_ff}
+              disabled={busy}
+              onChange={(checked) => patch('velocity', { velocity_ff: checked })}
+            />
+            <Toggle
+              title="Arms rigid"
+              help={followers < 2 ? 'Needs two arms.' : 'Both arms move as one, as when carrying a box between them.'}
+              checked={config.rigid}
+              disabled={busy || (followers < 2 && !config.rigid)}
+              onChange={(checked) => patch('rigid', { rigid: checked })}
+            />
+          </Card>
+          {saved && (
+            <AxisLockSetting
+              saved={saved}
+              locks={config.axis_lock}
+              held={config.axis_locks}
+              busy={busy}
+              onPatch={(name, body) => void patch(name, body)}
+            />
+          )}
+        </div>
+        <Card className="@container gap-3">
           <div className="flex items-center justify-between">
             <CardLabel>Buttons</CardLabel>
             {busy && <Spinner className="size-4 text-muted" />}
           </div>
-          <div className="grid grid-cols-1 gap-x-5 gap-y-3 md:grid-cols-2">
+          {/* The two controllers side by side only where the card is wide enough for both, whatever the window. */}
+          <div className="grid grid-cols-1 gap-x-5 gap-y-3 @2xl:grid-cols-2">
             {(['left', 'right'] as const).map((hand) => (
               <div key={hand} className="flex flex-col gap-2.5">
                 <span className="text-sm font-semibold text-muted">
@@ -261,6 +231,7 @@ export function QuestButtons({ saved }: { saved: WorkcellWire | null | undefined
                           actions={view.actions}
                           profiles={profiles}
                           presets={presets.value ?? []}
+                          followers={followers}
                           disabled={busy}
                           onChange={(binding) => patch(`bind ${button}`, { bindings: { [button]: binding } })}
                         />
@@ -272,6 +243,7 @@ export function QuestButtons({ saved }: { saved: WorkcellWire | null | undefined
                           actions={view.actions}
                           profiles={profiles}
                           presets={presets.value ?? []}
+                          followers={followers}
                           disabled={busy}
                           onChange={(binding) => patch(`bind ${button} hold`, { holds: { [button]: binding } })}
                         />
@@ -297,53 +269,15 @@ export function QuestButtons({ saved }: { saved: WorkcellWire | null | undefined
               onCommit={(value) => patch('hold', { hold_ns: Math.round(value * NS_PER_MS) })}
             />
           </label>
-          {(['bindings', 'holds'] as const).flatMap((table) =>
-            Object.entries(config[table])
-              .filter(([, binding]) => parseBinding(binding).verb === 'toggle_axis_lock')
-              .map(([button, binding]) => (
-                <AxisLockBinding
-                  key={`${table} ${button}`}
-                  name={`${buttonLabel(button)} ${table === 'holds' ? 'hold' : 'button'}`}
-                  argument={parseBinding(binding).argument ?? ''}
-                  followers={followers}
-                  disabled={busy}
-                  onChange={(argument) =>
-                    patch(`bind ${button}`, { [table]: { [button]: `toggle_axis_lock:${argument}` } })
-                  }
-                />
-              ))
-          )}
           {!recordBound && (
             <p className="text-[13px] leading-[18px] text-warn">
-              No button starts or stops recording, so episodes are recorded from the Teleop page only. Bind Start and
-              Stop recording to buttons to record from the headset.
+              No button records: set Start and Stop recording to record from the headset.
             </p>
           )}
           <p className="text-[13px] leading-[18px] text-muted">
-            Mark success and Mark failure stop the episode being recorded saying how it went, as the Teleop page's
-            Success and Failure do; with none recording, they relabel the one recorded last.
-          </p>
-          <p className="text-[13px] leading-[18px] text-muted">
-            The triggers are not buttons here: the side trigger is the clutch and the index trigger the gripper. Switch
-            tuning profile offers the end-effector pose profiles saved under Tuning, since the headset drives through
-            that controller.
+            The side trigger is the clutch and the index trigger the gripper.
           </p>
         </Card>
-        <QuestAnnotations
-          presets={presets.value ?? []}
-          buttons={view.buttons}
-          bindings={config.bindings}
-          holds={config.holds}
-          titles={ACTION_TITLES}
-          disabled={busy || presets.value === undefined}
-          onSave={(edited) =>
-            void action.run('annotations', async () => {
-              await call(client.PUT('/api/v1/annotation-presets', { body: edited }))
-              presets.reload()
-            })
-          }
-          onBind={(change) => patch('bind annotation', change)}
-        />
         <QuestHaptics
           haptics={config.haptics}
           attached={attached}
@@ -387,8 +321,8 @@ const selectClass =
 
 /**
  * One button's press or hold binding: the action, and the hand `recenter` takes, the factor `scale` multiplies by, the
- * profile `switch_profile` switches to, the annotation `annotate` pins. The arms and axes `toggle_axis_lock` locks are picked under the buttons, where
- * there is room to draw them.
+ * profile `switch_profile` switches to, the annotation `annotate` pins, and the arms `toggle_axis_lock` locks, to the axes
+ * set under Axis lock.
  */
 function Binding({
   name,
@@ -398,6 +332,7 @@ function Binding({
   actions,
   profiles,
   presets,
+  followers,
   disabled,
   onChange,
 }: {
@@ -408,6 +343,7 @@ function Binding({
   actions: string[]
   profiles: TuningProfile[]
   presets: AnnotationPreset[]
+  followers: number
   disabled: boolean
   onChange: (binding: string | null) => void
 }) {
@@ -445,8 +381,8 @@ function Binding({
               }
             >
               {ACTION_TITLES[name] ?? name}
-              {name === 'switch_profile' && firstProfile === undefined ? ' (save one under Tuning first)' : ''}
-              {name === 'annotate' && firstPreset === undefined ? ' (define one under Annotations first)' : ''}
+              {name === 'switch_profile' && firstProfile === undefined ? ' (save one under Gains & speeds first)' : ''}
+              {name === 'annotate' && firstPreset === undefined ? ' (define one under Data > Annotations first)' : ''}
             </option>
           ))}
         </select>
@@ -499,6 +435,22 @@ function Binding({
             <option value="right">Right</option>
           </select>
         )}
+        {verb === 'toggle_axis_lock' && followers > 1 && (
+          <select
+            aria-label={`${name} locked arms`}
+            className={cn(selectClass, 'w-32')}
+            // An older app's binding names the lock after the arms; the arms are all that is read here.
+            value={(argument ?? 'left').split(':')[0]}
+            disabled={disabled}
+            onChange={(event) => bindWith(verb, event.target.value)}
+          >
+            {ARMS.map((choice) => (
+              <option key={choice.id} value={choice.id}>
+                {choice.label}
+              </option>
+            ))}
+          </select>
+        )}
         {(verb === 'scale' || verb === 'set_scale') && (
           <span className="flex items-center gap-1 text-sm text-muted">
             {verb === 'scale' ? '×' : '='}
@@ -521,43 +473,3 @@ const ARMS: { id: LockedArms; label: string }[] = [
   { id: 'right', label: 'Right arm' },
   { id: 'both', label: 'Both arms' },
 ]
-
-/** The arms an axis lock button locks, on a workcell with two to choose from, and the axes they keep. */
-function AxisLockBinding({
-  name,
-  argument,
-  followers,
-  disabled,
-  onChange,
-}: {
-  name: string
-  argument: string
-  followers: number
-  disabled: boolean
-  onChange: (argument: string) => void
-}) {
-  const { arms, lock } = parseAxisLockBinding(argument)
-  return (
-    <div className="flex flex-col gap-2 border-t border-line pt-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="font-semibold">{name}'s axis lock</span>
-        {followers > 1 && (
-          <select
-            aria-label={`${name} locked arms`}
-            className={selectClass}
-            value={arms}
-            disabled={disabled}
-            onChange={(event) => onChange(`${event.target.value}:${axisLockName(lock)}`)}
-          >
-            {ARMS.map((choice) => (
-              <option key={choice.id} value={choice.id}>
-                {choice.label}
-              </option>
-            ))}
-          </select>
-        )}
-      </div>
-      <AxisLockPicker lock={lock} disabled={disabled} onChange={(next) => onChange(`${arms}:${axisLockName(next)}`)} />
-    </div>
-  )
-}

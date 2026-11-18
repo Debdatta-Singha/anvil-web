@@ -38,7 +38,7 @@ export function CompressEpisode({ episode, size }: { episode: Schemas['Episode']
       {confirming && (
         <DialogContent
           title={`Compress episode ${episodeLabel(episode.index)}?`}
-          description="Its camera frames are re-encoded as H.264 video, a small part of their size, and the recording on the machine is replaced. Compression is lossy: the original frames are gone for good and it can’t be undone. Nothing else in the recording changes."
+          description="Its cameras are saved as ordinary video, a small part of their size, and look the same. The original frames are not kept, so this can’t be undone. Nothing else in the recording changes."
           className="max-w-110"
         >
           {busy !== null && (

@@ -6,7 +6,6 @@ import { presetRobot, type WorkcellWire } from '@/api/workcell'
 import { ErrorNote } from '@/components/ErrorNote'
 import { Loading } from '@/components/Loading'
 import { cn } from '@/lib/utils'
-import { useViewFrames } from '@/pages/robot-info/useViewFrames'
 
 import { planPoses } from './plan'
 import { PreviewScene } from './previewScene'
@@ -31,7 +30,6 @@ export default function RobotPreview({
 }) {
   const container = useRef<HTMLDivElement>(null)
   const built = useRef<PreviewScene | null>(null)
-  const frames = useViewFrames(built)
   const [robot, setRobot] = useState<{ urdf: string; joints: UrdfJoint[]; plan: string | null } | null>(null)
   const [error, setError] = useState<unknown>(null)
   const [loading, setLoading] = useState(true)
@@ -51,7 +49,6 @@ export default function RobotPreview({
     setLoading(true)
     const scene = new PreviewScene(container.current)
     built.current = scene
-    scene.showFrames(frames.current)
     const poses = robot.plan === null ? [] : planPoses(robot.plan, wire, robot.joints)
     const axes = wire.robot.arms.flatMap((arm) => {
       const j1 = (arm.description.joints as { name: string; motor: string }[]).find((joint) => joint.motor === 'J1')
@@ -72,7 +69,7 @@ export default function RobotPreview({
       scene.dispose()
       built.current = null
     }
-  }, [robot, wire, above, frames])
+  }, [robot, wire, above])
 
   return (
     <div

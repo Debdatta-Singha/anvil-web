@@ -33,7 +33,8 @@ TOPICS = {
     "on the last tick (clamped) and on any tick since the active controller was activated (clamped_since_activation), "
     "the commanded positions, the active controller and how far its gains have ramped (gain_ramp, 0 to 1, null while "
     "no controller is active), achieved_hz and late_us; t_ns is the hw stamp",
-    "robot": "the robot's status, as GET /robot gives it; t_ns is the hw stamp, null while the robot is down",
+    "robot": "the robot's status, as GET /robot gives it, who drives among it; t_ns is the hw stamp, null while the "
+    "robot is down",
     "driver": "the attached driver's status, as GET /driver gives it in status; null while none is attached",
     "recording": "the recording's status, as GET /recording gives it",
     "cameras": "the open cameras, as GET /cameras gives them, with the rate each delivers and the frames it dropped",
@@ -51,6 +52,9 @@ RECENT_EVENTS = 200
 MAX_RATE_HZ = 60.0
 # The pass that reads the loop runs at least this often while nobody asks for more, so a fault is found and said.
 WATCH_HZ = 10.0
+# How long the `state` the stream sent stays something a remote command can be relative to, by its hw stamp: longer
+# than a policy takes to infer and play out a chunk of actions.
+STATES_KEPT_NS = 5_000_000_000
 # Messages a client may fall behind by before it is closed, and the code it is closed with: try again later.
 CLIENT_BACKLOG = 256
 CLOSE_TRY_AGAIN = 1013
@@ -154,6 +158,8 @@ class Hub:
         self._stopped = threading.Event()
         self._thread: threading.Thread | None = None
         self._recent: deque[Event] = deque(maxlen=RECENT_EVENTS)
+        # The measured positions of each `state` sampled for a client, by its hw stamp, oldest first.
+        self._states: deque[tuple[int, list[float]]] = deque()
 
     def start(self, sample: Sample) -> None:
         self._stopped.clear()
@@ -182,6 +188,25 @@ class Hub:
         """The last `RECENT_EVENTS` events, oldest first."""
         with self._lock:
             return list(self._recent)
+
+    def measured_q(self, t_ns: int) -> list[float] | None:
+        """The positions measured at the `state` stamped `t_ns`, as the stream sent them, `None` when no state sampled
+        in the last `STATES_KEPT_NS` was stamped so."""
+        with self._lock:
+            return next((q for kept_ns, q in self._states if kept_ns == t_ns), None)
+
+    def _keep_state(self, t_ns: int | None, data: dict[str, Any]) -> None:
+        """Keeps the positions of a pass's `state`, if it sampled one."""
+        if t_ns is None or "state" not in data:
+            return
+        q = data["state"]["q"]
+        with self._lock:
+            # A stamp no later than the newest is a new loop's clock, a sim's started again: what came before is not it.
+            if self._states and t_ns <= self._states[-1][0]:
+                self._states.clear()
+            self._states.append((t_ns, q))
+            while t_ns - self._states[0][0] > STATES_KEPT_NS:
+                self._states.popleft()
 
     async def serve(self, websocket: WebSocket) -> None:
         """Runs one socket until it closes: its subscriptions in, its queue out."""
@@ -272,6 +297,7 @@ class Hub:
                 if topics_due:
                     due.append((client, topics_due))
         t_ns, data = sample(topics=frozenset(topic for _, topics_due in due for topic in topics_due))
+        self._keep_state(t_ns=t_ns, data=data)
         data_json = {topic: _json(data=value) for topic, value in data.items()}
         texts: dict[str, str] = {}
         for client, topics_due in due:

@@ -56,10 +56,8 @@ export function KeyboardDrive({ glance, fullscreen = false }: { glance: Glance; 
       }}
       className={cn(
         'relative flex-1 overflow-hidden bg-[#f7f7f5] outline-none focus-within:ring-2 focus-within:ring-accent/60',
-        // Tall enough that the controls clear the arm buttons above them, the taller on a phone held upright, where
-        // the buttons wrap into rows above the sliders. Full screen is the screen's height instead, so a phone held
-        // sideways, shorter than that, still shows them.
-        fullscreen ? 'rounded-none' : 'min-h-[36rem] rounded-lg sm:min-h-96'
+        // Tall enough that the controls clear the arm buttons above them.
+        fullscreen ? 'rounded-none' : 'min-h-96 rounded-lg'
       )}
       data-testid="keyboard-drive"
     >

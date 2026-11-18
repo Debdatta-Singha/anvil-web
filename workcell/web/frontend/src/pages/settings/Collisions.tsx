@@ -53,7 +53,7 @@ export function Collisions() {
     return (
       <Card className="items-center gap-2 py-10 text-center">
         <span className="text-xl font-semibold">No workcell chosen yet</span>
-        <span className="max-w-110 text-[15px] text-muted">Pick the robot and how you drive it under Arms.</span>
+        <span className="max-w-110 text-[15px] text-muted">Pick the robot and how you control it under Setup.</span>
       </Card>
     )
   }
@@ -86,8 +86,7 @@ export function Collisions() {
         <div className="flex flex-col gap-1">
           <CardLabel>The robot itself</CardLabel>
           <p className="max-w-150 text-sm leading-5 text-muted">
-            Every pair of the robot&rsquo;s parts that can touch, checked on the outlines of their meshes. The margin is
-            how near two parts may close before the action is taken.
+            The margin is how close two parts may get before the action is taken.
           </p>
         </div>
         <span className="text-sm font-semibold">An arm on the other arm or the torso</span>
@@ -108,8 +107,7 @@ export function Collisions() {
           <div className="flex flex-col gap-1">
             <CardLabel>Keep-out boxes</CardLabel>
             <p className="max-w-150 text-sm leading-5 text-muted">
-              Space the arms stay out of: a table, a wall, a fixture. Each box has its own action and margin, a color it
-              is drawn in, and a group to list it under. Configure opens the robot to place them.
+              Space the arms stay out of, such as a table, a wall or a fixture.
             </p>
           </div>
           <div className="flex gap-2">

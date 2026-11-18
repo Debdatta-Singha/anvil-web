@@ -24,7 +24,7 @@ const FEATURES: {
     label: 'Quest operator in the 3D view',
     icon: PersonStanding,
     where: 'Robot, while the Quest drives',
-    help: 'Draws whoever holds the Quest’s controllers, standing across from the robot, while the headset is worn or hung round the neck, from a streamer of 1.3.0 or newer. It shows the operator’s own motion, not where the arms are told to go.',
+    help: 'Draws the person holding the Quest controllers, across from the robot. Needs streamer 1.3.0 or newer.',
   },
   {
     key: 'collision_avoidance',
@@ -32,7 +32,7 @@ const FEATURES: {
     icon: Boxes,
     where: 'Robot tab',
     settings: { tab: 'collisions', label: 'Collisions' },
-    help: 'Holds the arms short of themselves and of keep-out boxes, or warns, as each rule under Collisions says. Off, nothing is checked: the arms are never held for a collision, and homing never stops short.',
+    help: 'Stops the arms short of each other and of keep-out boxes, as set under Collisions.',
   },
   {
     key: 'lerobot_export',
@@ -40,7 +40,7 @@ const FEATURES: {
     icon: Database,
     where: 'Data tab · Export to LeRobot',
     settings: { tab: 'folders', label: 'Folders' },
-    help: 'Turns picked episodes into a LeRobot dataset on the machine, to download and open with LeRobot. Encoding the video takes minutes of CPU, so it runs only while the robot is idle and stops, keeping nothing, the moment you record, drive or move it.',
+    help: 'Turns picked episodes into a LeRobot dataset to download. Runs only while the robot is idle.',
   },
   {
     key: 'udcap_gloves',
@@ -48,7 +48,7 @@ const FEATURES: {
     icon: Grab,
     where: 'Control tab',
     settings: { tab: 'gloves', label: 'Gloves' },
-    help: 'Drives a RealHand L6 bolted to each arm from a UDCap glove, beside the robot rather than through it: pair and calibrate the gloves and find the hands on the CAN links; each hand then starts off, and its glove’s B button, or the Control tab, switches it to follow the fingers or to grasp. A glove’s A button switches its side’s Quest controller, for teleop with the controller strapped to the glove. Needs the gloves’ USB receiver on the machine.',
+    help: 'Drives a RealHand L6 on each arm from a UDCap glove. Needs the gloves’ USB receiver on this machine.',
   },
 ]
 

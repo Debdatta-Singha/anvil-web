@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 
-import { ApiError, call, client, type Schemas } from './client'
+import { call, client, type Schemas } from './client'
 import { useEvents, type StreamEvent } from './stream'
 
 /** The saved workcell's homing run, the park pose first and the home pose last, as `GET /workcell/homing` gives it. */
@@ -52,15 +52,9 @@ export function restoreHoming(): Promise<Homing> {
   return call(client.POST('/api/v1/workcell/homing/restore'))
 }
 
-/**
- * Every arm floating under the hand: the robot brought up if it is down, whatever driver is attached detached, and the
- * float driver attached in its place.
- */
-export async function startFloat(down: boolean): Promise<void> {
-  if (down) await call(client.POST('/api/v1/robot'))
-  await call(client.DELETE('/api/v1/driver')).catch((error: unknown) => {
-    if (!(error instanceof ApiError && error.code === 'no_driver')) throw error
-  })
+/** Every arm floating under the hand: the robot, deactivated, brought up with the float driver attached. */
+export async function startFloat(): Promise<void> {
+  await call(client.POST('/api/v1/robot'))
   await call(client.PUT('/api/v1/driver', { body: { name: 'float', options: {} } }))
 }
 

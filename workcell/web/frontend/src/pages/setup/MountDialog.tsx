@@ -234,7 +234,7 @@ export function MountDialog({
                     Clear the shaded column around its base, all the way up: it stands straight up, then turns its base
                     to both ends and back. Leave room beyond it too.
                   </li>
-                  <li>Stay by it with the e-stop in reach.</li>
+                  <li>Stay by it, and be careful while it moves.</li>
                   {arms.length > 1 && <li>The arms go one at a time; clear both before starting.</li>}
                 </ol>
               </div>

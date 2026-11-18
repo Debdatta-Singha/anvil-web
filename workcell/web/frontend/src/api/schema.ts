@@ -86,7 +86,7 @@ export interface paths {
     /**
      * Get Robot Sim Scenes
      * @description The scenes the sim can stand the robot in, by name, which the preferences' `sim_scene` chooses from for the next
-     *     Activate: every one the sim ships but a stand's own, which a `sim_scene` of `null` stands a robot on a stand in.
+     *     Activate: the workbench scenes the sim ships; a `sim_scene` of `null` stands a robot on its stand.
      */
     get: operations['get_robot_sim_scenes_api_v1_robot_sim_scenes_get']
     put?: never
@@ -112,6 +112,27 @@ export interface paths {
      *     has yet; one already open stays as it is. Only while the sim is chosen.
      */
     post: operations['post_robot_sim_window_api_v1_robot_sim_window_post']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/robot/sim/reset-props': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    /**
+     * Post Robot Sim Reset Props
+     * @description Puts every loose body of the sim's scene, what the arms knocked off the bench, back where the scene sets it, at
+     *     rest; the robot is left as it is, up and driven or down. Only while the sim is chosen.
+     */
+    post: operations['post_robot_sim_reset_props_api_v1_robot_sim_reset_props_post']
     delete?: never
     options?: never
     head?: never
@@ -313,7 +334,8 @@ export interface paths {
      * Post Settings Save
      * @description Saves the tuning `controller` runs now into the saved workcell, which a robot brought up next runs: each chain
      *     joint's gains into that controller's section of its arm's tuning, the gravity corrections and the gripper's gains
-     *     and assist, which every controller reads, onto the arm. `ee_pose`'s IK parameters are not kept.
+     *     and assist, which every controller reads, onto the arm; `ee_pose`'s rest posture goes into its section's IK too,
+     *     and its other IK parameters are not kept.
      */
     post: operations['post_settings_save_api_v1_controllers__controller__settings_save_post']
     delete?: never
@@ -400,8 +422,8 @@ export interface paths {
     /**
      * Post Tuning Profile Apply
      * @description Retunes the profile's controller to it, its gains ramping there over the `gain_slew_s` preference, and keeps
-     *     it as the profile the controller is on, which the next robot up starts it on. Refused for one that does not fit
-     *     the robot's arms.
+     *     it as the profile the controller is on, which the next robot up starts it on; with the robot down, only keeps it.
+     *     Refused for one that does not fit the robot's arms.
      */
     post: operations['post_tuning_profile_apply_api_v1_tuning_profiles__profile_id__apply_post']
     delete?: never
@@ -1029,7 +1051,7 @@ export interface paths {
     patch?: never
     trace?: never
   }
-  '/api/v1/driver/command': {
+  '/api/v1/policy/command': {
     parameters: {
       query?: never
       header?: never
@@ -1039,11 +1061,60 @@ export interface paths {
     get?: never
     put?: never
     /**
-     * Post Driver Command
-     * @description One command for the remote driver's controller. Stream `ee_pose` and `joint` at 10 Hz or faster, since one older
-     *     than 100 ms holds the arms; a `joint_trajectory` is sent once.
+     * Post Policy Command
+     * @description One command from the policy, for the controller it names, made active when it is not. Stream `ee_pose` and
+     *     `joint` at 10 Hz or faster, since one older than 100 ms holds the arms; a `joint_trajectory` is sent once. Refused
+     *     as `teleop_driving` while teleop has the arms, and as `no_policy` before the policy is first handed them. A command
+     *     with `relative_to_t_ns` moves by deltas from the recent `state` the stream sent with that `t_ns`.
      */
-    post: operations['post_driver_command_api_v1_driver_command_post']
+    post: operations['post_policy_command_api_v1_policy_command_post']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/policy': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * Get Policy
+     * @description Who has the arms, and what the policy has sent: a policy's commands move them while `driving` is
+     *     `policy`.
+     */
+    get: operations['get_policy_api_v1_policy_get']
+    /**
+     * Put Policy
+     * @description Names the policy's client, a checkpoint say, in every episode recorded from now on, the robot up or not.
+     */
+    put: operations['put_policy_api_v1_policy_put']
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/driving': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    /**
+     * Put Driving
+     * @description Hands the arms to the teleop driver or to the policy; they hold between the two, and the Quest drives
+     *     once its grip closes again. Handed to teleop with leaders, each leader is first played to its follower, the robot
+     *     `homing` meanwhile, so leader-follower takes over with nothing to move.
+     */
+    put: operations['put_driving_api_v1_driving_put']
+    post?: never
     delete?: never
     options?: never
     head?: never
@@ -1061,7 +1132,7 @@ export interface paths {
     put?: never
     /**
      * Post Driver Keyboard
-     * @description What the page's keyboard, mouse and touch screen say, for the keyboard driver. Send the keys and sticks held at
+     * @description What the page's keyboard and mouse say, for the keyboard driver. Send the keys and sticks held at
      *     10 Hz or faster while any is: they last 300 ms after the last say, so a page that stops saying stops the arm.
      */
     post: operations['post_driver_keyboard_api_v1_driver_keyboard_post']
@@ -1318,7 +1389,8 @@ export interface paths {
     }
     /**
      * Get Force Feedback
-     * @description The leaders' force feedback as the robot up runs it; refused for a robot without leaders.
+     * @description The leaders' force feedback: as the robot up runs it, else what the next robot with leaders comes up with,
+     *     whatever the workcell is now, so it is set before leaders are chosen.
      */
     get: operations['get_force_feedback_api_v1_force_feedback_get']
     put?: never
@@ -1328,10 +1400,38 @@ export interface paths {
     head?: never
     /**
      * Patch Force Feedback
-     * @description A JSON merge-patch over what `GET /force-feedback` gives, taken at once, the leaders' gains slewing to it, and
-     *     kept for every robot with leaders brought up next: `{"enabled": true}` turns it on at the share it was left at.
+     * @description A JSON merge-patch over what `GET /force-feedback` gives, kept for every robot with leaders brought up next, and
+     *     taken at once by one up, the leaders' gains slewing to it: `{"enabled": true}` turns it on at the share it was left
+     *     at. Kept whatever the workcell is now, for the next robot with leaders.
      */
     patch: operations['patch_force_feedback_api_v1_force_feedback_patch']
+    trace?: never
+  }
+  '/api/v1/protection': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * Get Protection
+     * @description The limits motor protection holds the robot to: the levels, each some way short of the temperature a drive lets
+     *     go of its joint at, and what happens at each. What it makes of the motors now is `GET /robot`'s `protection`.
+     */
+    get: operations['get_protection_api_v1_protection_get']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    /**
+     * Patch Protection
+     * @description A JSON merge-patch over the limits `GET /protection` gives, kept for every robot brought up next and taken at
+     *     once by one that is up, every level starting over as not tripped; a field set to `null` goes back to the shipped
+     *     one. `{"temperature": {"levels": []}}` watches no temperature.
+     */
+    patch: operations['patch_protection_api_v1_protection_patch']
     trace?: never
   }
   '/api/v1/engagement': {
@@ -1614,6 +1714,54 @@ export interface paths {
     get: operations['get_shares_api_v1_shares_get']
     put?: never
     post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/recording/channels': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * Get Recording Channels
+     * @description Every channel declared, the drivers' own among them.
+     */
+    get: operations['get_recording_channels_api_v1_recording_channels_get']
+    /**
+     * Put Recording Channel
+     * @description Declares a channel of the client's own, a sensor's say, into every episode recorded from now on, the one being
+     *     recorded included, so messages can be posted on it; one on a topic declared already replaces it from the next
+     *     episode. Held until the backend stops: a program declares its channels each time it starts.
+     */
+    put: operations['put_recording_channel_api_v1_recording_channels_put']
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/recording/messages': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    /**
+     * Post Recording Messages
+     * @description Writes each message into the episode being recorded, in order, on a channel `PUT /recording/channels` declared;
+     *     taken and dropped while nothing records, so a program can post all the time. A message without `t_ns` is stamped as
+     *     the web app received it.
+     */
+    post: operations['post_recording_messages_api_v1_recording_messages_post']
     delete?: never
     options?: never
     head?: never
@@ -2387,10 +2535,11 @@ export interface paths {
     get: operations['get_system_port_api_v1_system_port_get']
     /**
      * Put System Port
-     * @description Saves the port the web app serves on and restarts it there, which drops this page's connection for a few seconds
-     *     while systemd starts it again. Only where it runs as a service; refused while the robot is up or a recording runs,
-     *     which the restart would drop, and for a port the headset's teleop takes or something else already listens on, where
-     *     the restarted web app could not serve.
+     * @description Saves the port the web app serves on. Where it runs as a service, it restarts there at once, which drops this
+     *     page's connection for a few seconds while systemd starts it again, and is refused while the robot is up or a
+     *     recording runs, which the restart would drop; started by hand, the next `anvil-web serve` without `--port` serves
+     *     there. Refused for a port the headset's teleop takes or something else already listens on, where the web app could
+     *     not serve.
      */
     put: operations['put_system_port_api_v1_system_port_put']
     post?: never
@@ -2642,13 +2791,17 @@ export interface components {
      * ArmPoseTarget
      * @description One arm's end-effector target in the world frame: `position_m` x y z, `orientation` a unit quaternion x y z w,
      *     and the gripper's opening. `hand_speed_mps` is how fast the target is moving, which the controller lets the links
-     *     keep up with; `hold` stops the arm where it is.
+     *     keep up with; `hold` stops the arm where it is. In a delta, `position_m` is how far the tool frame moves and
+     *     `rotation_rad` how it turns, a rotation vector: about its direction, by its length in radians; both along the
+     *     command's `frame`, and `orientation` is not sent. The grip stays absolute.
      */
     ArmPoseTarget: {
       /** Position M */
       position_m: number[]
       /** Orientation */
-      orientation: number[]
+      orientation?: number[] | null
+      /** Rotation Rad */
+      rotation_rad?: number[] | null
       /** Grip M */
       grip_m: number
       /**
@@ -2718,6 +2871,8 @@ export interface components {
       /** Profiles */
       profiles: number[]
     }
+    /** Format: base64 */
+    Base64: string
     /**
      * BetaRelease
      * @description `GET /system/software/beta`: the newest anvil-web on PyPI and the newest anvil-robotics the installed anvil-web
@@ -2974,6 +3129,18 @@ export interface components {
       missing: string[]
     }
     /**
+     * ChannelSchema
+     * @description The schema a channel's messages follow, as `anvil.recorder.Schema` states it: the type it describes, e.g.
+     *     `acme.WristForce`, how it is encoded, e.g. `protobuf` or `jsonschema`, and the schema itself, as base64.
+     */
+    ChannelSchema: {
+      /** Name */
+      name: string
+      /** Encoding */
+      encoding: string
+      data: components['schemas']['Base64']
+    }
+    /**
      * CollisionAction
      * @description What happens as the arms close on a keep-out box, or on themselves, nearer than the margin: `hold` holds them
      *     short, a driver kept attached and driving away let through; `warn` holds nothing, and buzzes the Quest; `off`
@@ -3170,8 +3337,7 @@ export interface components {
     /**
      * DriverInfo
      * @description One driver the backend has, as `GET /drivers` lists it: whether it can drive the saved workcell and why not,
-     *     what it waits on before it attaches, the JSON schema of the options it takes, and the options it was last attached
-     *     with since the backend started, `None` if it was not.
+     *     what it waits on before it attaches, and the JSON schema of the options it takes.
      */
     DriverInfo: {
       /** Name */
@@ -3188,10 +3354,6 @@ export interface components {
       options_schema: {
         [key: string]: unknown
       }
-      /** Last Options */
-      last_options: {
-        [key: string]: unknown
-      } | null
     }
     /**
      * DriverState
@@ -3210,8 +3372,30 @@ export interface components {
       }
     }
     /**
+     * Drives
+     * @description Who drives the arms once the robot is up: teleop alone, the policy alone, or both, teleop first and the arms
+     *     handed between them.
+     * @enum {string}
+     */
+    Drives: 'teleop' | 'policy' | 'both'
+    /**
+     * Driving
+     * @description Who has the arms while the robot is up: the teleop driver, or the policy.
+     * @enum {string}
+     */
+    Driving: 'teleop' | 'policy'
+    /**
+     * DrivingChange
+     * @description `PUT /driving`: who the arms go to.
+     */
+    DrivingChange: {
+      by: components['schemas']['Driving']
+    }
+    /**
      * EePoseTarget
-     * @description `ee_pose`'s command: one target per arm, in the workcell's arm order.
+     * @description `ee_pose`'s command: one target per arm, in the workcell's arm order. With `relative_to_t_ns`, the `t_ns` of a
+     *     `state` message from `WS /stream`, each arm's pose is a delta from where that state put its tool frame, in `frame`:
+     *     `world` moves along and turns about the world's axes, `gripper` along and about the gripper's own.
      */
     EePoseTarget: {
       /**
@@ -3221,6 +3405,9 @@ export interface components {
       controller: 'ee_pose'
       /** Arms */
       arms: components['schemas']['ArmPoseTarget'][]
+      /** Relative To T Ns */
+      relative_to_t_ns?: number | null
+      frame?: components['schemas']['PoseFrame'] | null
     }
     /**
      * EnableLink
@@ -3426,6 +3613,14 @@ export interface components {
       /** Differs */
       differs: string[]
     }
+    /**
+     * FramePreset
+     * @description A set of coordinate frames the 3D views draw, found on whatever robot they show: `main` the world's and each
+     *     hand's tool frame, `hands` the tool frames alone, `bases` the world's and each unit's and arm's base, `all` every
+     *     link's, `none` no frame, and `custom` the links picked by name.
+     * @enum {string}
+     */
+    FramePreset: 'main' | 'hands' | 'bases' | 'all' | 'none' | 'custom'
     /**
      * Gains
      * @description One joint's position and velocity gains, and the fastest its target moves, degrees per second; `None` leaves the
@@ -3748,6 +3943,28 @@ export interface components {
       password?: string | null
     }
     /**
+     * HotMotor
+     * @description One motor over a protection level now, as `anvil.control.HotMotor` reports it, with the arm and joint its
+     *     actuator is: `sensor` is which of its temperatures is over, `temp_c` what it read, `trips_at_c` where the level
+     *     trips and `cutoff_c` where its drive lets go of the joint.
+     */
+    HotMotor: {
+      /** Actuator */
+      actuator: number
+      /** Arm */
+      arm: string
+      /** Joint */
+      joint: string
+      sensor: components['schemas']['TemperatureSensor']
+      /** Temp C */
+      temp_c: number
+      /** Trips At C */
+      trips_at_c: number
+      /** Cutoff C */
+      cutoff_c: number
+      action: components['schemas']['ProtectionAction']
+    }
+    /**
      * Identified
      * @description Which shipped arm one interface carries, as the SDK judges it: every candidate, those missing fewest motors
      *     first, the family those share where it is one, and the side and role the motors' records name.
@@ -3791,7 +4008,9 @@ export interface components {
      * JointTarget
      * @description `joint`'s command: a position per actuator of the robot, as `GET /workcell/urdf/joints` orders them, an optional
      *     velocity per actuator, and one grip per arm in the workcell's arm order. A gripper's actuator in `q_rad` and
-     *     `qd_radps` is not read: its arm's grip says where it goes.
+     *     `qd_radps` is not read: its arm's grip says where it goes. With `relative_to_t_ns`, the `t_ns` of a `state` message
+     *     from `WS /stream`, `q_rad` is a delta from the positions measured in that state; grips and velocities stay as they
+     *     are.
      */
     JointTarget: {
       /**
@@ -3805,6 +4024,8 @@ export interface components {
       qd_radps?: number[] | null
       /** Grips */
       grips: components['schemas']['GripTarget'][]
+      /** Relative To T Ns */
+      relative_to_t_ns?: number | null
     }
     /**
      * KeepOutGap
@@ -3838,8 +4059,8 @@ export interface components {
     }
     /**
      * KeyboardInput
-     * @description What the page says, as often as it says it: every key `held` now, by name; how far its sticks are pushed, a touch
-     *     screen's, `move_view` and `turn_view` along and about the view's forward, left and up, each from -1 to 1; the keys
+     * @description What the page says, as often as it says it: every key `held` now, by name; how far its on-screen sliders are
+     *     pushed, `move_view` and `turn_view` along and about the view's forward, left and up, each from -1 to 1; the keys
      *     `pressed` since it last said, once each; the way its view faces, `heading_rad` about world +z from +x, what W drives
      *     toward; and, where the operator chose one, the arm to `drive` or a spot clicked as a `goal`.
      */
@@ -3947,6 +4168,26 @@ export interface components {
       message: string
     }
     /**
+     * LoggedMessage
+     * @description One message on a declared channel, encoded as it says, as base64, and `t_ns`, when its source took it on the
+     *     box's `CLOCK_MONOTONIC`; `None` stamps it when the web app received it, all a program off the box can give.
+     */
+    LoggedMessage: {
+      /** Topic */
+      topic: string
+      data: components['schemas']['Base64']
+      /** T Ns */
+      t_ns?: number | null
+    }
+    /**
+     * LoggedMessages
+     * @description `POST /recording/messages`: messages, written in order into the episode being recorded.
+     */
+    LoggedMessages: {
+      /** Messages */
+      messages: components['schemas']['LoggedMessage'][]
+    }
+    /**
      * MenuChoice
      * @description One value a menu control takes, and what the driver calls it.
      */
@@ -3998,6 +4239,30 @@ export interface components {
       registers: {
         [key: string]: unknown
       }[]
+    }
+    /**
+     * MotorProtection
+     * @description What motor protection makes of the robot now: `action` the most severe any motor is over a level for, `None`
+     *     while none is, since `since`; `hot` each motor over a temperature level, the nearest its cutoff first, and
+     *     `overloaded` each over a torque level, the nearest its full scale first; and `why` the one that asks for `action`,
+     *     as a person reads it. While `action` is `hold`, `park` or `disable`, nothing new may drive the arms.
+     */
+    MotorProtection: {
+      action?: components['schemas']['ProtectionAction'] | null
+      /**
+       * Hot
+       * @default []
+       */
+      hot: components['schemas']['HotMotor'][]
+      /**
+       * Overloaded
+       * @default []
+       */
+      overloaded: components['schemas']['OverloadedMotor'][]
+      /** Since */
+      since?: string | null
+      /** Why */
+      why?: string | null
     }
     /**
      * MountChange
@@ -4126,6 +4391,29 @@ export interface components {
      */
     Outcome: 'unlabeled' | 'success' | 'failure'
     /**
+     * OverloadedMotor
+     * @description One motor over a torque level now, as `anvil.control.OverloadedMotor` reports it, with the arm and joint its
+     *     actuator is: `tau_nm` what its drive reported, `trips_at_nm` where the level trips, `full_scale_nm` its model's
+     *     torque full scale and `over_for_s` how long it has been over.
+     */
+    OverloadedMotor: {
+      /** Actuator */
+      actuator: number
+      /** Arm */
+      arm: string
+      /** Joint */
+      joint: string
+      /** Tau Nm */
+      tau_nm: number
+      /** Trips At Nm */
+      trips_at_nm: number
+      /** Full Scale Nm */
+      full_scale_nm: number
+      /** Over For S */
+      over_for_s: number
+      action: components['schemas']['ProtectionAction']
+    }
+    /**
      * PageEvent
      * @description `POST /telemetry/events`: something only the page knows happened, named as Amplitude names events, with what it
      *     carries, in the session the page keeps: the start of this browser's run of events, milliseconds since the Unix
@@ -4207,6 +4495,37 @@ export interface components {
       }
     }
     /**
+     * PolicyNaming
+     * @description `PUT /policy`: who sends the commands, e.g. a policy and its checkpoint, which every episode recorded from then
+     *     on says, telling its rollouts from an operator's demonstrations; `None` names nobody.
+     */
+    PolicyNaming: {
+      /** Client */
+      client?: string | null
+    }
+    /**
+     * PolicyState
+     * @description `GET /policy`: who has the arms, the teleop driver or the policy, and the policy's side since the robot came up:
+     *     the client it was last named as, the controller the last command it took named, `None` before the first, how many
+     *     commands it took and how many it refused while teleop drove or a motion had the arms, how long ago the client last
+     *     sent one, either way, `None` before the first, and whether a motion has it paused.
+     */
+    PolicyState: {
+      driving: components['schemas']['Driving']
+      /** Client */
+      client: string | null
+      /** Controller */
+      controller: string | null
+      /** Commands */
+      commands: number
+      /** Blocked */
+      blocked: number
+      /** Since Last Sent S */
+      since_last_sent_s: number | null
+      /** Paused */
+      paused: boolean
+    }
+    /**
      * PortChange
      * @description `PUT /system/port`: the port to restart the web app onto; the one it serves on now just restarts it.
      */
@@ -4215,25 +4534,33 @@ export interface components {
       port: number
     }
     /**
+     * PoseFrame
+     * @description The frame an `ee_pose` delta is in: the world's axes, or the gripper's own as the observed state had them.
+     * @enum {string}
+     */
+    PoseFrame: 'world' | 'gripper'
+    /**
      * Preferences
-     * @description What the operator last chose: the driver the command center offers first, with its options, where episodes are
+     * @description What the operator last chose: the teleop driver the command center offers first, with its options, and who
+     *     drives once the robot is up, teleop, the policy or both, and whether a policy deployed runs with DAgger, where
+     *     episodes are
      *     recorded, LeRobot datasets exported and projects made, the pinned session, which a recording that names none goes
      *     into, the setup guide's progress, the Quest's configuration and the keyboard's, their bindings among them, the
-     *     leaders' force feedback, whether the robot comes up only when every check passes and every camera opens, or with as
-     *     much of it as answers, whether every controller holds the arms to their joint limits, what happens as the arms close
-     *     on themselves and on each keep-out box, and how near the arms are let come to themselves before they are held, how
-     *     long a retuned gain takes to get where it was sent, the tuning profiles, the annotations a Quest button pins,
-     *     whether every finished episode is compressed while the robot is idle, whether the robot is served live to Foxglove
-     *     while it is up, whether Activate brings the robot up in the
-     *     sim rather than on the drives, which only `PUT /robot/sim` changes, and the scene the sim stands it in, the port the
-     *     web app serves on, which only `PUT /system/port` changes, which experimental features
-     *     the page shows, each on its own: the Quest's operator in the robot's 3D view, collision avoidance, exporting
-     *     episodes to LeRobot datasets on the box, and driving RealHands from UDCap gloves, with each glove's calibration by
-     *     its name, and whether the 3D view draws where each gripper can reach, what it tints each link by, whether it draws
-     *     the pose the arms are told to go to, a flash on each joint a guard or a limit clamps, each gripper's trail and which
-     *     cameras' views with their live images, which coordinate frames the 3D views draw, and whether Inspect draws an
-     *     episode's arms in 3D; whether the cameras' images are shown only on the box's own screen, which only that screen
-     *     changes; and what the header's health counts the frames lost over.
+     *     leaders' force feedback, the temperatures short of a drive's cutoff and the shares of a motor's torque at which the
+     *     robot is warned of, held, parked or disabled, whether the robot comes up only when every check passes and every
+     *     camera opens, or with as much of it as answers, whether every controller holds the arms to their joint limits, what
+     *     happens as the arms close on themselves and on each keep-out box, and how near the arms are let come to themselves
+     *     before they are held, how long a retuned gain takes to get where it was sent, the tuning profiles, the annotations a
+     *     Quest button pins, whether every finished episode is compressed while the robot is idle, whether the robot is served
+     *     live to Foxglove while it is up, whether Activate brings the robot up in the sim rather than on the drives, which
+     *     only `PUT /robot/sim` changes, and the scene the sim stands it in, the port the web app serves on, which only `PUT
+     *     /system/port` changes, which experimental features the page shows, each on its own: the Quest's operator in the
+     *     robot's 3D view, collision avoidance, exporting episodes to LeRobot datasets on the box, and driving RealHands from
+     *     UDCap gloves, with each glove's calibration by its name, and whether the 3D view draws where each gripper can reach,
+     *     what it tints each link by, whether it draws the pose the arms are told to go to, a flash on each joint a guard or a
+     *     limit clamps, each gripper's trail and which cameras' views with their live images, which coordinate frames the 3D
+     *     views draw, and whether Inspect draws an episode's arms in 3D; whether the cameras' images are shown only on the
+     *     box's own screen, which only that screen changes; and what the header's health counts the frames lost over.
      */
     Preferences: {
       /** Driver */
@@ -4245,6 +4572,13 @@ export interface components {
       options: {
         [key: string]: unknown
       }
+      /** @default teleop */
+      drives: components['schemas']['Drives']
+      /**
+       * Dagger
+       * @default false
+       */
+      dagger: boolean
       /**
        * Sim
        * @default false
@@ -4296,6 +4630,10 @@ export interface components {
       } | null
       /** Force Feedback */
       force_feedback?: {
+        [key: string]: unknown
+      } | null
+      /** Motor Protection */
+      motor_protection?: {
         [key: string]: unknown
       } | null
       /**
@@ -4432,7 +4770,9 @@ export interface components {
        *       "units": false,
        *       "arms": false,
        *       "links": false,
-       *       "names": false
+       *       "names": false,
+       *       "custom": [],
+       *       "name_size_px": 11
        *     }
        */
       view_frames: components['schemas']['ViewFrames']
@@ -4473,6 +4813,29 @@ export interface components {
     ProjectCreate: {
       /** Name */
       name: string
+    }
+    /**
+     * ProtectionAction
+     * @description What a protection level asks of the program driving the robot, least severe first.
+     * @enum {string}
+     */
+    ProtectionAction: 'warn' | 'hold' | 'park' | 'disable'
+    /**
+     * ProtectionLimits
+     * @description The limits motor protection holds the robot to, as `anvil.control.ProtectionLimits` states them.
+     */
+    ProtectionLimits: {
+      temperature: components['schemas']['TemperatureLimits']
+      torque: components['schemas']['TorqueLimits']
+    }
+    /**
+     * ProtectionView
+     * @description `GET /protection`: the limits motor protection holds the robot to, and the ones the SDK ships, which a field
+     *     patched to `null` goes back to.
+     */
+    ProtectionView: {
+      limits: components['schemas']['ProtectionLimits']
+      shipped: components['schemas']['ProtectionLimits']
     }
     /**
      * QuestAbout
@@ -4524,7 +4887,7 @@ export interface components {
      * @description `GET /quest/config`: the Quest's configuration as the attached Quest driver runs it, else as the next attach
      *     will, for the saved workcell's arm family; every button its `bindings` may bind and every action it may bind one
      *     to, `scale:<factor>`, `set_scale:<scale>`, `recenter:<left|right>`, `switch_profile:<number>`, `annotate:<number>`
-     *     and `toggle_axis_lock:<left|right|both>:<gripper|world>:<axes>` taking an argument.
+     *     and `toggle_axis_lock:<left|right|both>` taking an argument.
      */
     QuestConfigView: {
       /** Family */
@@ -4636,6 +4999,19 @@ export interface components {
       stale_by_source: {
         [key: string]: number
       }
+    }
+    /**
+     * RecordingChannel
+     * @description `PUT /recording/channels`: a channel of a client's own, a sensor's say, as `anvil.recorder.Channel` states it:
+     *     its topic, e.g. `/wrist/force`, how its messages are encoded, `json`, `protobuf`, `cdr`, `ros1`, `flatbuffer`,
+     *     `cbor` or `msgpack`, and the schema they follow, required for all but JSON, CBOR and msgpack.
+     */
+    RecordingChannel: {
+      /** Topic */
+      topic: string
+      /** Message Encoding */
+      message_encoding: string
+      schema?: components['schemas']['ChannelSchema'] | null
     }
     /**
      * RecordingStart
@@ -4800,7 +5176,10 @@ export interface components {
      *     looked. `collisions` is what the collision stop holds the arms for and each warning a rule gives now, the hold
      *     first, then nearest first; empty while nothing is that near or the robot is not up. `tcp` is each arm's tool frame,
      *     in the workcell's arm order, empty while there is no loop to read. `sim` is whether the robot is in the sim: up,
-     *     what it came up on; down, what Activate brings it up on, as `PUT /robot/sim` chose.
+     *     what it came up on; down, what Activate brings it up on, as `PUT /robot/sim` chose. `protection` is what motor
+     *     protection makes of the motors' temperatures and torques, nothing over any level while the robot is down.
+     *     `policy` is who has the arms and what the policy has sent, `None` until the policy is first handed them since the
+     *     robot came up.
      */
     RobotStatus: {
       phase: components['schemas']['Phase']
@@ -4856,10 +5235,18 @@ export interface components {
        */
       collisions: components['schemas']['NearCollision'][]
       /**
+       * @default {
+       *       "hot": [],
+       *       "overloaded": []
+       *     }
+       */
+      protection: components['schemas']['MotorProtection']
+      /**
        * Tcp
        * @default []
        */
       tcp: components['schemas']['TcpPose'][]
+      policy?: components['schemas']['PolicyState'] | null
     }
     /**
      * Role
@@ -5073,7 +5460,8 @@ export interface components {
      *     `position_m` x y z and `orientation` a unit quaternion x y z w. `ik_residual_m` is how far from its target the
      *     `ee_pose` controller's latest solve for the arm ended, meters, which a target out of reach leaves large: the arm
      *     goes to the nearest pose it can reach instead. 0 before its first solve, `None` while another controller is
-     *     active.
+     *     active. `grip_m` is the jaw opening its gripper's measured angle comes to, as an `ee_pose` target's `grip_m` is
+     *     written, `None` for an arm whose gripper the stack does not drive.
      */
     TcpPose: {
       /** Position M */
@@ -5082,7 +5470,34 @@ export interface components {
       orientation: number[]
       /** Ik Residual M */
       ik_residual_m?: number | null
+      /** Grip M */
+      grip_m?: number | null
     }
+    /**
+     * TemperatureLevel
+     * @description One temperature level, as `anvil.control.TemperatureLevel` states it.
+     */
+    TemperatureLevel: {
+      /** Below Cutoff C */
+      below_cutoff_c: number
+      action: components['schemas']['ProtectionAction']
+    }
+    /**
+     * TemperatureLimits
+     * @description The temperature levels, as `anvil.control.TemperatureLimits` states them.
+     */
+    TemperatureLimits: {
+      /** Levels */
+      levels: components['schemas']['TemperatureLevel'][]
+      /** Clear C */
+      clear_c: number
+    }
+    /**
+     * TemperatureSensor
+     * @description Which of a motor's two temperatures a reading is.
+     * @enum {string}
+     */
+    TemperatureSensor: 'driver' | 'winding'
     /**
      * Tint
      * @description What the 3D view tints each link by, as a share of its motor's limit: `torque` against the motor's full scale,
@@ -5092,9 +5507,31 @@ export interface components {
      */
     Tint: 'off' | 'torque' | 'temperature' | 'limits'
     /**
+     * TorqueLevel
+     * @description One torque level, as `anvil.control.TorqueLevel` states it.
+     */
+    TorqueLevel: {
+      /** Share */
+      share: number
+      /** For S */
+      for_s: number
+      action: components['schemas']['ProtectionAction']
+    }
+    /**
+     * TorqueLimits
+     * @description The torque levels, as `anvil.control.TorqueLimits` states them.
+     */
+    TorqueLimits: {
+      /** Levels */
+      levels: components['schemas']['TorqueLevel'][]
+      /** Clear Share */
+      clear_share: number
+    }
+    /**
      * TrajectoryTarget
      * @description `joint_trajectory`'s command: waypoints in time order, at most as many as the controller holds, actuators as
-     *     `joint`'s, the first after zero and the last at rest.
+     *     `joint`'s, the first after zero and the last at rest. With `relative_to_t_ns`, as `joint`'s, every waypoint's
+     *     `q_rad` is a delta from the positions measured in that state.
      */
     TrajectoryTarget: {
       /**
@@ -5104,6 +5541,8 @@ export interface components {
       controller: 'joint_trajectory'
       /** Points */
       points: components['schemas']['Waypoint'][]
+      /** Relative To T Ns */
+      relative_to_t_ns?: number | null
     }
     /**
      * TuningProfile
@@ -5275,9 +5714,9 @@ export interface components {
     }
     /**
      * ViewFrames
-     * @description Which coordinate frames the 3D views draw, each its own switch: the world's, the one every Cartesian target and
-     *     gap is measured in, each unit's base where its mount stands it, each arm's base its first joint turns on, and every
-     *     link's; and whether each drawn is named.
+     * @description Which coordinate frames the 3D views draw: a `preset`, or the URDF links picked by name under `custom`; whether
+     *     each drawn is named, in names `name_size_px` tall. Without a preset, as a file saved before there were any, the
+     *     switches say it, each its own: the world's, each unit's base, each arm's base and every link's.
      */
     ViewFrames: {
       /**
@@ -5305,6 +5744,17 @@ export interface components {
        * @default false
        */
       names: boolean
+      preset?: components['schemas']['FramePreset'] | null
+      /**
+       * Custom
+       * @default []
+       */
+      custom: string[]
+      /**
+       * Name Size Px
+       * @default 11
+       */
+      name_size_px: number
     }
     /**
      * Viewer
@@ -5593,6 +6043,24 @@ export interface operations {
     }
   }
   post_robot_sim_window_api_v1_robot_sim_window_post: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+    }
+  }
+  post_robot_sim_reset_props_api_v1_robot_sim_reset_props_post: {
     parameters: {
       query?: never
       header?: never
@@ -7084,7 +7552,7 @@ export interface operations {
       }
     }
   }
-  post_driver_command_api_v1_driver_command_post: {
+  post_policy_command_api_v1_policy_command_post: {
     parameters: {
       query?: never
       header?: never
@@ -7106,6 +7574,90 @@ export interface operations {
           [name: string]: unknown
         }
         content?: never
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+    }
+  }
+  get_policy_api_v1_policy_get: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PolicyState']
+        }
+      }
+    }
+  }
+  put_policy_api_v1_policy_put: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['PolicyNaming']
+      }
+    }
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+    }
+  }
+  put_driving_api_v1_driving_put: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['DrivingChange']
+      }
+    }
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PolicyState']
+        }
       }
       /** @description Validation Error */
       422: {
@@ -7556,6 +8108,61 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['ForceFeedback']
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+    }
+  }
+  get_protection_api_v1_protection_get: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ProtectionView']
+        }
+      }
+    }
+  }
+  patch_protection_api_v1_protection_patch: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': {
+          [key: string]: unknown
+        }
+      }
+    }
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ProtectionView']
         }
       }
       /** @description Validation Error */
@@ -8142,6 +8749,88 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['GoodShares']
+        }
+      }
+    }
+  }
+  get_recording_channels_api_v1_recording_channels_get: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['RecordingChannel'][]
+        }
+      }
+    }
+  }
+  put_recording_channel_api_v1_recording_channels_put: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['RecordingChannel']
+      }
+    }
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+    }
+  }
+  post_recording_messages_api_v1_recording_messages_post: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['LoggedMessages']
+      }
+    }
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
         }
       }
     }

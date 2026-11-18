@@ -73,8 +73,8 @@ export function RobotButtons({ className, compact = false }: { className?: strin
   const canActivate = saved !== null && saved !== undefined && !isRecording && (phase === 'down' || phase === 'up')
   const activateTitle =
     phase === 'up'
-      ? `Back to the home pose${glance.driver === null ? ', then attaches the driver' : ''}`
-      : `Brings the robot up ${robot?.sim ? 'in the sim' : 'on the hardware'}, moves it to the home pose and attaches the driver`
+      ? `Back to the home pose${glance.driver === null ? ', then turns control on' : ''}`
+      : `Brings the robot up ${robot?.sim ? 'in the sim' : 'on the hardware'}, moves it to the home pose and turns control on`
 
   // The robot's state is said by the buttons themselves: what Activate does next, or what it is doing now.
   const activating = (running && run.kind === 'activate') || phase === 'starting' || phase === 'homing'

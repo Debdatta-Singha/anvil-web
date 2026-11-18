@@ -110,18 +110,70 @@ export interface SpeedLimits {
   tcp_max_mps: number | null
 }
 
-/** One arm's tuning (`ArmTuning`), chain joints only. */
+/**
+ * One arm's tuning (`ArmTuning`), chain joints only, and under `ee_pose` the rest posture its IK leans toward, which
+ * the controller's settings carry beside the tuning, in `ik`: the page reads it in with `withRestPosture` and sends it
+ * back with `settingsPatch`.
+ */
 export interface ArmTuning {
   joints: JointGains[]
   gripper: GripperTuning | null
   speed: SpeedLimits
   guards: JointGuards | null
+  /** Each chain joint's rest posture as this arm sees it, degrees; absent for a controller that solves no IK. */
+  rest_deg?: number[]
+}
+
+/** The IK parameters `ee_pose` runs an arm with (`IkParams`): of them the page edits only the rest posture. */
+export interface IkParams {
+  /** Radians, one per slot the solver has room for, the arm's chain joints first. */
+  rest_poses: number[]
+  [key: string]: unknown
 }
 
 /** A controller's settings as `GET /controllers/{c}/settings` gives them: one tuning per arm, the rest as is. */
 export interface ControllerSettings {
   tuning: (ArmTuning | null)[]
+  /** `ee_pose`'s alone: one set of IK parameters per arm slot. */
+  ik?: (IkParams | null)[]
   [key: string]: unknown
+}
+
+// Degrees as the page shows a rest posture: radians read back, rounded off the float noise of the conversion.
+const restDeg = (rad: number) => Math.round(((rad * 180) / Math.PI) * 1e6) / 1e6
+
+/** `settings`' tuning, each arm carrying its IK rest posture in degrees where the controller solves IK. */
+export function withRestPosture(settings: ControllerSettings): (ArmTuning | null)[] {
+  return settings.tuning.map((arm, armIndex) => {
+    const ik = settings.ik?.[armIndex]
+    if (arm === null || ik === null || ik === undefined) return arm
+    return { ...arm, rest_deg: ik.rest_poses.slice(0, arm.joints.length).map(restDeg) }
+  })
+}
+
+/**
+ * What Apply sends for `draft`: its tuning as the controller takes it, and where `settings` carry IK, each arm's IK
+ * parameters as they are but for the rest posture `draft` states, the slots past its chain left as they were.
+ */
+export function settingsPatch(
+  draft: (ArmTuning | null)[],
+  settings: ControllerSettings
+): Pick<ControllerSettings, 'tuning' | 'ik'> {
+  const tuning = draft.map((arm) => {
+    if (arm === null) return null
+    const sent = { ...arm }
+    delete sent.rest_deg
+    return sent
+  })
+  if (settings.ik === undefined) return { tuning }
+  const ik = settings.ik.map((params, armIndex) => {
+    const rest = draft[armIndex]?.rest_deg
+    if (params === null || rest === undefined) return params
+    const restPoses = [...params.rest_poses]
+    rest.forEach((deg, joint) => (restPoses[joint] = (deg * Math.PI) / 180))
+    return { ...params, rest_poses: restPoses }
+  })
+  return { tuning, ik }
 }
 
 /** What the page calls each controller. */
@@ -147,7 +199,16 @@ export const CONTROLLER_USES: Record<string, string> = {
 interface DescriptionTuning {
   joints: { name: string; gravity: { scale: number; offset_nm: number }; limits?: { max_dps?: number | null } }[]
   gripper?: { kp: number; kd: number; grip_assist: GripAssist } | { external: unknown }
-  tuning?: Record<string, { joints: { kp: number; kd: number }[]; max_dps: number[]; tcp_max_mps: number }>
+  tuning?: Record<
+    string,
+    {
+      joints: { kp: number; kd: number }[]
+      max_dps: number[]
+      tcp_max_mps: number
+      /** `ee_pose`'s alone: the posture its IK leans each arm toward, degrees. */
+      ik?: { rest_pose_deg: number[] }
+    }
+  >
 }
 
 function descriptionOf(arm: ArmWire): DescriptionTuning {
@@ -186,8 +247,42 @@ export function savedTuning(wire: WorkcellWire, controller: string): (ArmTuning 
       gripper: gripper && 'kp' in gripper ? { kp: gripper.kp, kd: gripper.kd, assist: gripper.grip_assist } : null,
       speed: { max_dps: section.max_dps, tcp_max_mps: section.tcp_max_mps },
       guards: null,
+      ...(section.ik ? { rest_deg: section.ik.rest_pose_deg.slice(0, section.joints.length) } : {}),
     }
   })
+}
+
+/**
+ * `wire` with `tuning` written into it for `controller`, as `savedTuning` reads it back: each joint's gains, the
+ * speeds and the IK rest posture into the controller's section, the gravity corrections and the gripper onto the arm. What the next Activate
+ * starts with, set without the robot up.
+ */
+export function savedWith(wire: WorkcellWire, controller: string, tuning: (ArmTuning | null)[]): WorkcellWire {
+  const next = structuredClone(wire)
+  next.robot.arms.forEach((arm, index) => {
+    const armTuning = tuning[index]
+    const description = descriptionOf(arm)
+    const section = description.tuning?.[controller]
+    if (armTuning === null || armTuning === undefined || section === undefined) return
+    armTuning.joints.forEach((gains, joint) => {
+      const saved = section.joints[joint]
+      if (saved !== undefined) Object.assign(saved, { kp: gains.kp, kd: gains.kd })
+      const described = description.joints[joint]
+      if (described !== undefined) described.gravity = { ...gains.gravity }
+    })
+    if (armTuning.speed.max_dps !== null) section.max_dps = [...armTuning.speed.max_dps]
+    if (armTuning.speed.tcp_max_mps !== null) section.tcp_max_mps = armTuning.speed.tcp_max_mps
+    const rest = armTuning.rest_deg
+    if (rest !== undefined && section.ik) {
+      section.ik.rest_pose_deg = section.ik.rest_pose_deg.map((deg, joint) => rest[joint] ?? deg)
+    }
+    const gripper = description.gripper
+    if (armTuning.gripper !== null && gripper && 'kp' in gripper) {
+      Object.assign(gripper, { kp: armTuning.gripper.kp, kd: armTuning.gripper.kd })
+      gripper.grip_assist = { ...armTuning.gripper.assist }
+    }
+  })
+  return next
 }
 
 /** Each chain joint's name for the arm at `armIndex` of the saved workcell, `joint N` where it names none. */
@@ -213,7 +308,7 @@ export function topSpeeds(
 
 /** A field of an arm's tuning the page edits, by its path inside one `ArmTuning`. */
 export type TuningField =
-  | { joint: number; key: 'kp' | 'kd' | 'scale' | 'offset_nm' | 'max_dps' }
+  | { joint: number; key: 'kp' | 'kd' | 'scale' | 'offset_nm' | 'max_dps' | 'rest_deg' }
   | { gripper: 'kp' | 'kd' | keyof GripAssist }
   | { speed: 'tcp_max_mps' }
 
@@ -221,6 +316,7 @@ export function readField(arm: ArmTuning, field: TuningField): number | undefine
   if ('speed' in field) return arm.speed.tcp_max_mps ?? undefined
   if ('joint' in field) {
     if (field.key === 'max_dps') return arm.speed.max_dps?.[field.joint]
+    if (field.key === 'rest_deg') return arm.rest_deg?.[field.joint]
     const gains = arm.joints[field.joint]
     if (gains === undefined) return undefined
     return field.key === 'kp' || field.key === 'kd' ? gains[field.key] : gains.gravity[field.key]
@@ -247,6 +343,8 @@ export function withField(
     if (gains === undefined) return next
     if (field.key === 'max_dps') {
       if (arm.speed.max_dps !== null) arm.speed.max_dps[field.joint] = value
+    } else if (field.key === 'rest_deg') {
+      if (arm.rest_deg !== undefined) arm.rest_deg[field.joint] = value
     } else if (field.key === 'kp' || field.key === 'kd') gains[field.key] = value
     else gains.gravity[field.key] = value
   } else if (arm.gripper !== null) {
@@ -265,6 +363,7 @@ export function fieldsOf(tuning: (ArmTuning | null)[]): { armIndex: number; fiel
       for (const key of ['kp', 'kd', 'scale', 'offset_nm', 'max_dps'] as const) {
         fields.push({ armIndex, field: { joint, key } })
       }
+      if (arm.rest_deg !== undefined) fields.push({ armIndex, field: { joint, key: 'rest_deg' } })
     })
     fields.push({ armIndex, field: { speed: 'tcp_max_mps' } })
     if (arm.gripper === null) return
@@ -292,34 +391,34 @@ export const GRIPPER_FIELDS: {
   unit: string
   help: string
 }[] = [
-  { key: 'kp', short: 'kp', label: 'kp', unit: 'N·m/rad', help: 'Position gain of the gripper motor.' },
-  { key: 'kd', short: 'kd', label: 'kd', unit: 'N·m·s/rad', help: 'Velocity gain of the gripper motor.' },
+  { key: 'kp', short: 'kp', label: 'kp', unit: 'N·m/rad', help: 'How hard the motor pulls toward its target angle.' },
+  { key: 'kd', short: 'kd', label: 'kd', unit: 'N·m·s/rad', help: 'How much the motor damps its own speed.' },
   {
     key: 'max_torque_nm',
     short: 'max',
     label: 'Max torque',
     unit: 'N·m',
-    help: 'The most the grip assist pushes with.',
+    help: 'How hard the gripper squeezes, and how fast it closes on nothing. Raise it for a firmer grip; lower it for fragile objects.',
   },
   {
     key: 'stiffness_nm_per_m',
     short: 'stiffness',
     label: 'Stiffness',
     unit: 'N·m/m',
-    help: 'Assist torque per meter of jaw error, near the target.',
+    help: 'How sharply the jaws pull to the width asked for as they near it. Higher is snappier and lands closer; too high and the jaws buzz.',
   },
   {
     key: 'opening_scale',
     short: 'opening',
     label: 'Opening scale',
     unit: '×',
-    help: 'Opening is the closing curve at this size.',
+    help: 'How strong and fast opening is compared to closing: 1× is the same, 0.5× half as strong.',
   },
   {
     key: 'shut_torque_nm',
     short: 'shut',
     label: 'Shut torque',
     unit: 'N·m',
-    help: 'Held at least when commanded fully shut.',
+    help: 'The least squeeze held while told to close fully, so empty jaws stay shut and a held object does not slip.',
   },
 ]

@@ -112,6 +112,15 @@ def test_a_profile_is_made_of_presets_switched_to_and_kept_for_the_next_robot_up
     assert client.post(f"{SETTINGS}/reset").json() == at_up
     assert client.get(PROFILES).json()["profiles"][0]["active"] is False
 
+    # Switched to with the robot down, the profile is kept for the next robot up to start on.
+    assert client.request("DELETE", ROBOT, json={"dehome": False}).status_code == 202
+    wait_for_phase(client=client, phase="down")
+    assert client.post(f"{PROFILES}/{profile['id']}/apply").status_code == 200
+    assert client.get(PROFILES).json()["profiles"][0]["active"] is True
+    assert client.post(ROBOT).status_code == 200
+    assert client.get(SETTINGS).json() == soft
+    assert client.post(f"{SETTINGS}/reset").json() == at_up
+
     # A preset a profile is made of stays until the profile goes, which leaves its presets.
     refused = client.delete(f"{PRESETS}/{gripper_preset['id']}")
     assert refused.status_code == 422, refused.text

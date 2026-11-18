@@ -24,7 +24,7 @@ type HardwareReport = Schemas['HardwareReport']
 /** What the survey of the CAN ports came to: the report, and the robot and control it points at, if any. */
 interface Probe {
   hardware: HardwareReport | null
-  detected: { robot: string; control: Control } | null
+  detected: { robot: string; control: Control | null; policy?: boolean } | null
 }
 
 /** The sim where no motor answers on any CAN port, the hardware where one does; `null` without a survey. */
@@ -174,7 +174,7 @@ function detectedMode(hardware: HardwareReport, presets: Preset[], saved: Mode |
     saved &&
     found.some((preset) => preset.mode.robot === saved.robot && preset.mode.control === presetControl(saved.control))
   ) {
-    return { robot: saved.robot, control: saved.control, remote: saved.remote }
+    return { robot: saved.robot, control: saved.control, policy: saved.policy }
   }
   const first = found[0]
   return first ? { robot: first.mode.robot, control: first.mode.control } : null

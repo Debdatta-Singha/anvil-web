@@ -76,6 +76,15 @@ HOST = EVERY_INTERFACE
 PORT = DEFAULT_PORT
 
 
+class Drives(StrEnum):
+    """Who drives the arms once the robot is up: teleop alone, the policy alone, or both, teleop first and the arms
+    handed between them."""
+
+    TELEOP = "teleop"
+    POLICY = "policy"
+    BOTH = "both"
+
+
 class CollisionAction(StrEnum):
     """What happens as the arms close on a keep-out box, or on themselves, nearer than the margin: `hold` holds them
     short, a driver kept attached and driving away let through; `warn` holds nothing, and buzzes the Quest; `off`
@@ -125,16 +134,32 @@ class SetupGuide(BaseModel, extra="forbid"):
     hidden: bool = False
 
 
+class FramePreset(StrEnum):
+    """A set of coordinate frames the 3D views draw, found on whatever robot they show: `main` the world's and each
+    hand's tool frame, `hands` the tool frames alone, `bases` the world's and each unit's and arm's base, `all` every
+    link's, `none` no frame, and `custom` the links picked by name."""
+
+    MAIN = "main"
+    HANDS = "hands"
+    BASES = "bases"
+    ALL = "all"
+    NONE = "none"
+    CUSTOM = "custom"
+
+
 class ViewFrames(BaseModel, extra="forbid"):
-    """Which coordinate frames the 3D views draw, each its own switch: the world's, the one every Cartesian target and
-    gap is measured in, each unit's base where its mount stands it, each arm's base its first joint turns on, and every
-    link's; and whether each drawn is named."""
+    """Which coordinate frames the 3D views draw: a `preset`, or the URDF links picked by name under `custom`; whether
+    each drawn is named, in names `name_size_px` tall. Without a preset, as a file saved before there were any, the
+    switches say it, each its own: the world's, each unit's base, each arm's base and every link's."""
 
     world: bool = False
     units: bool = False
     arms: bool = False
     links: bool = False
     names: bool = False
+    preset: FramePreset | None = None
+    custom: list[str] = []
+    name_size_px: float = Field(default=11.0, ge=8.0, le=20.0)
 
 
 class Gains(BaseModel, extra="forbid"):
@@ -228,27 +253,33 @@ class GloveCalibration(BaseModel, extra="forbid"):
 
 
 class Preferences(BaseModel, extra="forbid"):
-    """What the operator last chose: the driver the command center offers first, with its options, where episodes are
+    """What the operator last chose: the teleop driver the command center offers first, with its options, and who
+    drives once the robot is up, teleop, the policy or both, and whether a policy deployed runs with DAgger, where
+    episodes are
     recorded, LeRobot datasets exported and projects made, the pinned session, which a recording that names none goes
     into, the setup guide's progress, the Quest's configuration and the keyboard's, their bindings among them, the
-    leaders' force feedback, whether the robot comes up only when every check passes and every camera opens, or with as
-    much of it as answers, whether every controller holds the arms to their joint limits, what happens as the arms close
-    on themselves and on each keep-out box, and how near the arms are let come to themselves before they are held, how
-    long a retuned gain takes to get where it was sent, the tuning profiles, the annotations a Quest button pins,
-    whether every finished episode is compressed while the robot is idle, whether the robot is served live to Foxglove
-    while it is up, whether Activate brings the robot up in the
-    sim rather than on the drives, which only `PUT /robot/sim` changes, and the scene the sim stands it in, the port the
-    web app serves on, which only `PUT /system/port` changes, which experimental features
-    the page shows, each on its own: the Quest's operator in the robot's 3D view, collision avoidance, exporting
-    episodes to LeRobot datasets on the box, and driving RealHands from UDCap gloves, with each glove's calibration by
-    its name, and whether the 3D view draws where each gripper can reach, what it tints each link by, whether it draws
-    the pose the arms are told to go to, a flash on each joint a guard or a limit clamps, each gripper's trail and which
-    cameras' views with their live images, which coordinate frames the 3D views draw, and whether Inspect draws an
-    episode's arms in 3D; whether the cameras' images are shown only on the box's own screen, which only that screen
-    changes; and what the header's health counts the frames lost over."""
+    leaders' force feedback, the temperatures short of a drive's cutoff and the shares of a motor's torque at which the
+    robot is warned of, held, parked or disabled, whether the robot comes up only when every check passes and every
+    camera opens, or with as much of it as answers, whether every controller holds the arms to their joint limits, what
+    happens as the arms close on themselves and on each keep-out box, and how near the arms are let come to themselves
+    before they are held, how long a retuned gain takes to get where it was sent, the tuning profiles, the annotations a
+    Quest button pins, whether every finished episode is compressed while the robot is idle, whether the robot is served
+    live to Foxglove while it is up, whether Activate brings the robot up in the sim rather than on the drives, which
+    only `PUT /robot/sim` changes, and the scene the sim stands it in, the port the web app serves on, which only `PUT
+    /system/port` changes, which experimental features the page shows, each on its own: the Quest's operator in the
+    robot's 3D view, collision avoidance, exporting episodes to LeRobot datasets on the box, and driving RealHands from
+    UDCap gloves, with each glove's calibration by its name, and whether the 3D view draws where each gripper can reach,
+    what it tints each link by, whether it draws the pose the arms are told to go to, a flash on each joint a guard or a
+    limit clamps, each gripper's trail and which cameras' views with their live images, which coordinate frames the 3D
+    views draw, and whether Inspect draws an episode's arms in 3D; whether the cameras' images are shown only on the
+    box's own screen, which only that screen changes; and what the header's health counts the frames lost over."""
 
     driver: str | None = None
     options: dict[str, Any] = {}
+    drives: Drives = Drives.TELEOP
+    # Whether a deployed policy runs with DAgger, teleop stepping in to correct it: kept while another control drives,
+    # so choosing Deploy a policy picks it up, and `drives` is `both` for it then.
+    dagger: bool = False
     sim: bool = False
     # The scene the sim stands the robot in, one of `sim.offered_scenes()`, from the next Activate; none is its stand's.
     sim_scene: str | None = None
@@ -270,6 +301,9 @@ class Preferences(BaseModel, extra="forbid"):
     # The fields of the leader_follower controller's force feedback an operator set, laid over the library's as a robot
     # with leaders comes up; none is the library's.
     force_feedback: dict[str, Any] | None = None
+    # The fields of the SDK's motor protection limits an operator set, laid over the shipped ones as a robot comes up,
+    # and at once for one that is up; none is the shipped ones.
+    motor_protection: dict[str, Any] | None = None
     strict_start: bool = False
     position_limits: bool = True
     # A link of one arm and one of another arm, or of the torso the arms stand on.
@@ -402,7 +436,29 @@ def differences(shipped: dict[str, Any], kept: dict[str, Any]) -> dict[str, Any]
 # every step from its version on. A step is added, and the version goes up with it, only when a file the last release
 # saved would no longer read as it meant: a field added with a default is not that, nor one removed, which a newer
 # release's file keeps for it, and since only what differs from the defaults is saved, a default changed is not either.
-STEPS: tuple[Callable[[dict[str, Any]], dict[str, Any]], ...] = ()
+def _axis_locks_as_a_setting(saved: dict[str, Any]) -> dict[str, Any]:
+    """Version 1 to 2: a Quest button bound to an axis lock carried the lock, `toggle_axis_lock:left:gripper:z`, and
+    each arm's `axis_lock` holds it now, the button naming only the arms. An arm takes the lock of the first button
+    naming it, presses before holds, and one no button named the shipped lock."""
+    for kept in saved.get("quest_configs", {}).values():
+        locks: list[str | None] = [None, None]
+        for table in ("bindings", "holds"):
+            names = kept.get(table, {})
+            for button in anvil.apps.QUEST_BUTTONS:
+                verb, _, argument = names.get(button, "").partition(":")
+                arms, _, lock = argument.partition(":")
+                if verb != "toggle_axis_lock" or not lock:
+                    continue
+                names[button] = f"{verb}:{arms}"
+                for index in {"left": (0,), "right": (1,)}.get(arms, (0, 1)):
+                    locks[index] = locks[index] or lock
+        if any(locks):
+            shipped = anvil.apps.QuestConfig().axis_lock or [None, None]
+            kept["axis_lock"] = [lock or shipped[index] for index, lock in enumerate(locks)]
+    return saved
+
+
+STEPS: tuple[Callable[[dict[str, Any]], dict[str, Any]], ...] = (_axis_locks_as_a_setting,)
 # The version of the preferences' format, saved beside them.
 PREFERENCES_VERSION = len(STEPS) + 1
 

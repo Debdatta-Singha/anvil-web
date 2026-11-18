@@ -152,7 +152,7 @@ export function HealthProvider({ children }: { children: ReactNode }) {
   // The attached driver's, over the one chosen for the next attach: the API attaches whichever it is asked for.
   const attached = JSON.stringify(attachedPreference(driver))
   const mode = useMemo(
-    () => (saved.value ? modeOf(saved.value, JSON.parse(attached) ?? preferences.value) : null),
+    () => (saved.value ? modeOf(saved.value, { ...preferences.value, ...JSON.parse(attached) }) : null),
     [saved.value, preferences.value, attached]
   )
   // The loop's timing is all most robot messages change, and the page under the provider renders again with each new

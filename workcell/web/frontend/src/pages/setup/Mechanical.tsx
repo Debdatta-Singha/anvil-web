@@ -21,7 +21,9 @@ export function Mechanical({
   onNext: () => void
 }) {
   const yours = mechOf(yourRobot)
-  const [mech, setShown] = useState(() => yours ?? MECH_ROBOTS[0]!)
+  // The operator's own pick, else theirs once the saved mode has been read, which may be after this step first shows.
+  const [picked, setShown] = useState<(typeof MECH_ROBOTS)[number] | null>(null)
+  const mech = picked ?? yours ?? MECH_ROBOTS[0]!
   return (
     <StepLayout
       title="Mechanical setup"

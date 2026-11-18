@@ -68,7 +68,7 @@ export function ControlHeader({
         !withTiles && 'border-b border-line pb-2.5'
       )}
     >
-      {/* Wraps on a phone, so the e-stop at its end stays on screen. */}
+      {/* Wraps in a narrow window, so the e-stop at its end stays on screen. */}
       <div className="flex min-w-0 items-center gap-2 max-sm:flex-wrap">
         <span className="flex shrink-0 flex-col items-start px-2">
           <a href={SITE_URL} target="_blank" rel="noopener" className="hover:text-ink" aria-label="Anvil's website">
@@ -96,7 +96,7 @@ export function ControlHeader({
                 )}
               </span>
               <span className="truncate text-xs text-muted">
-                {mode ? <ControlLabel control={mode.control} /> : 'No workcell saved'}
+                {mode ? <ControlLabel mode={mode} /> : 'No workcell saved'}
               </span>
             </span>
             <ChevronDown className="size-4 shrink-0" />
@@ -226,7 +226,7 @@ export function ControlTabs({ tab, glance }: { tab: Tab; glance: Glance }) {
           )}
         >
           <Icon className="size-4.5" />
-          {/* Icons alone on a phone, where four names would push full screen off the bar. */}
+          {/* Icons alone in a narrow window, where four names would push full screen off the bar. */}
           <span className="max-sm:sr-only">{label}</span>
           {id === 'info' && problems > 0 && (
             <span className="flex h-5 min-w-5 animate-pulse items-center justify-center rounded-full bg-bad px-1.5 text-xs font-bold text-white">

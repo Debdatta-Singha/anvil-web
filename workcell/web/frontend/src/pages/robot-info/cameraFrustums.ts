@@ -98,6 +98,8 @@ export class CameraFrustums {
     )
     plane.raycast = untappable
     const group = new THREE.Group()
+    // Drawn on the robot's link, but no part of the robot: a copy of it, as the commanded-pose ghost is, leaves it out.
+    group.userData.overlay = true
     group.add(edges, plane)
     const drawn = { key: '', group, edges, plane, texture }
     this.drawn.set(name, drawn)

@@ -8,11 +8,15 @@ from collections.abc import Callable
 import anvil.sim
 import anvil.workcell
 
+# The scenes the page offers, the ones setting out things to play with on the workbench. The rest the sim ships are the
+# bare ground and the gate tests' blocks on tables, rigs for a run rather than worlds to play in, and a stand's own,
+# which choosing none already stands the robot on.
+OFFERED_SCENES = ("workbench", "fruit_bowl")
+
 
 def offered_scenes() -> list[str]:
-    """The scenes the page offers to stand the robot in: every one the sim ships but a stand's own, which choosing none
-    already stands a robot on a stand in."""
-    return [scene for scene in anvil.sim.scenes() if scene not in set(anvil.workcell.Stand)]
+    """The scenes the page offers to stand the robot in, those of `OFFERED_SCENES` the sim ships."""
+    return [scene for scene in OFFERED_SCENES if scene in anvil.sim.scenes()]
 
 
 class Sim:

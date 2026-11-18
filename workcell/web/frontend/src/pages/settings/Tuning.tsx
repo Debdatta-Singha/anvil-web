@@ -11,8 +11,11 @@ import {
   readField,
   savedControllers,
   savedTuning,
+  settingsPatch,
+  savedWith,
   topSpeeds,
   withField,
+  withRestPosture,
   type ArmTuning,
   type ControllerSettings,
   type TuningField,
@@ -22,6 +25,7 @@ import type { WorkcellWire } from '@/api/workcell'
 import { ErrorNote } from '@/components/ErrorNote'
 import { Button } from '@/components/ui/Button'
 import { Card, CardLabel } from '@/components/ui/Card'
+import { InfoTip } from '@/components/ui/InfoTip'
 import { Spinner } from '@/components/ui/Spinner'
 import { useAction } from '@/lib/useAction'
 import { cn } from '@/lib/utils'
@@ -36,9 +40,13 @@ function isLive(robot: RobotStatus | undefined): boolean {
   return robot?.phase === 'up' || robot?.phase === 'homing'
 }
 
+// What the IK rest posture is, said behind the info dot beside its column.
+const REST_HELP =
+  'The posture IK leans each arm toward once the gripper is placed. It matters on a 7-joint arm, whose elbow can swing; a 6-joint arm has no such freedom. While the clutch is held, the arm settles onto it within a second.'
+
 const JOINT_GROUPS: {
   label: string
-  columns: { key: 'kp' | 'kd' | 'scale' | 'offset_nm' | 'max_dps'; label: string; unit: string }[]
+  columns: { key: 'kp' | 'kd' | 'scale' | 'offset_nm' | 'max_dps' | 'rest_deg'; label: string; unit: string }[]
 }[] = [
   {
     label: 'Gains',
@@ -58,8 +66,11 @@ const JOINT_GROUPS: {
     label: 'Speed',
     columns: [{ key: 'max_dps', label: 'Max', unit: '°/s' }],
   },
+  {
+    label: 'IK',
+    columns: [{ key: 'rest_deg', label: 'Rest', unit: '°' }],
+  },
 ]
-const JOINT_COLUMNS = JOINT_GROUPS.flatMap((group) => group.columns)
 
 /**
  * Controller tuning: every arm's joint gains, gravity corrections and speeds, its tool frame's speed and its gripper's
@@ -123,7 +134,11 @@ export function Tuning({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lastSettingsEvent])
 
-  const current = live ? (settings?.tuning ?? null) : saved && controller ? savedTuning(saved, controller) : null
+  const current = live
+    ? settings && withRestPosture(settings)
+    : saved && controller
+      ? savedTuning(saved, controller)
+      : null
   const shown = draft ?? current
   const changes = current && draft ? changedCount(current, draft) : 0
 
@@ -146,12 +161,12 @@ export function Tuning({
   }
 
   const apply = async () => {
-    if (controller === null || draft === null) return
+    if (controller === null || draft === null || settings === null) return
     await action.run('apply', async () => {
       const reply = await call(
         client.PATCH('/api/v1/controllers/{controller}/settings', {
           params: { path: { controller } },
-          body: { tuning: draft },
+          body: settingsPatch(draft, settings),
         })
       )
       setSettings(reply as ControllerSettings)
@@ -160,7 +175,7 @@ export function Tuning({
   }
 
   if (saved === null) {
-    return <Empty title="No workcell chosen yet" line="Pick the robot and how you drive it under Arms." />
+    return <Empty title="No workcell chosen yet" line="Pick the robot and how you control it under Setup." />
   }
 
   return (
@@ -192,6 +207,40 @@ export function Tuning({
               ))}
             </div>
           </div>
+          {!live && (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                variant="quiet"
+                size="sm"
+                disabled={changes === 0 || action.pending !== null}
+                onClick={() => setDraft(null)}
+              >
+                <Undo2 className="size-4" />
+                Discard
+              </Button>
+              <Button
+                variant="dark"
+                size="sm"
+                disabled={changes === 0 || controller === null || !saved || action.pending !== null}
+                onClick={() =>
+                  controller &&
+                  saved &&
+                  draft &&
+                  action.run('save', async () => {
+                    await call(client.PUT('/api/v1/workcell', { body: savedWith(saved, controller, draft) }))
+                    setDraft(null)
+                    setSavedNote(
+                      `Saved: the next Activate starts ${controllerLabel(controller).toLowerCase()} with these.`
+                    )
+                    onSaved()
+                  })
+                }
+              >
+                {action.pending === 'save' ? <Spinner className="size-4" /> : <Save className="size-4" />}
+                Save{changes > 0 ? ` ${changes} ${changes === 1 ? 'change' : 'changes'}` : ''} to workcell
+              </Button>
+            </div>
+          )}
           {live && (
             <div className="flex flex-wrap items-center gap-2">
               <Button
@@ -259,8 +308,8 @@ export function Tuning({
         <p className="max-w-[110ch] text-sm leading-5 text-muted">
           {controller !== null && CONTROLLER_USES[controller] ? `${CONTROLLER_USES[controller]} ` : ''}
           {live
-            ? `Apply retunes this controller from the next tick${slewText(shown)}, and takes it off its profile; each controller has its own copy, so the others keep theirs. Save to workcell writes this controller's gains and speeds into its own section, and the gravity corrections and the gripper's settings onto the arm, which every controller reads at the next Activate.${controller === 'ee_pose' ? ' Its IK parameters are not kept.' : ''} Beside a gain, ≤ is the ceiling the tick clamps it to, set from the gains the robot was activated with; beside a speed, the joint's top speed. A move that would outrun a joint's speed or the tool frame's slows the whole arm alike, so it keeps its path.`
-            : 'The robot is not active: this is what the saved workcell starts the controller with. Activate the robot on Home to tune it live.'}
+            ? 'Apply tries changes on the robot now; Save to workcell keeps them for every Activate.'
+            : 'What the robot starts with. Change it here, or Activate to try changes on the robot first.'}
         </p>
         {savedNote && (
           <p className="flex items-center gap-2 text-sm font-medium text-ok-ink">
@@ -299,7 +348,7 @@ export function Tuning({
               before={current?.[armIndex] ?? null}
               names={jointNames(saved, armIndex, arm.joints.length)}
               tops={topSpeeds(saved, armIndex, arm.joints.length)}
-              editable={live && action.pending === null}
+              editable={action.pending === null}
               onEdit={(field, value) => edit(armIndex, field, value)}
             />
           )
@@ -309,12 +358,8 @@ export function Tuning({
   )
 }
 
-/** How long a gain change takes to land, from the guards' slew, said after "from the next tick". */
-function slewText(tuning: (ArmTuning | null)[] | null): string {
-  const slewNs = tuning?.find((arm) => arm !== null)?.guards?.gain_slew_ns
-  if (slewNs === null || slewNs === undefined) return ''
-  return `, gains ramping there over ${slewNs / 1e9} s (set under Safety)`
-}
+// The gripper's motor gains, set apart from its grip settings: a last resort, where the grip settings are the first.
+const MOTOR_GAINS = new Set(['kp', 'kd'])
 
 function ArmCard({
   title,
@@ -334,32 +379,56 @@ function ArmCard({
   onEdit: (field: TuningField, value: number) => void
 }) {
   const changed = (field: TuningField) => before !== null && readField(before, field) !== readField(arm, field)
+  // The IK group only where the controller solves IK.
+  const groups = JOINT_GROUPS.filter((group) => group.label !== 'IK' || arm.rest_deg !== undefined)
+  const columns = groups.flatMap((group) => group.columns)
+  const gripperField = (entry: (typeof GRIPPER_FIELDS)[number]) => {
+    const field: TuningField = { gripper: entry.key }
+    return (
+      <div key={entry.key} className="flex flex-col gap-1">
+        <span className="flex items-center gap-1 text-[13px] font-semibold whitespace-nowrap">
+          {entry.label} <span className="font-normal text-muted">{entry.unit}</span>
+          <InfoTip>{entry.help}</InfoTip>
+        </span>
+        <NumberField
+          label={`gripper ${entry.label}`}
+          value={readField(arm, field)}
+          changed={changed(field)}
+          disabled={!editable}
+          onCommit={(value) => onEdit(field, value)}
+        />
+      </div>
+    )
+  }
   return (
     <Card className="gap-4">
       <span className="text-lg font-semibold">{title}</span>
       <table className="w-full table-fixed border-separate border-spacing-x-1.5 border-spacing-y-1 text-sm">
         <colgroup>
           <col className="w-[4.5rem]" />
-          {JOINT_COLUMNS.map((column) => (
+          {columns.map((column) => (
             <col key={column.key} />
           ))}
         </colgroup>
         <thead>
           <tr className="text-[13px] text-muted">
             <th />
-            {JOINT_GROUPS.map((group) => (
+            {groups.map((group) => (
               <th
                 key={group.label}
                 colSpan={group.columns.length}
                 className="border-b border-line pb-1 text-center font-semibold text-ink"
               >
-                {group.label}
+                <span className="inline-flex items-center gap-1">
+                  {group.label}
+                  {group.label === 'IK' && <InfoTip>{REST_HELP}</InfoTip>}
+                </span>
               </th>
             ))}
           </tr>
           <tr className="text-[13px] text-muted">
             <th className="text-left font-semibold">Joint</th>
-            {JOINT_COLUMNS.map((column) => (
+            {columns.map((column) => (
               <th key={column.key} className="text-right font-semibold whitespace-nowrap">
                 {column.label} <span className="font-normal">{column.unit}</span>
               </th>
@@ -372,7 +441,7 @@ function ArmCard({
               <td className="truncate font-mono text-[13px]" title={names[joint]}>
                 {jointLabel(names[joint] ?? '')}
               </td>
-              {JOINT_COLUMNS.map((column) => {
+              {columns.map((column) => {
                 const field: TuningField = { joint, key: column.key }
                 const ceiling =
                   column.key === 'kp'
@@ -433,25 +502,20 @@ function ArmCard({
       {arm.gripper !== null && (
         <div className="flex flex-col gap-2 border-t border-line pt-3">
           <span className="text-[13px] font-semibold text-ink">Gripper</span>
-          <div className="grid grid-cols-2 gap-x-3 gap-y-2.5 sm:grid-cols-3">
-            {GRIPPER_FIELDS.map((entry) => {
-              const field: TuningField = { gripper: entry.key }
-              return (
-                <label key={entry.key} className="flex flex-col gap-1" title={entry.help}>
-                  <span className="text-[13px] font-semibold whitespace-nowrap">
-                    {entry.label} <span className="font-normal text-muted">{entry.unit}</span>
-                  </span>
-                  <NumberField
-                    label={`gripper ${entry.label}`}
-                    value={readField(arm, field)}
-                    changed={changed(field)}
-                    disabled={!editable}
-                    onCommit={(value) => onEdit(field, value)}
-                  />
-                  <span className="text-[11px] leading-4 text-subtle">{entry.help}</span>
-                </label>
-              )
-            })}
+          <div className="grid grid-cols-2 gap-x-3 gap-y-2.5 sm:grid-cols-4">
+            {GRIPPER_FIELDS.filter((entry) => !MOTOR_GAINS.has(entry.key)).map((entry) => gripperField(entry))}
+          </div>
+          <div className="mt-1 flex flex-col gap-2 rounded-md border border-dashed border-line-strong bg-surface/50 px-3 py-2.5">
+            <span className="flex items-center gap-1.5 text-[12px] font-semibold tracking-wide text-muted uppercase">
+              Motor gains
+              <InfoTip>
+                The gripper motor&rsquo;s own gains. The defaults suit nearly every gripper: change the settings above
+                first, and these only as a last resort.
+              </InfoTip>
+            </span>
+            <div className="grid grid-cols-2 gap-x-3 gap-y-2.5 sm:grid-cols-4">
+              {GRIPPER_FIELDS.filter((entry) => MOTOR_GAINS.has(entry.key)).map((entry) => gripperField(entry))}
+            </div>
           </div>
         </div>
       )}

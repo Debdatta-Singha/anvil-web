@@ -1,5 +1,6 @@
 import { Check, Circle, Gamepad2, Video, X } from 'lucide-react'
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { Link } from 'react-router'
 
 import { call, client, type RobotStatus, type Schemas } from '@/api/client'
 import { useEvents, type StreamEvent } from '@/api/stream'
@@ -18,6 +19,7 @@ import { GlovesPanel } from './GlovesPanel'
 import type { Glance } from './glance'
 import { KeyboardDrive } from './KeyboardDrive'
 import { RemoteHelp } from './RemoteHelp'
+import { Takeover } from './Takeover'
 import { clockText } from './time'
 
 /** The robot is up for teleop: a recording or a home may start. */
@@ -45,7 +47,7 @@ export function TeleopTab({ glance, fullscreen, idle }: { glance: Glance; fullsc
     )
   }
   return (
-    // Side by side, each column fits the height left and scrolls its own; stacked, on a phone, each keeps its own
+    // Side by side, each column fits the height left and scrolls its own; stacked, in a narrow window, each keeps its own
     // height and the page scrolls, or the view would shrink to nothing under the session panel.
     <div className="flex shrink-0 flex-col gap-2 md:min-h-0 md:flex-1 md:shrink md:flex-row">
       <div className="flex min-w-0 flex-col gap-2.5 md:min-h-0 md:flex-1">
@@ -94,6 +96,7 @@ export function TeleopAside({
     <aside className="flex min-h-0 w-full shrink-0 flex-col gap-2 md:w-80">
       <SessionMenu sessions={glance.sessions} recording={isRecording} action={action} />
       <RecordButton glance={glance} action={action} />
+      {glance.mode?.policy === true && glance.mode.control !== null && <Takeover glance={glance} />}
       {children}
       <Hint glance={glance} />
       {glance.driver?.kind === 'leader_follower' && <Engage />}
@@ -181,6 +184,7 @@ const HINTED: [string, string][] = [
   ['mark_success', 'success'],
   ['mark_failure', 'failure'],
   ['rehome', 'home pose'],
+  ['take_over', 'take over'],
 ]
 
 // How long what a headset button did to an episode stays said in place of the hint.
@@ -221,13 +225,8 @@ function Hint({ glance }: { glance: Glance }) {
     )
   }
   // Before Activate too: the program can be written while the robot is down.
-  if (glance.mode?.control === 'remote' && glance.driver?.kind !== 'episode_replay') {
-    return (
-      <RemoteHelp
-        controller={glance.mode.remote ?? 'ee_pose'}
-        status={glance.driver?.kind === 'remote' ? glance.driver.status : null}
-      />
-    )
+  if (glance.mode?.control === null && glance.driver?.kind !== 'episode_replay') {
+    return <RemoteHelp status={glance.robot?.policy ?? null} />
   }
   let text: string
   if (!isUp(glance.robot) || glance.driver === null) return null
@@ -249,6 +248,14 @@ function Hint({ glance }: { glance: Glance }) {
         .map(([pressed]) => `${pressed} ${what}`)
     )
     text = said.length > 0 ? `Quest: ${said.join(' · ')}` : 'No Quest button records: use the button above'
+    return (
+      <span className="px-1 text-center text-[13px] text-muted">
+        {text} ·{' '}
+        <Link to="/settings?tab=quest" className="underline hover:text-ink">
+          Change buttons
+        </Link>
+      </span>
+    )
   }
   return <span className="px-1 text-center text-[13px] text-muted">{text}</span>
 }

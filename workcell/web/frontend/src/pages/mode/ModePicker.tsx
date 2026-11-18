@@ -1,5 +1,5 @@
 import { CircleHelp } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 
 import {
   arrangementLabel,
@@ -7,10 +7,16 @@ import {
   familyLabel,
   OPENYAM_MOUNTS,
   REMOTE_CONTROLLERS,
+  POLICY,
   SOURCES,
   versionLabel,
+  type Control,
+  type RemoteController,
 } from '@/api/workcell'
 import { Dialog, DialogContent, DialogTrigger } from '@/components/ui/Dialog'
+import { Select } from '@/components/ui/Select'
+import { Switch } from '@/components/ui/Switch'
+import { sceneCopy, sceneOrder, STAND } from '@/api/scenes'
 import { cn } from '@/lib/utils'
 import { RemoteInstructions, SENDING } from '@/pages/control/RemoteHelp'
 
@@ -88,7 +94,7 @@ export function RobotOptions({
               (robot) => robot.followers
             )
             return (
-              <div key={name} className={cn(optionClass(selected), 'relative justify-between gap-3')}>
+              <div key={name} className={cn(optionClass(selected), 'relative gap-3')}>
                 <button
                   type="button"
                   aria-pressed={selected}
@@ -111,7 +117,7 @@ export function RobotOptions({
                   </span>
                 </span>
                 {(versions.length > 1 || arrangements.length > 1) && (
-                  <span className="relative flex flex-wrap gap-2">
+                  <span className="relative flex flex-wrap items-end gap-x-4 gap-y-2">
                     {versions.length > 1 && (
                       <Chips
                         label={`${familyLabel(name)} version`}
@@ -130,6 +136,7 @@ export function RobotOptions({
                     {arrangements.length > 1 && (
                       <Chips
                         label={`${familyLabel(name)} arms`}
+                        caption="Arms"
                         selected={selected}
                         options={arrangements.map((followers) => ({
                           id: followers,
@@ -200,64 +207,139 @@ function SceneSelect({ choice }: { choice: ModeChoice }) {
   const { scenes, scene, setScene, setSim } = choice
   return (
     <span className="relative mt-1.5 flex flex-col gap-1">
-      <select
-        aria-label="Scene"
-        value={scene ?? ''}
-        onChange={(event) => {
+      <Select
+        label="Scene"
+        prefix="Scene"
+        value={scene ?? STAND}
+        options={[null, ...sceneOrder(scenes)].map((name) => ({ value: name ?? STAND, ...sceneCopy(name) }))}
+        onChange={(next) => {
           setSim(true)
-          setScene(event.target.value === '' ? null : event.target.value)
+          setScene(next === STAND ? null : next)
         }}
-        className="h-10 cursor-pointer rounded-md border border-line-strong bg-card px-2.5 text-[15px] font-semibold disabled:cursor-not-allowed"
-      >
-        {[null, ...sceneOrder(scenes)].map((name) => (
-          <option key={name ?? 'stand'} value={name ?? ''}>
-            Scene: {sceneCopy(name).label}
-          </option>
-        ))}
-      </select>
+      />
       <span className="pointer-events-none text-[13px] text-muted">{sceneCopy(scene).description}</span>
     </span>
   )
 }
 
-/** How the robot is driven, each control a card; a policy's card says how to send its commands, and chooses which
- * controller they command. */
+/** How the arms are controlled once the robot is up: a teleop control, or a deployed policy, each a card, the policy's
+ * carrying DAgger, a person stepping in to correct it, and while it is on, the teleop they step in with. */
 export function ControlOptions({ choice }: { choice: ModeChoice }) {
-  const { chosenRobot, control, setControl, presetOf } = choice
+  const { chosenRobot, control, setControl, drives, setDrives, dagger, presetOf } = choice
+  const chosen = drives === 'teleop' ? control : POLICY.id
+  const teleops = CONTROLS.filter((option) => presetOf(chosenRobot, option.id) !== undefined)
+  const teleopCard = (option: (typeof CONTROLS)[number]) => {
+    const exists = presetOf(chosenRobot, option.id) !== undefined
+    return (
+      <button
+        key={option.id}
+        type="button"
+        aria-pressed={option.id === chosen}
+        disabled={!exists}
+        title={exists ? undefined : 'No preset drives this robot this way'}
+        className={optionClass(option.id === chosen)}
+        onClick={() => {
+          setControl(option.id)
+          setDrives('teleop')
+        }}
+      >
+        <span className="text-[17px] font-semibold">{option.label}</span>
+        <span className="text-[13px] text-muted">
+          {exists ? option.description : 'No preset drives this robot this way'}
+        </span>
+      </button>
+    )
+  }
   return (
-    <section className="flex flex-col gap-2">
+    <section className="@container flex flex-col gap-2">
       <h3 className="text-sm font-semibold text-muted">Control</h3>
-      <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
-        {CONTROLS.map((option) => {
-          const exists = presetOf(chosenRobot, option.id) !== undefined
-          return (
-            <div key={option.id} className="relative grid">
-              <button
-                type="button"
-                aria-pressed={option.id === control}
-                disabled={!exists}
-                title={exists ? undefined : 'No preset drives this robot this way'}
-                className={cn(optionClass(option.id === control), option.id === 'remote' && 'pr-10')}
-                onClick={() => setControl(option.id)}
-              >
-                <span className="text-[17px] font-semibold">{option.label}</span>
-                <span className="text-[13px] text-muted">
-                  {exists ? option.description : 'No preset drives this robot this way'}
-                </span>
-              </button>
-              {option.id === 'remote' && exists && <PolicyHelp choice={choice} />}
-            </div>
-          )
-        })}
+      <div className="grid grid-cols-2 gap-2.5 @3xl:grid-cols-4">
+        {teleopCard(CONTROLS[0]!)}
+        {teleopCard(CONTROLS[1]!)}
+        <PolicyCard
+          selected={chosen === POLICY.id}
+          onSelect={() => drives === 'teleop' && setDrives(dagger ? 'both' : 'policy')}
+          dagger={dagger}
+          onDagger={(on) => {
+            if (on && !teleops.some((option) => option.id === control)) setControl(teleops[0]!.id)
+            setDrives(on ? 'both' : 'policy')
+          }}
+          teleops={teleops}
+          control={control}
+          onControl={setControl}
+        />
+        {teleopCard(CONTROLS[2]!)}
       </div>
     </section>
   )
 }
 
-/** How to deploy a policy, from a question mark on its card: the controller its commands drive, chosen here, and how
- * to send them. */
-function PolicyHelp({ choice }: { choice: ModeChoice }) {
-  const { remote, setRemote, setControl } = choice
+/** Deploy a policy, as a card, with DAgger switched at its foot, which chooses the policy too, and while it is on the
+ * teleop to intervene with. */
+function PolicyCard({
+  selected,
+  onSelect,
+  dagger,
+  onDagger,
+  teleops,
+  control,
+  onControl,
+}: {
+  selected: boolean
+  onSelect: () => void
+  dagger: boolean
+  onDagger: (on: boolean) => void
+  teleops: (typeof CONTROLS)[number][]
+  control: Control
+  onControl: (control: Control) => void
+}) {
+  return (
+    <div className={cn(optionClass(selected), 'relative pr-10')}>
+      <button
+        type="button"
+        aria-pressed={selected}
+        aria-label={POLICY.label}
+        className="absolute inset-0 cursor-pointer rounded-md"
+        onClick={onSelect}
+      />
+      <span className="pointer-events-none text-[17px] font-semibold">{POLICY.label}</span>
+      <span className="pointer-events-none text-[13px] text-muted">{POLICY.description}</span>
+      <PolicyHelp />
+      {teleops.length > 0 && (
+        <span className="relative -mr-6 mt-auto flex flex-col gap-1.5 border-t border-line pt-2">
+          <label
+            className="flex cursor-pointer items-center justify-between gap-2 text-[13px] font-semibold"
+            title="Step in to correct the policy whenever it goes wrong; each intervention is marked in the episode"
+          >
+            DAgger
+            <Switch
+              checked={dagger}
+              onCheckedChange={onDagger}
+              aria-label="DAgger"
+              className="h-6 w-10 p-0.5 [&>span]:size-5 [&>span[data-state=checked]]:translate-x-4"
+            />
+          </label>
+          {selected && dagger && (
+            <span className="flex flex-col gap-1">
+              <span className="text-[12px] text-muted">Intervene with</span>
+              <Select
+                label="Intervene with"
+                size="sm"
+                value={control}
+                options={teleops.map((option) => ({ value: option.id, ...option }))}
+                onChange={onControl}
+              />
+            </span>
+          )}
+        </span>
+      )}
+    </div>
+  )
+}
+
+/** How to deploy a policy, from a question mark on its card: each controller's command, and how to send them. */
+function PolicyHelp() {
+  const [remote, setRemote] = useState<RemoteController>('ee_pose')
   return (
     <Dialog>
       <DialogTrigger asChild>
@@ -280,10 +362,7 @@ function PolicyHelp({ choice }: { choice: ModeChoice }) {
                 type="button"
                 aria-pressed={option.id === remote}
                 className={optionClass(option.id === remote)}
-                onClick={() => {
-                  setControl('remote')
-                  setRemote(option.id)
-                }}
+                onClick={() => setRemote(option.id)}
               >
                 <span className="text-[15px] font-semibold">{option.label}</span>
                 <span className="text-[13px] text-muted">{option.description}</span>
@@ -300,50 +379,10 @@ function PolicyHelp({ choice }: { choice: ModeChoice }) {
   )
 }
 
-/** How an OpenYAM's base plate sits against the table edge, the line under it, seen from above. */
-function MountGlyph({ along }: { along: boolean }) {
-  return (
-    <svg aria-hidden viewBox="0 0 16 14" className="size-3.5 shrink-0">
-      <line x1="1" y1="13" x2="15" y2="13" stroke="currentColor" strokeWidth="1.5" />
-      {along ? (
-        <rect x="2.5" y="7.5" width="11" height="4" rx="0.5" fill="currentColor" />
-      ) : (
-        <rect x="6" y="1" width="4" height="10.5" rx="0.5" fill="currentColor" />
-      )}
-    </svg>
-  )
-}
-
-// What each of the sim's scenes is called and holds, by its name; `null` is the robot's stand alone.
-const SCENES: Record<string, { label: string; description: string }> = {
-  stand: { label: 'Just the stand', description: 'The robot on its stand, the ground around it' },
-  workbench: { label: 'Workbench', description: 'A Devbox 2.0, a leader handle and two cameras to push and pick' },
-  fruit_bowl: { label: 'Fruit bowl', description: 'Fruit in a bowl and a cutting board, to pick and place' },
-  table: { label: 'Table', description: 'Three blocks on a table, the robot on the ground' },
-  two_tables: { label: 'Two tables', description: 'A block to carry across a gap' },
-  empty: { label: 'Empty', description: 'The robot on the ground, nothing else' },
-}
-
-/** The scenes with props first, then the rest in the order the sim lists them. */
-function sceneOrder(scenes: string[]): string[] {
-  const first = ['workbench', 'fruit_bowl'].filter((name) => scenes.includes(name))
-  return [...first, ...scenes.filter((name) => !first.includes(name))]
-}
-
-/** A scene as its card says it; one this page knows nothing of is named as the sim names it. */
-function sceneCopy(name: string | null): { label: string; description?: string } {
-  const known = SCENES[name ?? 'stand']
-  if (known) return known
-  const words = (name ?? '').replaceAll('_', ' ')
-  return { label: words.charAt(0).toUpperCase() + words.slice(1) }
-}
-
-/** A version as its chip says it: by its mount, in a word and a picture, where the family's versions are mounts. */
-function chipLabel(family: string, version: number): { label: string; icon?: ReactNode } {
+/** A version as its chip says it: by its mount, where the family's versions are mounts, which the preview shows. */
+function chipLabel(family: string, version: number): { label: string } {
   const mount = family === 'openyam' ? OPENYAM_MOUNTS.find((found) => found.version === version) : undefined
-  return mount
-    ? { label: mount.short, icon: <MountGlyph along={mount.id === 'parallel'} /> }
-    : { label: versionLabel(family, version) ?? String(version) }
+  return { label: mount ? mount.short : (versionLabel(family, version) ?? String(version)) }
 }
 
 /** One level of a robot card's choice as a compact segmented control, sized to its options; a dot marks the one the
@@ -358,7 +397,7 @@ function Chips({
   onChoose,
 }: {
   label: string
-  /** What the options choose, said before them where their own words leave it unclear. */
+  /** What the options choose, said above them where their own words leave it unclear. */
   caption?: string
   captionTitle?: string
   selected: boolean
@@ -366,17 +405,12 @@ function Chips({
   chosen: number
   onChoose: (id: number) => void
 }) {
-  return (
+  const group = (
     <span
       role="group"
       aria-label={label}
       className={cn('inline-flex gap-0.5 rounded-[9px] p-0.5', selected ? 'bg-surface' : 'bg-line/60')}
     >
-      {caption !== undefined && (
-        <span title={captionTitle} className="flex items-center pr-1.5 pl-2 text-[13px] font-medium text-muted">
-          {caption}
-        </span>
-      )}
       {options.map((option) => {
         const on = option.id === chosen
         return (
@@ -399,6 +433,15 @@ function Chips({
           </button>
         )
       })}
+    </span>
+  )
+  if (caption === undefined) return group
+  return (
+    <span className="flex flex-col items-start gap-1">
+      <span title={captionTitle} className="px-1 text-[11px] font-semibold tracking-wide text-muted uppercase">
+        {caption}
+      </span>
+      {group}
     </span>
   )
 }

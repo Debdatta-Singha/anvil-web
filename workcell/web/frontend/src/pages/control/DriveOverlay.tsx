@@ -1,5 +1,6 @@
 import { Keyboard } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
+import { Link } from 'react-router'
 
 import { keyLabel, keysFor } from '@/api/keyboard'
 import { ErrorNote } from '@/components/ErrorNote'
@@ -151,6 +152,12 @@ export function DriveOverlay({
                 return lineKeys.length === 0 ? null : <KeyRow key={does} keys={lineKeys} does={does} down={down} />
               })}
               {hint !== undefined && <span className="col-span-2 pt-1 text-muted">{hint}</span>}
+              <Link
+                to="/settings?tab=keyboard"
+                className="pointer-events-auto col-span-2 pt-1 text-muted underline hover:text-ink"
+              >
+                Rebind keys
+              </Link>
             </div>
           )}
         </div>

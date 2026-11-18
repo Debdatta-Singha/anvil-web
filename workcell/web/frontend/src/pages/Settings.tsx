@@ -8,7 +8,6 @@ import {
   Camera,
   Crosshair,
   Download,
-  EyeOff,
   FileArchive,
   Flame,
   FlaskConical,
@@ -25,6 +24,8 @@ import {
   Radio,
   ShieldAlert,
   SlidersHorizontal,
+  Tag,
+  Users,
   type LucideIcon,
 } from 'lucide-react'
 import { useState } from 'react'
@@ -36,7 +37,6 @@ import { savedWorkcell } from '@/api/workcell'
 import { ErrorNote } from '@/components/ErrorNote'
 import { RunNotes } from '@/components/RobotRun'
 import { useHealth } from '@/health/context'
-import { StatusStrip } from '@/health/Notices'
 import { ExperimentalBadge } from '@/components/ui/ExperimentalBadge'
 import { cn } from '@/lib/utils'
 
@@ -44,19 +44,19 @@ import { ControlHeader } from './control/ControlHeader'
 
 import { useLoaded } from './robot-info/data'
 import { Experimental } from './settings/Experimental'
-import { Arms } from './settings/Arms'
+import { Annotations } from './settings/Annotations'
 import { BurnIn } from './settings/BurnIn'
-import { CameraPrivacy } from './settings/CameraPrivacy'
 import { Cameras } from './settings/Cameras'
 import { Checks } from './settings/Checks'
 import { Compression } from './settings/Compression'
+import { Dagger } from './settings/Dagger'
 import { Gloves } from './settings/Gloves'
 import { Folders } from './settings/Folders'
 import { Foxglove } from './settings/Foxglove'
 import { ForceFeedback } from './settings/ForceFeedback'
 import { HealthWindow } from './settings/HealthWindow'
 import { Keyboard } from './settings/Keyboard'
-import { Placement } from './settings/Placement'
+import { ConfigureWorkcell } from './settings/ConfigureWorkcell'
 import { Quest } from './settings/Quest'
 import { Collisions } from './settings/Collisions'
 import { Safety } from './settings/Safety'
@@ -64,6 +64,7 @@ import { Software } from './settings/Software'
 import { Startup } from './settings/Startup'
 import { Tuning } from './settings/Tuning'
 import { View3d } from './settings/View3d'
+import { Setup } from './settings/Setup'
 import { Zeroing } from './settings/Zeroing'
 
 interface Section {
@@ -74,23 +75,10 @@ interface Section {
   experimental?: ExperimentalFeature
 }
 
-// The sections, in groups an operator looks for them by: the robot, what looks at it, how it is driven, how it moves and
-// what keeps it safe, what is run on it now and then, what it records, and the app itself; experimental features last.
+// The sections, in groups, the first four in the order of the Command Center's tabs: how it is controlled, the robot,
+// what looks at it and what it records; then what keeps it safe, what is run on it now and then, and the app itself;
+// experimental features last.
 const GROUPS: { label: string; sections: Section[] }[] = [
-  {
-    label: 'Robot',
-    sections: [
-      { id: 'arms', label: 'Robot & arms', icon: Bot },
-      { id: 'placement', label: 'Placement', icon: Move3d },
-    ],
-  },
-  {
-    label: 'Cameras',
-    sections: [
-      { id: 'cameras', label: 'Cameras', icon: Camera },
-      { id: 'camera-privacy', label: 'Privacy', icon: EyeOff },
-    ],
-  },
   {
     label: 'Control',
     sections: [
@@ -101,11 +89,32 @@ const GROUPS: { label: string; sections: Section[] }[] = [
     ],
   },
   {
+    label: 'Robot',
+    sections: [
+      { id: 'setup', label: 'Setup', icon: Bot },
+      { id: 'workcell', label: 'Configure workcell', icon: Move3d },
+      { id: 'tuning', label: 'Gains & speeds', icon: SlidersHorizontal },
+    ],
+  },
+  {
+    label: 'Cameras',
+    sections: [{ id: 'cameras', label: 'Cameras', icon: Camera }],
+  },
+  {
+    label: 'Data',
+    sections: [
+      { id: 'annotations', label: 'Annotations', icon: Tag },
+      { id: 'dagger', label: 'DAgger', icon: Users },
+      { id: 'compression', label: 'Compression', icon: FileArchive },
+      { id: 'folders', label: 'Folders', icon: FolderOpen },
+      { id: 'foxglove', label: 'Foxglove', icon: Radio },
+    ],
+  },
+  {
     label: 'Motion & safety',
     sections: [
       { id: 'safety', label: 'Safety', icon: ShieldAlert },
       { id: 'collisions', label: 'Collisions', icon: Boxes, experimental: 'collision_avoidance' },
-      { id: 'tuning', label: 'Tuning', icon: SlidersHorizontal },
       { id: 'startup', label: 'Startup', icon: Power },
     ],
   },
@@ -115,14 +124,6 @@ const GROUPS: { label: string; sections: Section[] }[] = [
       { id: 'checks', label: 'Hardware checks', icon: ListChecks },
       { id: 'zeroing', label: 'Zeroing', icon: Crosshair },
       { id: 'burn-in', label: 'Burn-in tests', icon: Flame },
-    ],
-  },
-  {
-    label: 'Data',
-    sections: [
-      { id: 'compression', label: 'Compression', icon: FileArchive },
-      { id: 'folders', label: 'Folders', icon: FolderOpen },
-      { id: 'foxglove', label: 'Foxglove', icon: Radio },
     ],
   },
   {
@@ -258,7 +259,6 @@ export default function Settings() {
           </button>
         </nav>
         <div className="flex min-w-0 flex-1 flex-col gap-4 overflow-y-auto px-6 pt-5 pb-4">
-          <StatusStrip />
           <RunNotes />
           {SECTIONS.find((candidate) => candidate.id === section)?.experimental && (
             <p className="flex items-center gap-2 text-sm text-muted">
@@ -267,11 +267,17 @@ export default function Settings() {
             </p>
           )}
           <ErrorNote error={saved.error} />
-          <Tabs.Content value="arms">
-            <Arms robot={robot} saved={saved.value} onSaved={saved.reload} />
+          <Tabs.Content value="setup">
+            <Setup robot={robot} saved={saved.value} onSaved={saved.reload} />
           </Tabs.Content>
-          <Tabs.Content value="placement">
-            <Placement />
+          <Tabs.Content value="workcell">
+            <ConfigureWorkcell />
+          </Tabs.Content>
+          <Tabs.Content value="annotations">
+            <Annotations />
+          </Tabs.Content>
+          <Tabs.Content value="dagger">
+            <Dagger />
           </Tabs.Content>
           <Tabs.Content value="tuning">
             <Tuning robot={robot} saved={saved.value} onSaved={saved.reload} />
@@ -314,9 +320,6 @@ export default function Settings() {
           </Tabs.Content>
           <Tabs.Content value="cameras">
             <Cameras saved={saved.value} onSaved={saved.reload} />
-          </Tabs.Content>
-          <Tabs.Content value="camera-privacy">
-            <CameraPrivacy />
           </Tabs.Content>
           <Tabs.Content value="compression">
             <Compression />

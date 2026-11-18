@@ -21,6 +21,8 @@ import type { ArmLabel, SceneView } from './scene'
 import { sharesOf, actuatorLimitsOf, type Tint } from './tint'
 import { useViewFrames } from './useViewFrames'
 
+// No hand's tool frame, while the workcell's are read: the same array every render.
+const NO_TOOLS: string[] = []
 /** What the 3D view draws over the robot, each its own switch in Settings. */
 export interface Overlays {
   tint: Tint
@@ -67,6 +69,7 @@ export default function RobotScene({
   reach,
   cameras,
   collisions,
+  frames: withFrames = false,
 }: {
   urdf: string
   joints: UrdfJoint[]
@@ -95,6 +98,8 @@ export default function RobotScene({
   reach: boolean
   cameras: FrustumCamera[]
   collisions?: NearCollision[]
+  /** Whether it draws the coordinate frames the preferences choose: the robot view's alone, not a smaller view's. */
+  frames?: boolean
 }) {
   const selectedBox = editing?.selectedBox ?? null
   const mode = editing?.mode ?? 'translate'
@@ -105,7 +110,9 @@ export default function RobotScene({
   const view = useRef<{ robot: string; view: SceneView | null } | null>(null)
   const [loading, setLoading] = useState(true)
   const [envelope, setEnvelope] = useState<ReachEnvelope | null>(null)
-  const frames = useViewFrames(scene)
+  // A view without frames follows the preferences into nothing, its own scene left out of what they redraw.
+  const noScene = useRef<PlacementScene | null>(null)
+  const frames = useViewFrames(withFrames ? scene : noScene, tcpLinks ?? NO_TOOLS)
   // What the scene reads from its callbacks, which outlive the render that made them.
   const latest = useRef({
     state,
@@ -136,7 +143,7 @@ export default function RobotScene({
     scene.current = built
     const robot = joints.map((joint) => joint.name).join(' ')
     if (view.current?.robot === robot && view.current.view) built.keepView(view.current.view)
-    built.showFrames(frames.current)
+    if (withFrames) built.showFrames(frames.current.frames, frames.current.tools)
     const shown = latest.current
     built.showKeepOut(shown.keepOut.boxes, shown.keepOut.tones, shown.selectedBox, shown.mode)
     built.load(urdf, joints, labels, () => {
@@ -152,7 +159,7 @@ export default function RobotScene({
       built.dispose()
       scene.current = null
     }
-  }, [urdf, joints, labels, frames])
+  }, [urdf, joints, labels, frames, withFrames])
 
   useEffect(() => {
     if (!reach) return

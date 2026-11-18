@@ -39,7 +39,7 @@ export function ChangeMode({
                     ? 'Checking…'
                     : save.failed || save.silent
                       ? 'Apply anyway'
-                      : 'Apply mode'}
+                      : 'Save'}
               </Button>
             </div>
           </>

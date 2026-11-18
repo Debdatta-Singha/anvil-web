@@ -89,7 +89,7 @@ export function camerasOf(cameras: Schemas['CameraStatus'][]): {
  */
 export function busyFor(glance: Glance): string | null {
   if (glance.recording?.recording === true || glance.recording?.starting === true) return 'an episode is being recorded'
-  if (glance.driver !== null) return 'a driver is attached'
+  if (glance.driver !== null) return 'the arms are being controlled'
   const phase = glance.robot?.phase
   if (phase === 'homing' || phase === 'burning_in' || phase === 'stopping')
     return `the robot is ${phase.replace('_', ' ')}`

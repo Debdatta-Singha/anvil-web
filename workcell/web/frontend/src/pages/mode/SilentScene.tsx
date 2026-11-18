@@ -6,7 +6,6 @@ import { ErrorNote } from '@/components/ErrorNote'
 import { Loading } from '@/components/Loading'
 import { useArmLabels } from '@/pages/robot-info/data'
 import { Scene } from '@/pages/robot-info/scene'
-import { useViewFrames } from '@/pages/robot-info/useViewFrames'
 
 /** The preset `name`'s robot standing at zero, the motors `silent` names by arm and joint drawn red. */
 export default function SilentScene({
@@ -20,7 +19,6 @@ export default function SilentScene({
 }) {
   const container = useRef<HTMLDivElement>(null)
   const built = useRef<Scene | null>(null)
-  const frames = useViewFrames(built)
   const [robot, setRobot] = useState<{ urdf: string; joints: UrdfJoint[] } | null>(null)
   const [error, setError] = useState<unknown>(null)
   const [loading, setLoading] = useState(true)
@@ -35,7 +33,6 @@ export default function SilentScene({
     if (container.current === null || robot === null) return
     const scene = new Scene(container.current)
     built.current = scene
-    scene.showFrames(frames.current)
     const health = new Map<number, Health>()
     for (const motor of motorsOf(robot.joints)) {
       const red = (JSON.parse(silentKey) as typeof silent).some(
@@ -51,7 +48,7 @@ export default function SilentScene({
       scene.dispose()
       built.current = null
     }
-  }, [robot, labels, silentKey, frames])
+  }, [robot, labels, silentKey])
 
   return (
     <div ref={container} className="relative h-72 overflow-hidden rounded-md border border-line">

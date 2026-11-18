@@ -142,6 +142,7 @@ export function RobotView({
                 reach={reach}
                 cameras={frustums}
                 collisions={replay.frame ? undefined : robot?.collisions}
+                frames
               />
             </Suspense>
           )}

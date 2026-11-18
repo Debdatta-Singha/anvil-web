@@ -83,10 +83,21 @@ export interface WorkcellWire {
   [key: string]: unknown
 }
 
-/** The ways the arms are driven, by the driver that does it. */
-export type Control = 'quest' | 'leader_follower' | 'remote' | 'keyboard'
+/** The ways teleop drives the arms, by the driver that does it. */
+export type Control = 'quest' | 'leader_follower' | 'keyboard'
 
-/** Each control as Change mode offers it. */
+/** Who drives the arms once the robot is up: teleop, the policy, or both, DAgger: the policy first and teleop
+ * intervening, taking over to correct it. */
+export type Drives = Schemas['Drives']
+
+/** The card Change mode offers for a deployed policy, beside the teleop controls; DAgger is a switch under it. */
+export const POLICY = {
+  id: 'policy',
+  label: 'Deploy a policy',
+  description: 'Your program drives the arms, from this machine or another',
+} as const
+
+/** Each teleop control as Change mode offers it. */
 export const CONTROLS: { id: Control; label: string; description: string }[] = [
   { id: 'quest', label: 'Quest teleop', description: 'Meta Quest headset and controllers' },
   {
@@ -94,8 +105,7 @@ export const CONTROLS: { id: Control; label: string; description: string }[] = [
     label: 'Leader–Follower',
     description: 'Move the leader arms by hand, and the followers mirror them',
   },
-  { id: 'remote', label: 'Deploy a policy', description: 'Your program sends commands, from this machine or another' },
-  { id: 'keyboard', label: 'Web controls', description: 'Keyboard, mouse or touchscreen, right in the web app' },
+  { id: 'keyboard', label: 'Web controls', description: 'Keyboard and mouse, right in the web app' },
 ]
 
 /** What Activate brings the robot up on, as Change mode offers it: the drives on the CAN ports, or the sim. */
@@ -104,7 +114,7 @@ export const SOURCES: { sim: boolean; label: string; description: string }[] = [
   { sim: true, label: 'Sim', description: 'The robot in a simulated world; nothing real moves' },
 ]
 
-/** The controller a remote program commands, as the remote driver's options name it. */
+/** The controller a policy's command names. */
 export type RemoteController = 'ee_pose' | 'joint' | 'joint_trajectory'
 
 export const REMOTE_CONTROLLERS: { id: RemoteController; label: string; description: string }[] = [
@@ -117,16 +127,23 @@ export const REMOTE_CONTROLLERS: { id: RemoteController; label: string; descript
   },
 ]
 
-/** The control whose preset a control runs on: a remote program or the keyboard drives the followers, as the headset
- * does. */
-export function presetControl(control: Control): Control {
-  return control === 'remote' || control === 'keyboard' ? 'quest' : control
+/** The control whose preset a control runs on: the keyboard, or the policy alone, drives the followers, as the
+ * headset does. */
+export function presetControl(control: Control | null): Control {
+  return control === null || control === 'keyboard' ? 'quest' : control
 }
 
 /** The driver the operator chose and its options, as `GET /preferences` keeps them. */
 export interface DriverPreference {
   driver?: string | null
   options?: Record<string, unknown> | null
+  drives?: Drives | null
+}
+
+/** Who drives as `preference` says, a saved remote driver, which an older release offered for a policy, as the
+ * policy. */
+export function drivesOf(preference: DriverPreference): Drives {
+  return preference.driver === 'remote' ? 'policy' : (preference.drives ?? 'teleop')
 }
 
 /** What the page calls each family of arms, in the order Change mode offers them, and how it writes a version of one:
@@ -161,6 +178,25 @@ export function robotName(family: string, version: number): string {
   return [familyLabel(family), versionLabel(family, version)].filter((part) => part !== null).join(' ')
 }
 
+/** An arm's variant, `openyam/v2`, as a customer knows it, `OpenYAM`; one that is not `family/vN` as it is. */
+export function variantLabel(variant: string): string {
+  const parts = /^([^/]+)\/v(\d+)$/.exec(variant)
+  return parts === null ? variant : robotName(parts[1]!, Number(parts[2]))
+}
+
+// What the page calls each gripper, by its family: there is one of each, so none is named by its version.
+const GRIPPERS: Record<string, string> = {
+  'anvil-gripper': 'Anvil gripper',
+  'yam-linear-gripper': 'Linear gripper',
+  'leader-handle': 'Leader handle',
+}
+
+/** A gripper, `anvil-gripper/v1`, as a customer knows it, `Anvil gripper`: its family's name, never its version. */
+export function gripperLabel(gripper: string): string {
+  const family = gripper.split('/')[0]!
+  return GRIPPERS[family] ?? family.replaceAll('-', ' ').replace(/^./, (first) => first.toUpperCase())
+}
+
 // TODO: confirm the parallel/perpendicular naming against a v1 and a v2 unit on the bench; read off the URDFs only.
 /**
  * How an OpenYAM's base plate sits on the table, by the version its motors are flashed as: v2's plate runs across the
@@ -177,8 +213,9 @@ export function arrangementLabel(followers: number): string {
   return followers === 1 ? 'Single' : followers === 2 ? 'Bimanual' : `${followers} arms`
 }
 
-/** A workcell as the command center shows it: the robot its followers are, the control that drives it, and for a
- * remote program the controller it commands. `robot` names the family, version and follower count as one key. */
+/** A workcell as the command center shows it: the robot its followers are, the control teleop drives it with, `null`
+ * when the policy alone drives, and whether a policy drives it. `robot` names the family, version and follower count
+ * as one key. */
 export interface Mode {
   robot: string
   family: string
@@ -186,13 +223,13 @@ export interface Mode {
   followers: number
   robotLabel: string
   robotDescription: string
-  control: Control
-  remote: RemoteController | null
+  control: Control | null
+  policy: boolean
 }
 
 /**
- * The mode a workcell is: a workcell with leader arms is driven by them, one of followers only by the headset, or by
- * a remote program where `preference` chose the remote driver.
+ * The mode a workcell is: teleop by the leader arms on a workcell with them, else by the headset, or by the keyboard
+ * where `preference` chose it; and a policy beside it, or in its place, where `preference` says so.
  */
 export function modeOf(wire: WorkcellWire, preference: DriverPreference = {}): Mode {
   const followers = wire.robot.arms.filter((arm) => arm.role === 'follower')
@@ -212,6 +249,13 @@ export function modeOf(wire: WorkcellWire, preference: DriverPreference = {}): M
   }
 }
 
+/** `mode`'s control, by name: its teleop control, or the policy, with DAgger and the teleop intervening with it. */
+export function controlLabel(mode: Mode): string {
+  const teleop = CONTROLS.find((candidate) => candidate.id === mode.control)?.label
+  if (teleop === undefined) return 'Policy'
+  return mode.policy ? `Policy · DAgger with ${teleop}` : teleop
+}
+
 const COUNTS = ['No', 'One', 'Two', 'Three', 'Four']
 
 /** Every arm a workcell stands, leaders too, so two arms on the box never read as one. */
@@ -225,13 +269,12 @@ function armsDescription(wire: WorkcellWire): string {
   return leaders === 1 ? `${all}: a leader and a follower` : `${all}: a leader for each of ${followers} followers`
 }
 
-function controlOf(wire: WorkcellWire, preference: DriverPreference): Pick<Mode, 'control' | 'remote'> {
-  if (wire.robot.arms.some((arm) => arm.role === 'leader')) return { control: 'leader_follower', remote: null }
-  if (preference.driver === 'keyboard') return { control: 'keyboard', remote: null }
-  if (preference.driver !== 'remote') return { control: 'quest', remote: null }
-  const chosen = preference.options?.controller
-  const remote = REMOTE_CONTROLLERS.find((controller) => controller.id === chosen)?.id ?? 'ee_pose'
-  return { control: 'remote', remote }
+function controlOf(wire: WorkcellWire, preference: DriverPreference): Pick<Mode, 'control' | 'policy'> {
+  const drives = drivesOf(preference)
+  if (drives === 'policy') return { control: null, policy: true }
+  const policy = drives === 'both'
+  if (wire.robot.arms.some((arm) => arm.role === 'leader')) return { control: 'leader_follower', policy }
+  return { control: preference.driver === 'keyboard' ? 'keyboard' : 'quest', policy }
 }
 
 /** The saved workcell, `null` while none has been saved. */

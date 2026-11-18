@@ -31,7 +31,7 @@ const ROUTES = [
   '/data',
   '/setup',
   '/settings',
-  '/settings?tab=placement',
+  '/settings?tab=workcell',
   '/settings?tab=quest',
   '/settings?tab=safety',
   '/settings?tab=collisions',
@@ -40,7 +40,8 @@ const ROUTES = [
   '/settings?tab=burn-in',
   '/settings?tab=cameras',
   '/settings?tab=tuning',
-  '/settings?tab=camera-privacy',
+  '/settings?tab=annotations',
+  '/settings?tab=dagger',
   '/settings?tab=compression',
   '/settings?tab=foxglove',
   '/settings?tab=folders',
@@ -56,11 +57,8 @@ const WORKCELL = 'OPENARM_V2_BIMANUAL'
 const CAMERAS = ['chest_cam', 'waist_cam', 'left_wrist_cam', 'right_wrist_cam']
 // The box's touch screen, which the page is sized for first.
 const VIEWPORT = { width: 1133, height: 744 }
-// A phone, which still has to show the e-stop.
-const PHONE = { width: 400, height: 800 }
-// A phone held sideways, as Playwright's iPhone 13 landscape sees it: short, and still too narrow for Teleop's columns
-// to sit side by side.
-const PHONE_SIDEWAYS = { width: 750, height: 342 }
+// A narrow window, which still has to show the e-stop.
+const NARROW = { width: 400, height: 800 }
 // Ports the owner's own sim (7447) and backend (8026) never sit in.
 const SIM_PORTS = [7500, 7599]
 const BACKEND_PORTS = [8100, 8199]
@@ -258,46 +256,15 @@ async function fullscreen(page) {
   }
 }
 
-/** `route` at a phone's width, where the bar wraps rather than push the e-stop off the screen. */
-async function onPhone(browser, base, route) {
-  const page = await browser.newPage({ viewport: PHONE })
+/** `route` in a narrow window, where the bar wraps rather than push the e-stop off the screen. */
+async function narrow(browser, base, route) {
+  const page = await browser.newPage({ viewport: NARROW })
   await page.goto(`${base}${route}`)
   const covered = await eStopCovered(page)
   await page.close()
-  console.log(`${covered === null ? '✓' : '✗'} phone ${route}`)
+  console.log(`${covered === null ? '✓' : '✗'} narrow ${route}`)
   if (covered !== null) console.log(`    ${covered}`)
   return covered === null ? 0 : 1
-}
-
-/** Control in the sim under the keyboard on a touch phone held `name`: full screen shows the world and every control. */
-async function simOnPhone(browser, base, name, viewport) {
-  const page = await browser.newPage({ viewport, hasTouch: true, isMobile: true })
-  await page.goto(`${base}/`)
-  const problems = []
-  try {
-    await page.getByTestId('drive-controls').waitFor({ timeout: ROUTE_TIMEOUT_MS })
-    await page.getByRole('button', { name: 'Full screen', exact: true }).click({ timeout: ROUTE_TIMEOUT_MS })
-    const view = await page.getByTestId('sim-view').boundingBox()
-    const { width, height } = page.viewportSize()
-    if (view.width !== width || view.height !== height) {
-      problems.push(`in full screen, the sim's view is ${view.width}x${view.height} on the ${width}x${height} screen`)
-    }
-    const off = await page.getByTestId('drive-controls').evaluate((controls) =>
-      [...controls.querySelectorAll('button, [role="slider"]')]
-        .filter((control) => {
-          const box = control.getBoundingClientRect()
-          return box.left < 0 || box.top < 0 || box.right > innerWidth || box.bottom > innerHeight
-        })
-        .map((control) => control.getAttribute('aria-label') ?? control.textContent.trim())
-    )
-    for (const control of off) problems.push(`in full screen, ${control} is off the screen`)
-  } catch (error) {
-    problems.push(error.message)
-  }
-  await page.close()
-  console.log(`${problems.length ? '✗' : '✓'} phone ${name} sim-keyboard /`)
-  for (const problem of problems) console.log(`    ${problem}`)
-  return problems.length
 }
 
 async function main() {
@@ -387,17 +354,15 @@ async function main() {
         await estop.click()
         await estop.filter({ hasText: 'E-stop' }).waitFor({ timeout: ROUTE_TIMEOUT_MS })
       })
-      for (const route of ['/', '/settings']) failures += await onPhone(browser, base, route)
+      for (const route of ['/', '/settings']) failures += await narrow(browser, base, route)
       for (const route of ['/', '/cameras', '/info'])
         failures += await visit(browser, base, route, 'fullscreen', fullscreen)
-      // Attached, for the controls a phone drives with, which it needs the robot homed for.
+      // Attached, for the on-screen controls, which need the robot homed.
       await api(base, 'PATCH', '/preferences', { driver: 'keyboard' })
       await api(base, 'POST', '/robot/home')
       await waitFor('the robot homed', async () => (await api(base, 'GET', '/robot')).homed)
       await api(base, 'PUT', '/driver', { name: 'keyboard' })
       failures += await visit(browser, base, '/', 'keyboard')
-      failures += await simOnPhone(browser, base, 'upright', PHONE)
-      failures += await simOnPhone(browser, base, 'sideways', PHONE_SIDEWAYS)
       await api(base, 'DELETE', '/driver')
       await api(base, 'PATCH', '/preferences', { driver: null })
       console.log('recording an episode, then another with auto-compress on, for the pages that show one under way')

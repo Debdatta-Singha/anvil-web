@@ -139,13 +139,13 @@ export function tilesOf(glance: Glance, categories: Category[], extras: TileExtr
             opens: 'quest',
           }
     )
-  } else if (glance.mode?.control === 'remote') {
-    const remote = glance.driver?.kind === 'remote' ? glance.driver.status : null
+  } else if (glance.mode?.control === null) {
+    const remote = robot?.policy ?? null
     tiles.push({
       id: 'remote',
       kind: 'driver',
       label: 'Policy',
-      value: remote === null ? (live ? 'Not attached' : '—') : `${remote.commands} cmds`,
+      value: remote === null ? '—' : `${remote.commands} cmds`,
       tone: remote !== null && remote.commands > 0 ? 'good' : 'neutral',
       opens: 'control',
     })

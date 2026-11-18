@@ -25,8 +25,6 @@ export interface Notice {
   toasting: boolean
   /** When the condition went away, while the notice stays as history; `null` while it is still up. */
   clearedAt: Date | null
-  /** Left off the status strip by the operator, until it comes up again or worsens. */
-  hidden: boolean
 }
 
 /** A problem as its category judged it. */
@@ -37,7 +35,7 @@ export interface Raised {
 
 // The stack keeps the newest this many; older ones fall off.
 const KEPT = 100
-// A toast fades after this long: what lasts stays on the status strip, and every notice in the bell.
+// A toast fades after this long: every notice stays in the bell.
 export const TOAST_MS = 8000
 // A condition is called cleared only once it has been gone this long: the backend retries a camera that is out every
 // few seconds, which closes and opens it, and that is the same camera out, not a new one each time.
@@ -86,7 +84,6 @@ function raised(
     // An event is a click that did not go through, said where the operator is looking.
     toasting: !condition || problem.urgent === true,
     clearedAt: null,
-    hidden: false,
   }
 }
 
@@ -149,7 +146,7 @@ export function dismissToast(key: string): void {
   changed(notices.map((notice) => (notice.key === key ? { ...notice, toasting: false } : notice)))
 }
 
-/** Out of the bell, and off the strip: one still up is not raised again until it has cleared. */
+/** Out of the bell: one still up is not raised again until it has cleared. */
 export function clearNotice(key: string): void {
   if (notices.some((notice) => notice.key === key && live(notice))) dismissed.add(key)
   changed(notices.filter((notice) => notice.key !== key))
@@ -162,11 +159,6 @@ export function clearAll(): void {
 
 export function markAllRead(): void {
   changed(notices.map((notice) => ({ ...notice, read: true, toasting: false })))
-}
-
-/** Every condition up now off the status strip, until one comes up again or worsens. */
-export function hideStrip(): void {
-  changed(notices.map((notice) => (live(notice) ? { ...notice, hidden: true, toasting: false } : notice)))
 }
 
 /** Every notice, newest first. */

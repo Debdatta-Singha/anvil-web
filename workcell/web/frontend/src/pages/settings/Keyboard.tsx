@@ -118,8 +118,7 @@ export function Keyboard() {
             </label>
           ))}
           <p className="text-[13px] leading-[18px] text-muted">
-            The target never leads the arm farther than these, so a key held into the edge of the reach winds nothing
-            up. Keys held stop counting 300 ms after the page last says so, whatever is set here.
+            How far ahead of the arm a held key can push its target.
           </p>
         </Card>
         <Card className="gap-3">
@@ -179,8 +178,7 @@ export function Keyboard() {
             </div>
           ))}
           <p className="text-[13px] leading-[18px] text-muted">
-            A key does one thing: binding it here takes it from whatever it did. A key is where it sits on the keyboard,
-            so on another layout it is the key in the same place.
+            Each key does one thing: binding it here takes it from whatever it did.
           </p>
         </Card>
       </div>

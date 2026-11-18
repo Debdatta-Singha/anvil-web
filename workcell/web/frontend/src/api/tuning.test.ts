@@ -1,6 +1,17 @@
 import { describe, expect, it } from 'vitest'
 
-import { armPresetLine, changedCount, gripperPresetLine, savedControllers, savedTuning, withField } from './tuning'
+import {
+  armPresetLine,
+  changedCount,
+  gripperPresetLine,
+  savedControllers,
+  savedTuning,
+  settingsPatch,
+  withField,
+  withRestPosture,
+  type ControllerSettings,
+  savedWith,
+} from './tuning'
 import type { WorkcellWire } from './workcell'
 
 const assist = { max_torque_nm: 1.5, stiffness_nm_per_m: 50, opening_scale: 1, shut_torque_nm: 0 }
@@ -33,6 +44,9 @@ const wire = {
                 { kp: 20, kd: 1 },
                 { kp: 10, kd: 1 },
               ],
+              max_dps: [90, 90],
+              tcp_max_mps: 1.5,
+              ik: { rest_pose_deg: [0, 45, 0] },
             },
             leader_follower: { joints: [] },
           },
@@ -64,11 +78,44 @@ describe('controller tuning', () => {
     expect(changedCount(current, draft)).toBe(2)
   })
 
+  it('saves an edit made with the robot down where the next Activate reads it, each field in its own place', () => {
+    let edited = savedTuning(wire, 'ee_pose')
+    for (const [field, value] of [
+      [{ joint: 0, key: 'kp' }, 7],
+      [{ joint: 0, key: 'scale' }, 0.9],
+      [{ joint: 0, key: 'max_dps' }, 33],
+      [{ speed: 'tcp_max_mps' }, 0.4],
+      [{ gripper: 'stiffness_nm_per_m' }, 12],
+      [{ joint: 1, key: 'rest_deg' }, 30],
+    ] as const) {
+      edited = withField(edited, 0, field, value)
+    }
+    const saved = savedWith(wire, 'ee_pose', edited)
+    expect(savedTuning(saved, 'ee_pose')).toEqual(edited)
+    expect(savedTuning(saved, 'joint')[0]?.joints[0]?.kp).toBe(savedTuning(wire, 'joint')[0]?.joints[0]?.kp)
+  })
+
   it('offers leader_follower only to a workcell with leader arms, as the robot holds it only then', () => {
     expect(savedControllers(wire)).toEqual(['joint', 'ee_pose'])
     const [follower] = wire.robot.arms
     const withLeader = { ...wire, robot: { ...wire.robot, arms: [follower, { ...follower, role: 'leader' }] } }
     expect(savedControllers(withLeader as WorkcellWire)).toEqual(['joint', 'ee_pose', 'leader_follower'])
+  })
+})
+
+describe("ee_pose's rest posture", () => {
+  it('reads in as degrees per chain joint and goes back into the IK it came from, the tuning sent without it', () => {
+    const [arm] = savedTuning(wire, 'ee_pose')
+    const otherSlots = [0.5, 0.25]
+    const ik = { max_iterations: 50, rest_poses: [0, -Math.PI / 18, ...otherSlots] }
+    const settings: ControllerSettings = { tuning: [arm ?? null, null], ik: [ik, null] }
+    const read = withRestPosture(settings)
+    expect(read[0]?.rest_deg).toEqual([0, -10])
+
+    const patch = settingsPatch(withField(read, 0, { joint: 0, key: 'rest_deg' }, 90), settings)
+    expect(patch.tuning[0]).not.toHaveProperty('rest_deg')
+    expect(patch.ik?.[0]).toEqual({ max_iterations: 50, rest_poses: [Math.PI / 2, -Math.PI / 18, ...otherSlots] })
+    expect(patch.ik?.[1]).toBeNull()
   })
 })
 

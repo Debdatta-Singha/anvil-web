@@ -22,8 +22,9 @@ the bracket it carries, whose pole camera, `pole_cam`, the sim renders as any ot
 [`anvil.sim.scenes()`][anvil.sim.scenes] lists the scenes the sim ships. Two set out things to play with on a
 workbench before the robot, standing on the lift: `"workbench"` has Anvil's Devbox 2.0, a leader handle and two camera
 modules, to pick up or push off the edge, and `"fruit_bowl"` a bowl of fruit and a cutting board. Each prop is a loose
-object the arms can grasp, knock over and drop, and that [`World.place`][anvil.sim.World.place] puts back. The bench
-stands 0.9 m tall, and the world raises the lift as far as
+object the arms can grasp, knock over and drop, that [`World.place`][anvil.sim.World.place] puts where a run wants
+it, and that [`World.reset_props`][anvil.sim.World.reset_props] puts back where the scene sets it, every prop at once.
+The bench stands 0.9 m tall, and the world raises the lift as far as
 [`RobotConfig.lift_raised_m`][anvil.workcell.RobotConfig.lift_raised_m] says: a shipped workcell lowers it all the way
 under an OpenArm, whose hands hang from its shoulders, and raises it all the way under yams, which work from their base,
 so both reach down onto the bench. A yam pair stands on the bracket its workcell's stand carries, in these scenes as on

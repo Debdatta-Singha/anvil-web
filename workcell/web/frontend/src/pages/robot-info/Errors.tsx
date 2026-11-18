@@ -218,8 +218,8 @@ function HwFault({ fault }: { fault: string }) {
   return (
     <Problem title="The robot stopped on a hardware fault" badge="failed">
       <span>
-        The loop lost the hardware, so the driver stopped sending and the drives hold their last command. Nothing moves
-        until you bring it down.
+        The loop lost the hardware, so control stopped and the drives hold their last command. Nothing moves until you
+        bring it down.
       </span>
       <span className="rounded-sm bg-card px-3 py-2 font-mono text-xs leading-[18px] text-bad-ink">{fault}</span>
       <Steps steps={steps} />

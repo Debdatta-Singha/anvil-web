@@ -22,6 +22,7 @@ import { ExportLeRobot } from './ExportLeRobot'
 import type { Glance } from './glance'
 import { inspectPath } from './inspection'
 import { Peek } from './Peek'
+import { OwnData } from './OwnData'
 import { modifiedText } from './time'
 
 const loadPreferences = () => call(client.GET('/api/v1/preferences'))
@@ -30,8 +31,8 @@ const loadDisk = () => call(client.GET('/api/v1/episodes/disk'))
 /**
  * Data: every session on the box, and the chosen one's episodes, newest first, each with what its file holds, where
  * its camera video stands, how it went, and its Peek, Inspect, Download, Compress and Delete; whether auto-compress is on;
- * and a Download, and with its experimental feature on an export to LeRobot, of any pick of sessions and episodes. The session
- * is in the address, the pinned one when it names none.
+ * a Download, and with its experimental feature on an export to LeRobot, of any pick of sessions and episodes; and how a
+ * program logs its own data into every episode. The session is in the address, the pinned one when it names none.
  */
 export function DataTab({ glance }: { glance: Glance }) {
   const { sessions, recording } = glance
@@ -96,7 +97,10 @@ export function DataTab({ glance }: { glance: Glance }) {
         {sessions.sessions !== null && listed.length === 0 && (
           <span className="px-1 text-sm text-muted">No sessions yet: recording makes one.</span>
         )}
-        {disk.value && <DiskSpace disk={disk.value} />}
+        <div className="mt-auto flex flex-col items-start gap-3 pt-3">
+          <OwnData />
+          {disk.value && <DiskSpace disk={disk.value} />}
+        </div>
       </nav>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {chosen && (
@@ -166,7 +170,7 @@ export function DataTab({ glance }: { glance: Glance }) {
 function DiskSpace({ disk }: { disk: Schemas['Disk'] }) {
   const usedPct = disk.total_bytes ? 100 * (1 - disk.free_bytes / disk.total_bytes) : 100
   return (
-    <div className="mt-auto flex flex-col gap-1.5 px-1 pt-3" data-testid="disk-space">
+    <div className="flex w-full flex-col gap-1.5 px-1" data-testid="disk-space">
       <span className={cn('text-xs', disk.low ? 'font-semibold text-bad-ink' : 'text-muted')}>
         {sizeText(disk.free_bytes)} free of {sizeText(disk.total_bytes)}
       </span>

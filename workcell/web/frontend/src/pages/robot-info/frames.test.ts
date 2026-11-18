@@ -1,28 +1,46 @@
 import { describe, expect, it } from 'vitest'
-import { URDFJoint, URDFLink, URDFRobot } from 'urdf-loader/src/URDFClasses.js'
 
-import { framedLinks, NO_FRAMES } from './frames'
+import { framedNames, NO_FRAMES, type LinkTree } from './frames'
+
+// world -> torso -> arm base -(first joint)-> link 1 -> tcp, as an OpenArm unit hangs each arm.
+const TREE: LinkTree = {
+  root: 'world',
+  parentOf: new Map([
+    ['world', null],
+    ['torso', 'world'],
+    ['arm_base', 'torso'],
+    ['link_1', 'arm_base'],
+    ['tcp', 'link_1'],
+  ]),
+  jointParent: new Map([
+    ['mount', 'world'],
+    ['fixed', 'torso'],
+    ['joint_1', 'arm_base'],
+    ['tool', 'link_1'],
+  ]),
+}
+const framed = (shown: Partial<typeof NO_FRAMES>) => [
+  ...framedNames(TREE, ['joint_1'], ['tcp'], { ...NO_FRAMES, ...shown }),
+]
 
 describe('the frames drawn', () => {
-  it('stand each unit on the link its mount hangs off the root, and each arm on its first joint’s link', () => {
-    // world -> mount -> torso -> fixed -> arm base -> first joint -> link 1, as an OpenArm unit hangs each arm.
-    const robot = new URDFRobot()
-    const [mount, torso, fixed, armBase, firstJoint, link1] = [
-      new URDFJoint(),
-      new URDFLink(),
-      new URDFJoint(),
-      new URDFLink(),
-      new URDFJoint(),
-      new URDFLink(),
-    ]
-    robot.add(mount.add(torso.add(fixed.add(armBase.add(firstJoint.add(link1))))))
+  it('stand each unit on the link it hangs off the root by, and each arm on its first joint’s link', () => {
+    expect(framed({ world: true, units: true, arms: true })).toEqual([
+      ['world', 'world'],
+      ['torso', 'units'],
+      ['arm_base', 'arms'],
+    ])
+  })
 
-    const framed = framedLinks(robot, [firstJoint], { ...NO_FRAMES, world: true, units: true, arms: true })
-
-    expect([...framed]).toEqual([
-      [robot, 'world'],
-      [torso, 'units'],
-      [armBase, 'arms'],
+  it('find a preset’s frames on the robot shown, and draw only the links a custom pick names', () => {
+    expect(framed({ preset: 'main', world: true, units: true })).toEqual([
+      ['world', 'world'],
+      ['tcp', 'tools'],
+    ])
+    expect(framed({ preset: 'hands' })).toEqual([['tcp', 'tools']])
+    expect(framed({ preset: 'custom', custom: ['link_1', 'world', 'gone'] })).toEqual([
+      ['link_1', 'picked'],
+      ['world', 'world'],
     ])
   })
 })

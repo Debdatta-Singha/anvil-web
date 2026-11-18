@@ -10,6 +10,7 @@ import { episodeLabel } from '@/api/teleop'
 import type { CameraConfig } from '@/api/workcell'
 import { ErrorNote } from '@/components/ErrorNote'
 import { FaultNotice } from '@/components/FaultNotice'
+import { ProtectionNotice } from '@/components/ProtectionNotice'
 import { Button } from '@/components/ui/Button'
 import { Dialog, DialogContent } from '@/components/ui/Dialog'
 import { useAction } from '@/lib/useAction'
@@ -38,7 +39,7 @@ export function HealthModal() {
       {category && (
         <DialogContent
           title={category.label}
-          description={category.problems.length === 0 ? 'Nothing wrong.' : undefined}
+          description={category.problems.length === 0 ? 'Everything is working.' : undefined}
           className="max-w-200"
         >
           <Problems problems={category.problems} />
@@ -108,6 +109,7 @@ function ControlDetails({ glance }: { glance: Glance }) {
   return (
     <>
       <FaultNotice robot={robot} />
+      <ProtectionNotice robot={robot} />
       <Facts
         rows={[
           [
@@ -128,10 +130,12 @@ function ControlDetails({ glance }: { glance: Glance }) {
   )
 }
 
-/** A share as a percentage, or what its absence means: no episode to count, or nothing counted over the window yet. */
+/** How many frames got through, as a share over the window it is counted in, or why there is none yet: counted per
+ * episode only while one records. */
 function pctText(shares: Glance['shares'], pct: number | null | undefined): string {
-  if (pct !== null && pct !== undefined) return `${pct.toFixed(1)}%`
-  return shares?.window === 'episode' ? 'counted while an episode records' : 'nothing counted yet'
+  const window = shares?.window ?? 'episode'
+  if (pct !== null && pct !== undefined) return `${pct.toFixed(1)}% ${WINDOW_TEXT[window].replace(/^in /, '')}`
+  return window === 'episode' ? 'Shown while recording' : 'Not measured yet'
 }
 
 function CanDetails({ glance, canDrops }: { glance: Glance; canDrops: number | null }) {
@@ -144,10 +148,7 @@ function CanDetails({ glance, canDrops }: { glance: Glance; canDrops: number | n
   const cardRow: [string, ReactNode][] = card
     ? [['PCIe CAN card', `${card.address} · ${card.lost === null ? 'answering' : 'lost'}`]]
     : []
-  const answered: [string, ReactNode] = [
-    `Frames answered ${WINDOW_TEXT[glance.shares?.window ?? 'episode']}`,
-    pctText(glance.shares, glance.shares?.can_good_pct),
-  ]
+  const answered: [string, ReactNode] = ['Motor messages received', pctText(glance.shares, glance.shares?.can_good_pct)]
   if (links.length === 0) {
     return (
       <>
@@ -207,7 +208,7 @@ function QuestDetails({ glance }: { glance: Glance }) {
     return (
       <>
         <QuestControllers />
-        <p className="text-sm text-muted">The Quest driver is not attached: Activate attaches it.</p>
+        <p className="text-sm text-muted">Quest teleop is not on: Activate turns it on.</p>
         <HeadsetHealth />
       </>
     )
@@ -241,24 +242,18 @@ function CameraDetails({ glance }: { glance: Glance }) {
   const recording = glance.recording?.recording === true
   return (
     <div className="flex flex-col gap-3">
-      <Facts
-        rows={[
-          [
-            `The worst camera's frames arrived ${WINDOW_TEXT[glance.shares?.window ?? 'episode']}`,
-            pctText(glance.shares, glance.shares?.frames_good_pct),
-          ],
-        ]}
-      />
+      <Facts rows={[['Frames received, worst camera', pctText(glance.shares, glance.shares?.frames_good_pct)]]} />
       <Facts
         rows={wanted.map((camera): [string, ReactNode] => {
           const status = glance.cameras.find((open) => open.name === camera.name)
-          const mode = `${camera.mode.width_px}×${camera.mode.height_px} @ ${camera.mode.fps}`
-          if (status === undefined) return [camera.name, `not open · ${mode}`]
+          const size = `${camera.mode.width_px}×${camera.mode.height_px}`
+          if (status === undefined) return [camera.name, `Not open · ${size}`]
           if (status.error !== null) return [camera.name, status.error]
-          return [
-            camera.name,
-            `${status.achieved_fps === null ? '—' : Math.round(status.achieved_fps)} of ${status.fps} fps · ${status.frames_dropped} dropped · ${mode}`,
-          ]
+          const fps = status.achieved_fps === null ? null : Math.round(status.achieved_fps)
+          const rate = fps === null ? 'Starting' : fps < status.fps ? `${fps} of ${status.fps} fps` : `${fps} fps`
+          const dropped = status.frames_dropped
+          const drops = dropped === 0 ? 'no frames dropped' : `${dropped} ${dropped === 1 ? 'frame' : 'frames'} dropped`
+          return [camera.name, `${rate} · ${drops} · ${size}`]
         })}
       />
       {isLive(glance.robot) && notDelivering && (

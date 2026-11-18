@@ -1,4 +1,4 @@
-import { Globe, MonitorSmartphone, RefreshCw } from 'lucide-react'
+import { Globe, Laptop, RefreshCw } from 'lucide-react'
 
 import type { Schemas } from '@/api/client'
 import { wifiOf } from '@/api/network'
@@ -70,7 +70,7 @@ export function Internet({
       </div>
       {network !== undefined && network.page_urls.length > 0 && (
         <div className="flex items-start gap-4 rounded-md border border-line bg-card px-5 py-4">
-          <MonitorSmartphone className="size-6 shrink-0" />
+          <Laptop className="size-6 shrink-0" />
           <div className="flex min-w-0 flex-1 flex-col gap-3 text-sm">
             <span className="text-[17px] font-semibold">Open from another computer</span>
             <OpenElsewhere urls={network.page_urls} wifi={wifiOf(network)} />

@@ -27,7 +27,7 @@ export function Ready({
 
   const summary = [
     { key: 'Robot', value: mode?.robotLabel ?? 'None chosen' },
-    { key: 'Control', value: <ControlLabel control={mode?.control} /> },
+    { key: 'Control', value: <ControlLabel mode={mode} /> },
     {
       key: 'Hardware checks',
       value: checks === 'passed' ? 'All passed' : checks === 'reminders' ? 'Passed, with reminders' : 'Not run yet',
@@ -45,7 +45,7 @@ export function Ready({
       lead={
         quest
           ? 'Activate on the command center brings the robot up, homes the robot and attaches the Quest. After the homing run, nothing moves until you clutch in.'
-          : mode?.control === 'remote'
+          : mode?.control === null
             ? 'Activate on the command center brings the robot up, homes the robot and takes commands from your program. How to send them is on the Control tab.'
             : mode?.control === 'keyboard'
               ? 'Activate on the command center brings the robot up and homes the robot. Then fly the gripper with the keys, or click where it should go.'

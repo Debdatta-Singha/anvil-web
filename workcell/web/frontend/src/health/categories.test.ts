@@ -117,24 +117,30 @@ describe('the health categories', () => {
     expect(episodeNow(glance({ recording }))).toEqual({ episode: 2, last: 1 })
   })
 
-  it('turn red on a slow camera or one that stopped, warn of one dropping frames now, and call none open closed', () => {
+  it('warn of a slow camera, one that stopped or one dropping frames now, and call none open closed', () => {
     const cameraConfig = { name: 'chest_cam', device: '/dev/video0', mode: { width_px: 320, height_px: 240, fps: 30 } }
     const saved = workcell([cameraConfig])
     expect(judged({ robot: up, saved, cameras: [camera(29)] })('cameras')?.tone).toBe('good')
     // Lenient: a quarter under its rate is still not slow.
     expect(judged({ robot: up, saved, cameras: [camera(25)] })('cameras')?.tone).toBe('good')
-    expect(judged({ robot: up, saved, cameras: [camera(20)] })('cameras')?.tone).toBe('bad')
+    expect(judged({ robot: up, saved, cameras: [camera(20)] })('cameras')?.tone).toBe('warn')
     expect(judged({ robot: up, saved, cameras: [camera(29, 4)] }, { cameraDropsRising: true })('cameras')?.tone).toBe(
       'warn'
     )
     expect(judged({ robot: up, saved, cameras: [] })('cameras')?.tone).toBe('neutral')
     const stopped = judged({ robot: up, saved, cameras: [camera(0, 0, 'chest_cam: stopped delivering')] })('cameras')
-    expect([stopped?.tone, stopped?.value]).toEqual(['bad', '0/1'])
+    expect([stopped?.tone, stopped?.value]).toEqual(['warn', '0/1'])
     // The backend retries one that is out, closing and opening it: still the one problem, not one for each way.
     const waist = { ...cameraConfig, name: 'waist_cam' }
     const closed = judged({ robot: up, saved: workcell([cameraConfig, waist]), cameras: [camera(29)] })('cameras')
-    expect(closed?.problems.map((problem) => problem.key)).toEqual(['cameras:waist_cam'])
-    expect(stopped?.problems.map((problem) => problem.key)).toEqual(['cameras:chest_cam'])
+    expect(closed?.problems.map((problem) => problem.text)).toEqual(['waist_cam: no video'])
+    expect(stopped?.problems.map((problem) => problem.key)).toEqual(['cameras:out'])
+    const none = judged({ robot: up, saved: workcell([cameraConfig, waist]), cameras: [] })('cameras')
+    expect(none?.value).toBe('Closed')
+    const bothOut = judged({ robot: up, saved: workcell([cameraConfig, waist]), cameras: [camera(0, 0, 'gone')] })(
+      'cameras'
+    )
+    expect(bothOut?.problems.map((problem) => problem.text)).toEqual(['Both cameras: no video'])
   })
 
   it('turn CAN red on a PCIe CAN card off the bus, robot up or down, its details in the backend’s own words', () => {
@@ -162,27 +168,36 @@ describe('the health categories', () => {
     expect(control?.problems.map((problem) => problem.key)).toEqual(['control:joint-limits-off'])
   })
 
-  it('turn motors red on a drive fault and amber on a hot one, naming the joint', () => {
+  it('turn motors red on a drive fault or a hot one, saying motors alike in one line', () => {
     const state = {
-      status_names: ['Enabled', 'Overcurrent'],
-      status_faults: [false, true],
-      temp_mos_c: [95, 40],
-      temp_rotor_c: [40, 40],
+      status_names: ['Enabled', 'Overcurrent', 'Overcurrent'],
+      status_faults: [false, true, true],
+      temp_mos_c: [95, 40, 40],
+      temp_rotor_c: [40, 40, 40],
     } as unknown as StateData
     const motors = [
       { actuator: 0, arm: 'arm', joint: 'joint_1' },
       { actuator: 1, arm: 'arm', joint: 'joint_2' },
+      { actuator: 2, arm: 'arm', joint: 'joint_3' },
     ]
     const health = new Map([
       [0, 'ok' as const],
       [1, 'fault' as const],
+      [2, 'fault' as const],
     ])
     const category = judged({ robot: up, saved: workcell([]), state, motors, health })('motors')
     expect(category?.tone).toBe('bad')
-    expect(category?.problems.map((problem) => [problem.tone, problem.text])).toEqual([
-      ['warn', 'Arm J1 is hot: 95 °C'],
-      ['bad', 'Arm J2: Over current'],
+    expect(category?.problems.map((problem) => [problem.tone, problem.text, problem.detail])).toEqual([
+      ['bad', '2 motors: Over current', 'Arm J2, Arm J3'],
+      ['bad', 'Arm J1 is hot: 95 °C', undefined],
     ])
+    const allOut = new Map(motors.map((motor) => [motor.actuator, 'fault' as const]))
+    const everyOne = { ...state, status_names: ['Overcurrent', 'Overcurrent', 'Overcurrent'] } as StateData
+    expect(
+      judged({ robot: up, saved: workcell([]), state: everyOne, motors, health: allOut })('motors')?.problems.map(
+        (problem) => problem.text
+      )
+    ).toEqual(['All 3 motors: Over current'])
   })
 
   it('turn a drive with its torque off red while the robot is up, but not as it goes down', () => {
@@ -250,7 +265,7 @@ describe('the header tiles', () => {
     expect(tilesWith({ saved: workcell([], true) })('quest')).toBeUndefined()
     expect(tilesWith({ saved: workcell([], true) })('leaders')).toMatchObject({ opens: 'motors' })
     const remote = modeOf(workcell([]), { driver: 'remote', options: { controller: 'joint' } })
-    expect(remote).toMatchObject({ control: 'remote', remote: 'joint' })
+    expect(remote).toMatchObject({ control: null, policy: true })
     expect(tilesWith({ saved: workcell([]), mode: remote })('quest')).toBeUndefined()
     expect(tilesWith({ saved: workcell([]), mode: remote })('remote')).toBeDefined()
   })

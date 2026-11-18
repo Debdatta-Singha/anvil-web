@@ -11,21 +11,24 @@ const RESTART_TIMEOUT_MS = 60_000
 const POLL_MS = 1000
 
 /**
- * The web app's port, where it runs as a service: saved, and the web app restarted onto it, the page following it
- * there. A port changed off the box moves this page too, since it is the same address on another port.
+ * The web app's port: saved, and where it runs as a service the web app restarted onto it, the page following it there;
+ * started by hand, kept for its next `anvil-web serve`. A port changed off the box moves this page too, since it is the
+ * same address on another port.
  */
 export function Port({ status }: { status: Schemas['WebPort'] }) {
   const action = useAction()
   const [entered, setEntered] = useState<string | null>(null)
-  if (!status.restartable) return null
-  const wanted = entered ?? String(status.port)
+  const [saved, setSaved] = useState(status.saved)
+  const wanted = entered ?? String(saved)
   const valid = /^\d+$/.test(wanted) && Number(wanted) >= 1024 && Number(wanted) <= 65535
 
   const restart = () =>
     action.run('port', async () => {
       const next = Number(wanted)
-      await call(client.PUT('/api/v1/system/port', { body: { port: next } }))
-      await followTo(next)
+      const reply = await call(client.PUT('/api/v1/system/port', { body: { port: next } }))
+      setSaved(reply.saved)
+      setEntered(null)
+      if (reply.restartable) await followTo(next)
     })
 
   return (
@@ -33,10 +36,14 @@ export function Port({ status }: { status: Schemas['WebPort'] }) {
       <div className="flex items-start justify-between gap-6">
         <div className="flex flex-col gap-1">
           <CardLabel>Port</CardLabel>
-          <span className="text-[17px] font-semibold">Serving on port {status.port}</span>
+          <span className="text-[17px] font-semibold">
+            Serving on port {status.port}
+            {saved !== status.port && <span className="font-normal text-muted"> · {saved} from the next start</span>}
+          </span>
           <p className="max-w-150 text-sm leading-5 text-muted">
-            Where this web app listens, kept for every start after. Restarting moves it there, so the robot has to be
-            down and nothing recording; this page follows it to the new port.
+            {status.restartable
+              ? 'Changing it restarts the web app, so the robot must be deactivated.'
+              : 'Takes effect the next time you run anvil-web serve.'}
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
@@ -51,10 +58,10 @@ export function Port({ status }: { status: Schemas['WebPort'] }) {
           <Button
             variant="primary"
             size="md"
-            disabled={!valid || action.pending !== null}
+            disabled={!valid || Number(wanted) === saved || action.pending !== null}
             onClick={() => void restart()}
           >
-            {action.pending === 'port' ? 'Restarting…' : 'Restart on this port'}
+            {!status.restartable ? 'Save' : action.pending === 'port' ? 'Restarting…' : 'Restart on this port'}
           </Button>
         </div>
       </div>

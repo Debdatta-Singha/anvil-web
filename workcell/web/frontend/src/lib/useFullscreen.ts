@@ -5,7 +5,7 @@ const IDLE_MS = 2500
 
 /**
  * The page over the whole screen while `on`: the browser's full screen where it has one, the page alone where it has
- * none, as a phone's; `onLeave` when Esc, or the browser, ends it. The whole document goes, not one element of it, so a
+ * none; `onLeave` when Esc, or the browser, ends it. The whole document goes, not one element of it, so a
  * dialog, which opens outside whatever asked for it, still shows. Returns whether the pointer has rested for `IDLE_MS`
  * while `on`, when the controls over the page get out of the way.
  */

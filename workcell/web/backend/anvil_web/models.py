@@ -1,21 +1,48 @@
 """The backend's own shapes: its request bodies, its status objects and its errors. What the SDK already shapes —
 settings, the workcell, a readiness report — crosses as the SDK gives it, never as a copy written here."""
 
+import base64
+import binascii
 from datetime import datetime
 from enum import StrEnum
 from typing import Annotated, Any, Literal
 
 import anvil.apps
+import anvil.control
 import anvil.hw
 import anvil.recorder
 import anvil.workcell
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field, PlainSerializer, PlainValidator, StringConstraints, WithJsonSchema
 
 from . import config
 from .config import ArmPreset, GripperPreset, TuningProfile
 
 # What a profile or a preset is called: how the operator tells them apart, so never blank.
 type Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
+
+
+def _from_base64(value: object) -> bytes:
+    """Bytes a client sent as base64, refused unless every character is base64's, where pydantic's own drops them; bytes
+    the backend hands a model are taken as they are."""
+    if isinstance(value, bytes):
+        return value
+    if not isinstance(value, str):
+        message = "give the bytes as base64 text"
+        raise TypeError(message)
+    try:
+        return base64.b64decode(value, validate=True)
+    except binascii.Error as error:
+        message = f"not base64: {error}; encode the bytes, as base64.b64encode(data).decode() does in Python"
+        raise ValueError(message) from None
+
+
+# Bytes in JSON, which carries none: base64, strictly.
+type Base64 = Annotated[
+    bytes,
+    PlainValidator(_from_base64),
+    PlainSerializer(lambda data: base64.b64encode(data).decode(), return_type=str),
+    WithJsonSchema({"type": "string", "format": "base64"}),
+]
 
 
 class Phase(StrEnum):
@@ -301,11 +328,128 @@ class TcpPose(BaseModel):
     `position_m` x y z and `orientation` a unit quaternion x y z w. `ik_residual_m` is how far from its target the
     `ee_pose` controller's latest solve for the arm ended, meters, which a target out of reach leaves large: the arm
     goes to the nearest pose it can reach instead. 0 before its first solve, `None` while another controller is
-    active."""
+    active. `grip_m` is the jaw opening its gripper's measured angle comes to, as an `ee_pose` target's `grip_m` is
+    written, `None` for an arm whose gripper the stack does not drive."""
 
     position_m: list[float]
     orientation: list[float]
     ik_residual_m: float | None = None
+    grip_m: float | None = None
+
+
+class HotMotor(BaseModel):
+    """One motor over a protection level now, as `anvil.control.HotMotor` reports it, with the arm and joint its
+    actuator is: `sensor` is which of its temperatures is over, `temp_c` what it read, `trips_at_c` where the level
+    trips and `cutoff_c` where its drive lets go of the joint."""
+
+    actuator: int
+    arm: str
+    joint: str
+    sensor: anvil.control.TemperatureSensor
+    temp_c: int
+    trips_at_c: float
+    cutoff_c: float
+    action: anvil.control.ProtectionAction
+
+
+class OverloadedMotor(BaseModel):
+    """One motor over a torque level now, as `anvil.control.OverloadedMotor` reports it, with the arm and joint its
+    actuator is: `tau_nm` what its drive reported, `trips_at_nm` where the level trips, `full_scale_nm` its model's
+    torque full scale and `over_for_s` how long it has been over."""
+
+    actuator: int
+    arm: str
+    joint: str
+    tau_nm: float
+    trips_at_nm: float
+    full_scale_nm: float
+    over_for_s: float
+    action: anvil.control.ProtectionAction
+
+
+class MotorProtection(BaseModel):
+    """What motor protection makes of the robot now: `action` the most severe any motor is over a level for, `None`
+    while none is, since `since`; `hot` each motor over a temperature level, the nearest its cutoff first, and
+    `overloaded` each over a torque level, the nearest its full scale first; and `why` the one that asks for `action`,
+    as a person reads it. While `action` is `hold`, `park` or `disable`, nothing new may drive the arms."""
+
+    action: anvil.control.ProtectionAction | None = None
+    hot: list[HotMotor] = []
+    overloaded: list[OverloadedMotor] = []
+    since: datetime | None = None
+    why: str | None = None
+
+
+class TemperatureLevel(BaseModel, extra="forbid"):
+    """One temperature level, as `anvil.control.TemperatureLevel` states it."""
+
+    below_cutoff_c: float
+    action: anvil.control.ProtectionAction
+
+
+class TemperatureLimits(BaseModel, extra="forbid"):
+    """The temperature levels, as `anvil.control.TemperatureLimits` states them."""
+
+    levels: list[TemperatureLevel]
+    clear_c: float
+
+
+class TorqueLevel(BaseModel, extra="forbid"):
+    """One torque level, as `anvil.control.TorqueLevel` states it."""
+
+    share: float
+    for_s: float
+    action: anvil.control.ProtectionAction
+
+
+class TorqueLimits(BaseModel, extra="forbid"):
+    """The torque levels, as `anvil.control.TorqueLimits` states them."""
+
+    levels: list[TorqueLevel]
+    clear_share: float
+
+
+class ProtectionLimits(BaseModel, extra="forbid"):
+    """The limits motor protection holds the robot to, as `anvil.control.ProtectionLimits` states them."""
+
+    temperature: TemperatureLimits
+    torque: TorqueLimits
+
+
+class ProtectionView(BaseModel):
+    """`GET /protection`: the limits motor protection holds the robot to, and the ones the SDK ships, which a field
+    patched to `null` goes back to."""
+
+    limits: ProtectionLimits
+    shipped: ProtectionLimits
+
+
+class Driving(StrEnum):
+    """Who has the arms while the robot is up: the teleop driver, or the policy."""
+
+    TELEOP = "teleop"
+    POLICY = "policy"
+
+
+class PolicyState(BaseModel):
+    """`GET /policy`: who has the arms, the teleop driver or the policy, and the policy's side since the robot came up:
+    the client it was last named as, the controller the last command it took named, `None` before the first, how many
+    commands it took and how many it refused while teleop drove or a motion had the arms, how long ago the client last
+    sent one, either way, `None` before the first, and whether a motion has it paused."""
+
+    driving: Driving
+    client: str | None
+    controller: str | None
+    commands: int
+    blocked: int
+    since_last_sent_s: float | None
+    paused: bool
+
+
+class DrivingChange(BaseModel, extra="forbid"):
+    """`PUT /driving`: who the arms go to."""
+
+    by: Driving
 
 
 class RobotStatus(BaseModel):
@@ -318,7 +462,10 @@ class RobotStatus(BaseModel):
     looked. `collisions` is what the collision stop holds the arms for and each warning a rule gives now, the hold
     first, then nearest first; empty while nothing is that near or the robot is not up. `tcp` is each arm's tool frame,
     in the workcell's arm order, empty while there is no loop to read. `sim` is whether the robot is in the sim: up,
-    what it came up on; down, what Activate brings it up on, as `PUT /robot/sim` chose."""
+    what it came up on; down, what Activate brings it up on, as `PUT /robot/sim` chose. `protection` is what motor
+    protection makes of the motors' temperatures and torques, nothing over any level while the robot is down.
+    `policy` is who has the arms and what the policy has sent, `None` until the policy is first handed them since the
+    robot came up."""
 
     phase: Phase
     homed: bool
@@ -339,7 +486,9 @@ class RobotStatus(BaseModel):
     position_limits: bool | None = None
     keep_out: list[KeepOutGap] = []
     collisions: list[NearCollision] = []
+    protection: MotorProtection = MotorProtection()
     tcp: list[TcpPose] = []
+    policy: PolicyState | None = None
 
 
 class ControllerStatus(BaseModel):
@@ -351,8 +500,7 @@ class ControllerStatus(BaseModel):
 
 class DriverInfo(BaseModel):
     """One driver the backend has, as `GET /drivers` lists it: whether it can drive the saved workcell and why not,
-    what it waits on before it attaches, the JSON schema of the options it takes, and the options it was last attached
-    with since the backend started, `None` if it was not."""
+    what it waits on before it attaches, and the JSON schema of the options it takes."""
 
     name: str
     title: str
@@ -360,7 +508,6 @@ class DriverInfo(BaseModel):
     reasons: list[str]
     preconditions: list[str]
     options_schema: dict[str, Any]
-    last_options: dict[str, Any] | None
 
 
 class DriverAttach(BaseModel, extra="forbid"):
@@ -507,7 +654,7 @@ class QuestConfigView(BaseModel):
     """`GET /quest/config`: the Quest's configuration as the attached Quest driver runs it, else as the next attach
     will, for the saved workcell's arm family; every button its `bindings` may bind and every action it may bind one
     to, `scale:<factor>`, `set_scale:<scale>`, `recenter:<left|right>`, `switch_profile:<number>`, `annotate:<number>`
-    and `toggle_axis_lock:<left|right|both>:<gripper|world>:<axes>` taking an argument."""
+    and `toggle_axis_lock:<left|right|both>` taking an argument."""
 
     family: str
     attached: bool
@@ -701,6 +848,62 @@ class RecordingStop(BaseModel, extra="forbid"):
     discard: bool = False
     outcome: anvil.recorder.Outcome = anvil.recorder.Outcome.UNLABELED
     note: str | None = None
+
+
+class ChannelSchema(BaseModel, extra="forbid"):
+    """The schema a channel's messages follow, as `anvil.recorder.Schema` states it: the type it describes, e.g.
+    `acme.WristForce`, how it is encoded, e.g. `protobuf` or `jsonschema`, and the schema itself, as base64."""
+
+    name: str
+    encoding: str
+    data: Base64
+
+
+class RecordingChannel(BaseModel, extra="forbid"):
+    """`PUT /recording/channels`: a channel of a client's own, a sensor's say, as `anvil.recorder.Channel` states it:
+    its topic, e.g. `/wrist/force`, how its messages are encoded, `json`, `protobuf`, `cdr`, `ros1`, `flatbuffer`,
+    `cbor` or `msgpack`, and the schema they follow, required for all but JSON, CBOR and msgpack."""
+
+    topic: str
+    message_encoding: str
+    channel_schema: ChannelSchema | None = Field(default=None, alias="schema")
+
+    def channel(self) -> anvil.recorder.Channel:
+        """As the SDK states it, refused as it refuses one."""
+        schema = self.channel_schema
+        return anvil.recorder.Channel(
+            topic=self.topic,
+            message_encoding=self.message_encoding,
+            schema=None
+            if schema is None
+            else anvil.recorder.Schema(name=schema.name, encoding=schema.encoding, data=schema.data),
+        )
+
+    @classmethod
+    def of(cls, channel: anvil.recorder.Channel) -> "RecordingChannel":
+        schema = channel.schema
+        return cls(
+            topic=channel.topic,
+            message_encoding=channel.message_encoding,
+            schema=None
+            if schema is None
+            else ChannelSchema(name=schema.name, encoding=schema.encoding, data=schema.data),
+        )
+
+
+class LoggedMessage(BaseModel, extra="forbid"):
+    """One message on a declared channel, encoded as it says, as base64, and `t_ns`, when its source took it on the
+    box's `CLOCK_MONOTONIC`; `None` stamps it when the web app received it, all a program off the box can give."""
+
+    topic: str
+    data: Base64
+    t_ns: int | None = None
+
+
+class LoggedMessages(BaseModel, extra="forbid"):
+    """`POST /recording/messages`: messages, written in order into the episode being recorded."""
+
+    messages: list[LoggedMessage]
 
 
 class LiveStatus(BaseModel):

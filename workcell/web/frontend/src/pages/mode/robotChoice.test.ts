@@ -13,7 +13,7 @@ function robot(family: string, version: number, followers: number): Mode {
     robotLabel: '',
     robotDescription: '',
     control: 'quest',
-    remote: null,
+    policy: false,
   }
 }
 

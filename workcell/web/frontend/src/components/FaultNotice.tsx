@@ -1,6 +1,7 @@
 import { TriangleAlert } from 'lucide-react'
 
 import type { RobotStatus } from '@/api/client'
+import { statusLabel } from '@/api/motors'
 import { faultOf } from '@/api/robot'
 import { jointLabel } from '@/pages/control/glance'
 
@@ -29,10 +30,7 @@ export function FaultNotice({ robot }: { robot: RobotStatus | undefined }) {
           </>
         ) : (
           <>
-            <span className="font-semibold">
-              {faults.length === 1 ? 'A drive reports' : `${faults.length} drives report`} a fault:{' '}
-              {faults.map((joint) => `${joint.arm} ${jointLabel(joint.joint)} (${joint.status})`).join(', ')}
-            </span>
+            <span className="font-semibold">{driveFaults(faults)}</span>
             <span>
               The robot stays active and the other motors carry on; a reply coming back clears it. Otherwise Deactivate
               and check the cable to that joint: activating again names a motor that does not answer.
@@ -42,4 +40,19 @@ export function FaultNotice({ robot }: { robot: RobotStatus | undefined }) {
       </div>
     </div>
   )
+}
+
+/** The drives reporting a fault in a line however many there are: one by name, the rest counted by what they report. */
+function driveFaults(faults: RobotStatus['faults']): string {
+  if (faults.length === 1) {
+    const [fault] = faults
+    return `${fault!.arm} ${jointLabel(fault!.joint)} reports ${statusLabel(fault!.status).toLowerCase()}`
+  }
+  const statuses = new Map<string, number>()
+  for (const fault of faults) statuses.set(fault.status, (statuses.get(fault.status) ?? 0) + 1)
+  const arms = [...new Set(faults.map((fault) => fault.arm))]
+  const reported = [...statuses]
+    .map(([status, count]) => statusLabel(status).toLowerCase() + (statuses.size > 1 ? ` (${count})` : ''))
+    .join(', ')
+  return `${faults.length} drives on the ${arms.join(' and ')} ${arms.length === 1 ? 'arm' : 'arms'} report ${reported}`
 }

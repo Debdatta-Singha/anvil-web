@@ -434,9 +434,8 @@ export function SimView({ glance, fullscreen = false }: { glance: Glance; fullsc
     <div
       className={cn(
         'relative flex-1 overflow-hidden bg-ink',
-        // Tall enough for the controls on a phone held upright, where they wrap into rows; full screen is the screen's
-        // height instead, so a phone held sideways, shorter than that, still shows them.
-        fullscreen ? 'rounded-none' : 'min-h-[36rem] rounded-lg sm:min-h-96'
+        // Tall enough for the controls.
+        fullscreen ? 'rounded-none' : 'min-h-96 rounded-lg'
       )}
       data-testid="sim-view"
     >

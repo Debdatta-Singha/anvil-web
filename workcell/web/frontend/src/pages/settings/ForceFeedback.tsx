@@ -1,16 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
-import { call, client, type RobotStatus, type Schemas } from '@/api/client'
-import { useEvents, type StreamEvent } from '@/api/stream'
+import type { RobotStatus } from '@/api/client'
+import { useForceFeedback, type Feedback } from '@/api/forceFeedback'
 import { ErrorNote } from '@/components/ErrorNote'
 import { Button } from '@/components/ui/Button'
 import { Card, CardLabel } from '@/components/ui/Card'
 import { Switch } from '@/components/ui/Switch'
 import { cn } from '@/lib/utils'
-
-import { useLoaded } from '../robot-info/data'
-
-type Feedback = Schemas['ForceFeedback']
 
 // A slider's value is sent once it has rested this long, so a drag is one retune rather than dozens.
 const SETTLE_MS = 200
@@ -23,43 +19,12 @@ const PRESETS = [
 // The controller's `MAX_STIFFNESS_SHARE`, which refuses any stronger.
 const MAX_PERCENT = 40
 
-const loadPreferences = () => call(client.GET('/api/v1/preferences'))
-
 const percentOf = (feedback: Feedback) => Math.round(feedback.stiffness_share * 100)
 
-/** The leaders' force feedback as the robot runs it, read again whenever any controller is retuned or the robot comes up
- * or goes down; `null` while no robot with leaders runs, which is asked nothing. */
-function useForceFeedback(robot: RobotStatus | undefined) {
-  const running = robot?.controllers.includes('leader_follower') === true
-  const [feedback, setFeedback] = useState<Feedback | null>(null)
-  const [error, setError] = useState<unknown>(null)
-  const reload = useCallback(() => {
-    if (!running) return
-    call(client.GET('/api/v1/force-feedback')).then(setFeedback, () => setFeedback(null))
-  }, [running])
-  useEffect(reload, [reload, robot?.up_since])
-  useEvents(
-    useCallback(
-      (event: StreamEvent) => {
-        if (event.kind === 'settings') reload()
-      },
-      [reload]
-    )
-  )
-  const write = useCallback(async (patch: Partial<Feedback>) => {
-    setError(null)
-    try {
-      setFeedback(await call(client.PATCH('/api/v1/force-feedback', { body: patch })))
-    } catch (refused) {
-      setError(refused)
-    }
-  }, [])
-  return { feedback: running ? feedback : null, error, write }
-}
-
-/** Whether each leader pushes back on the hand, and how hard: set live while a robot with leaders runs. */
+/** Whether each leader pushes back on the hand, and how hard: at any time, taken live while a robot with leaders is up. */
 export function ForceFeedback({ robot }: { robot: RobotStatus | undefined }) {
-  const { feedback, error, write } = useForceFeedback(robot)
+  const { feedback, refused, error, write } = useForceFeedback(robot)
+  const live = robot?.controllers.includes('leader_follower') === true
   // The slider's value while it moves, sent once it rests.
   const [moving, setMoving] = useState<number | null>(null)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -69,7 +34,8 @@ export function ForceFeedback({ robot }: { robot: RobotStatus | undefined }) {
     },
     []
   )
-  if (feedback === null) return <NotRunning />
+  if (refused !== null) return <ErrorNote error={refused} />
+  if (feedback === undefined) return null
   const percent = moving ?? percentOf(feedback)
   const slide = (next: number) => {
     setMoving(next)
@@ -128,27 +94,12 @@ export function ForceFeedback({ robot }: { robot: RobotStatus | undefined }) {
         </div>
       </div>
       <p className="text-[13px] leading-[18px] text-muted">
-        You feel what holds a follower back. Changes ease in over a second and are kept for the next Activate.
+        You feel what holds a follower back.{' '}
+        {live
+          ? 'Changes ease in over a second and are kept for the next Activate.'
+          : 'Kept for the next time you Activate with leader arms.'}
       </p>
       <ErrorNote error={error} />
-    </Card>
-  )
-}
-
-/** No robot with leaders runs, so nothing can take or check a change: what the next one comes up with. */
-function NotRunning() {
-  const preferences = useLoaded(loadPreferences)
-  const kept = preferences.value?.force_feedback as Feedback | null | undefined
-  return (
-    <Card className="gap-1">
-      <CardLabel>Force feedback</CardLabel>
-      <span className="text-[15px] leading-5 font-semibold">
-        {kept ? (kept.enabled ? `On at ${percentOf(kept)}% of the follower's stiffness` : 'Off') : 'Off, as it ships'}
-      </span>
-      <p className="text-[13px] leading-[18px] text-muted">
-        Activate a leader–follower robot to change it. What you set is kept for every Activate after.
-      </p>
-      <ErrorNote error={preferences.error} />
     </Card>
   )
 }

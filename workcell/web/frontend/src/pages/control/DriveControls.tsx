@@ -152,7 +152,7 @@ export function DriveControls({
 
 /**
  * A ref for the controls' box, and whether it is wide enough for the turns and the sliders to ride in its two bottom
- * corners; narrower, as on a phone held upright or beside the session panel on a tablet, they would overlap.
+ * corners; narrower, as in a narrow window, they would overlap.
  */
 function useWide(): [RefObject<HTMLDivElement | null>, boolean] {
   const root = useRef<HTMLDivElement>(null)

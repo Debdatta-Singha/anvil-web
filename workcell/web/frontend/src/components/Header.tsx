@@ -76,7 +76,7 @@ function ConnectionChip() {
  */
 export function Header({ title, children }: { title: string; children?: ReactNode }) {
   return (
-    // Wraps on a phone, so the e-stop at its end stays on screen.
+    // Wraps in a narrow window, so the e-stop at its end stays on screen.
     <header className="box-content flex min-h-16 shrink-0 items-center justify-between gap-3 border-b border-line bg-card pr-4 pl-2 max-sm:flex-wrap max-sm:py-2">
       <div className="flex min-w-0 items-center gap-2">
         <Link to="/" className="flex h-11 items-center gap-1.5 rounded-sm px-3 font-medium hover:bg-surface">

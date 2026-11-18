@@ -1,8 +1,10 @@
+import { EyeOff } from 'lucide-react'
 import { useCallback } from 'react'
 
 import { call, client } from '@/api/client'
 import { ErrorNote } from '@/components/ErrorNote'
-import { Card, CardLabel } from '@/components/ui/Card'
+import { Button } from '@/components/ui/Button'
+import { Dialog, DialogContent, DialogTrigger } from '@/components/ui/Dialog'
 import { Switch } from '@/components/ui/Switch'
 import { useAction } from '@/lib/useAction'
 
@@ -12,8 +14,8 @@ const loadPreferences = () => call(client.GET('/api/v1/preferences'))
 const loadViewer = () => call(client.GET('/api/v1/viewer'))
 
 /**
- * Whether the cameras' images are for the box's own screen alone, or for anyone who can open the page; changed only on
- * the box itself, else a page it hides the cameras from could show them again.
+ * A quiet button saying whether the cameras' images are for the box's own screen alone, or for anyone who can open the
+ * page, opening the switch; changed only on the box itself, else a page it hides the cameras from could show them again.
  */
 export function CameraPrivacy() {
   const preferences = useLoaded(loadPreferences)
@@ -32,23 +34,27 @@ export function CameraPrivacy() {
   )
 
   return (
-    <div className="flex flex-col gap-4">
-      <Card className="gap-3">
+    <Dialog>
+      <DialogTrigger asChild>
+        <Button variant="ghost" size="sm" className="self-start text-muted">
+          <EyeOff className="size-4" />
+          Privacy: {boxOnly ? 'cameras on this machine only' : 'cameras on every page'}
+        </Button>
+      </DialogTrigger>
+      <DialogContent title="Show cameras only on this machine" className="max-w-130">
         <div className="flex items-start justify-between gap-6">
-          <div className="flex flex-col gap-1">
-            <CardLabel>Show cameras only on this machine</CardLabel>
+          <div className="flex flex-col gap-2">
             <span className="text-[17px] font-semibold">
               {boxOnly
                 ? 'On: only the screen plugged into this machine shows the cameras'
                 : 'Off: anyone who can open this page sees the cameras'}
             </span>
-            <p className="max-w-150 text-sm leading-5 text-muted">
-              On, a page opened anywhere else, from a laptop on your network say, shows no live camera and no camera
-              frame in Inspect. Recordings still hold their video, so a downloaded episode shows it. Only the
-              machine&rsquo;s own screen, at localhost, changes this.
+            <p className="text-sm leading-5 text-muted">
+              On, other computers see no camera images; recordings still hold their video. Only this machine&rsquo;s own
+              screen can change it.
             </p>
             {viewer.value !== undefined && !onTheBox && (
-              <p className="max-w-150 text-sm leading-5 font-medium">
+              <p className="text-sm leading-5 font-medium">
                 This page is not on the machine&rsquo;s own screen, so it can&rsquo;t change this.
               </p>
             )}
@@ -60,8 +66,8 @@ export function CameraPrivacy() {
             aria-label="Show cameras only on this machine"
           />
         </div>
-      </Card>
-      <ErrorNote error={preferences.error ?? viewer.error ?? action.error} />
-    </div>
+        <ErrorNote error={preferences.error ?? viewer.error ?? action.error} />
+      </DialogContent>
+    </Dialog>
   )
 }

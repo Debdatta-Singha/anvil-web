@@ -8,7 +8,7 @@ import type { Health, UrdfJoint } from '@/api/motors'
 import type { QuestOperator } from '@/api/teleop'
 
 import { CameraFrustums, type FrustumCamera } from './cameraFrustums'
-import { Frames, NO_FRAMES, type ViewFrames } from './frames'
+import { firstJointsOf, framedNames, Frames, linkTreeOf, NO_FRAMES, type LinkTree, type ViewFrames } from './frames'
 import { ViewGizmo } from './gizmo'
 import { OperatorFigure } from './operator'
 import { Trail } from './trail'
@@ -244,6 +244,10 @@ export class Scene {
   private gapLabels: { element: HTMLElement; at: THREE.Vector3 }[] = []
   private readonly frames: Frames
   private shownFrames: ViewFrames = NO_FRAMES
+  private toolLinks: string[] = []
+  // The URDF's links by name, and each arm's first joint, which the frames are found by.
+  private linkTree: LinkTree | null = null
+  private firstJoints: string[] = []
   private readonly gizmo: ViewGizmo
   private turning = 0
 
@@ -327,6 +331,8 @@ export class Scene {
     this.scene.add(robot)
     this.robot = robot
     this.actuatorJoints = actuatorJointsOf(robot, joints)
+    this.linkTree = linkTreeOf(urdf)
+    this.firstJoints = firstJointsOf(joints)
     this.drawFrames()
     this.gripperBodies = gripperBodiesOf(this.actuatorJoints)
     for (const label of labels) {
@@ -618,6 +624,11 @@ export class Scene {
     })
   }
 
+  /** Takes the gizmo off the view, for one that shows the robot only to be recognized. */
+  hideGizmo(): void {
+    this.gizmo.element.remove()
+  }
+
   /** Moves the gizmo into `host`, for a view whose own controls take its corner and say where it goes instead. */
   mountGizmo(host: HTMLElement): void {
     this.gizmo.element.setAttribute('class', 'group pointer-events-auto select-none')
@@ -625,28 +636,18 @@ export class Scene {
   }
 
   /** Draws the coordinate frames `shown` asks for, now or once the robot is in. */
-  showFrames(shown: ViewFrames): void {
+  /** Draws the frames `shown` picks, `tools` each hand's tool frame link, and takes away any other. */
+  showFrames(shown: ViewFrames, tools: string[]): void {
     this.shownFrames = shown
+    this.toolLinks = tools
     this.drawFrames()
     this.render()
   }
 
   private drawFrames(): void {
-    if (this.robot === null) return
-    // Each arm's first joint: the one of its lowest actuator.
-    const firstJoints = new Map<string, { actuator: number; joint: URDFJoint }>()
-    for (const [actuator, ofActuator] of this.actuatorJoints) {
-      for (const { joint, spec } of ofActuator) {
-        if (spec.arm === null) continue
-        const first = firstJoints.get(spec.arm)
-        if (first === undefined || actuator < first.actuator) firstJoints.set(spec.arm, { actuator, joint })
-      }
-    }
-    this.frames.show(
-      this.robot,
-      [...firstJoints.values()].map(({ joint }) => joint),
-      this.shownFrames
-    )
+    if (this.robot === null || this.linkTree === null) return
+    const framed = framedNames(this.linkTree, this.firstJoints, this.toolLinks, this.shownFrames)
+    this.frames.show(this.robot, framed, this.shownFrames)
   }
 
   /**
@@ -765,9 +766,13 @@ export class Scene {
       polygonOffsetUnits: 1,
     })
     const copy = robot.clone()
+    // What is drawn on the robot's links, a camera's view, is the robot's alone: the ghost shows only its pose.
+    const overlays: THREE.Object3D[] = []
     copy.traverse((object) => {
-      if (object instanceof THREE.Mesh) object.material = material
+      if (object.userData.overlay === true) overlays.push(object)
+      else if (object instanceof THREE.Mesh) object.material = material
     })
+    for (const overlay of overlays) overlay.removeFromParent()
     const specs = [...this.actuatorJoints.values()].flat().map(({ spec }) => spec)
     return { robot: copy, joints: actuatorJointsOf(copy, specs), material }
   }

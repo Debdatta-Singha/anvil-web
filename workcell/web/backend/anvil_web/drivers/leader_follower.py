@@ -1,7 +1,7 @@
 """The leader-follower driver: the `leader_follower` controller copies each leader's joints onto its follower every
 tick, so there is no loop here, only the controller made active and the followers' lag read back off its trace. The
-force feedback each leader pushes back with is the controller's to apply; the page sets it, and the preferences keep
-it for every robot brought up next."""
+force feedback each leader pushes back with is the controller's to apply; the page sets it, live while a robot with
+leaders is up and at any time for the next one, and the preferences keep it for every robot brought up next."""
 
 import json
 import logging
@@ -14,7 +14,7 @@ from pydantic import BaseModel
 
 from anvil_web import config
 from anvil_web.headset import Headset
-from anvil_web.models import RobotStatus
+from anvil_web.models import ApiError, ForceFeedback, RobotStatus
 from anvil_web.recorder import Recording
 
 NAME = "leader_follower"
@@ -65,6 +65,23 @@ def keep(patch: dict[str, Any]) -> None:
         return preferences.model_copy(update={"force_feedback": set_fields})
 
     config.update_preferences(change=kept)
+
+
+def kept(patch: dict[str, Any] | None = None) -> ForceFeedback:
+    """The force feedback the next robot with leaders comes up with: the controller's own, what an operator set laid
+    over it, and `patch`, a merge-patch, over that, a field it sets to null back at the controller's. Refused, naming
+    why, where the controller would refuse it."""
+    default = anvil.control.ForceFeedback()
+    shipped = {"enabled": default.enabled, "stiffness_share": default.stiffness_share}
+    merged = {**shipped, **(config.load_preferences().force_feedback or {}), **(patch or {})}
+    try:
+        feedback = ForceFeedback.model_validate(
+            {name: shipped[name] if value is None else value for name, value in merged.items()}
+        )
+        anvil.control.ForceFeedback(enabled=feedback.enabled, stiffness_share=feedback.stiffness_share).validate()
+    except ValueError as error:
+        raise ApiError(status_code=422, code="refused", message=str(error)) from error
+    return feedback
 
 
 class LeaderFollower:

@@ -10,11 +10,12 @@ import { ExperimentalBadge } from '@/components/ui/ExperimentalBadge'
 
 import { useLoaded } from '../robot-info/data'
 
-type Preference = 'episodes_root' | 'lerobot_exports_root' | 'projects_root'
+type Preference = 'episodes_root' | 'lerobot_exports_root'
 
 const loadPreferences = () => call(client.GET('/api/v1/preferences'))
 
-/** Where the box keeps what the operator records, exports and makes: each folder, changed on its own. */
+/** Where the box keeps what the operator records and exports: each folder, changed on its own. The projects folder is
+ * the Developer page's. */
 export function Folders() {
   const preferences = useLoaded(loadPreferences)
   const experimental = useExperimental()
@@ -39,13 +40,6 @@ export function Folders() {
           about="Where the LeRobot datasets exported on the machine go, a folder each. Data lists what is in this folder."
         />
       )}
-      <Folder
-        label="Projects"
-        preference="projects_root"
-        saved={saved?.projects_root}
-        onSaved={preferences.reload}
-        about="Where a project made on the Developer page goes, a folder each. Projects already made stay where they are."
-      />
       <ErrorNote error={preferences.error} />
     </div>
   )

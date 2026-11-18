@@ -17,7 +17,7 @@ import socket
 import threading
 import time
 from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import quote
@@ -40,11 +40,11 @@ from packaging.version import Version
 from pydantic import ValidationError
 
 from . import (
+    agent_mcp,
     archive,
     burn_in,
     camera_stream,
     config,
-    docs_mcp,
     errors,
     hardware,
     homing,
@@ -54,7 +54,9 @@ from . import (
     motors,
     network,
     placement,
+    policy,
     projects,
+    protection,
     reach,
     recorder,
     service,
@@ -69,7 +71,7 @@ from . import (
 from .burn_in import BurnIns
 from .cameras import Cameras
 from .compression import Compressor
-from .drivers import DRIVERS, episode_replay, keyboard, leader_follower, quest, remote
+from .drivers import DRIVERS, episode_replay, keyboard, leader_follower, quest
 from .fault_replay import FaultReplays
 from .gloves import Gloves
 from .headset import Headset
@@ -96,6 +98,8 @@ from .models import (
     DriverAttach,
     DriverInfo,
     DriverState,
+    Driving,
+    DrivingChange,
     EnableLink,
     Engagement,
     Episode,
@@ -120,6 +124,7 @@ from .models import (
     KeyboardConfigView,
     LensFov,
     LiveStatus,
+    LoggedMessages,
     LogLine,
     MotorDetails,
     NetworkStatus,
@@ -127,15 +132,18 @@ from .models import (
     Phase,
     Placement,
     PlacementChange,
+    PolicyState,
     PortChange,
     PresetShape,
     Project,
     ProjectCreate,
+    ProtectionView,
     QuestConfigView,
     QuestEnabled,
     QuestFeel,
     ReachArm,
     ReachEnvelope,
+    RecordingChannel,
     RecordingStart,
     RecordingStatus,
     RecordingStop,
@@ -195,12 +203,10 @@ DOCS = next(
     (
         root
         for root in (_PACKAGE / "docs", _PACKAGE.parents[2] / "docs" / "site")
-        if (root / docs_mcp.INSTRUCTIONS).is_file()
+        if (root / agent_mcp.INSTRUCTIONS).is_file()
     ),
     None,
 )
-# The docs over MCP for a coding agent, while there are docs.
-DOCS_MCP = None if DOCS is None else docs_mcp.server(docs=DOCS)
 # How long a restart onto a new port waits, so the answer saying it will reaches the page first.
 RESTART_DELAY_S = 0.5
 DOCS_MISSING = (
@@ -250,6 +256,8 @@ _ANSWERED: tuple[tuple[type[anvil.Error], int, str], ...] = (
 MARKS = {"mark_success": anvil.recorder.Outcome.SUCCESS, "mark_failure": anvil.recorder.Outcome.FAILURE}
 # What a headset's controller buttons switch their controller to: on, off, or the other way for `None`.
 SWITCHES = {"controller_on": True, "controller_off": False, "toggle_controller": None}
+# Why the policy routes have nothing to say: it exists once first handed the arms, which teleop-only never does.
+NO_POLICY = 'the policy has not had the arms since the robot came up; PUT /driving {"by": "policy"} first'
 
 logger = logging.getLogger(__name__)
 
@@ -285,6 +293,11 @@ def _serve(request: str) -> None:
         _annotate(preset_id=int(argument))
     elif verb in SWITCHES:
         _switch_quest(hand=anvil.apps.QuestHand(argument), on=SWITCHES[verb], by="its headset button")
+    elif verb == "take_over":
+        if robot.policy is None:
+            message = "no policy drives to take over from; choose Policy with DAgger in Change mode"
+            raise ApiError(status_code=409, code="no_policy", message=message)
+        robot.drive(by=Driving.TELEOP if robot.driving == Driving.POLICY else Driving.POLICY)
     else:
         recording.stop(discard=False)
 
@@ -403,7 +416,7 @@ async def _lifespan(_app: FastAPI) -> AsyncGenerator[None]:
     fault_replays.start()
     releases.start()
     watchdog.ready(loop=asyncio.get_running_loop())
-    async with nullcontext() if DOCS_MCP is None else docs_mcp.serving(mcp=DOCS_MCP):
+    async with agent_mcp.serving(mcp=AGENT_MCP):
         yield
     logger.info("shutting down with the robot %s", robot.phase)
     await asyncio.to_thread(releases.stop)
@@ -446,6 +459,8 @@ def _say_unclean_stop() -> None:
 
 app = FastAPI(title="anvil", lifespan=_lifespan)
 api = APIRouter(prefix="/api/v1")
+# The robot and the docs over MCP, for a coding agent.
+AGENT_MCP = agent_mcp.server(docs=DOCS, app=app)
 
 
 @app.exception_handler(ApiError)
@@ -550,7 +565,7 @@ def put_robot_sim(body: SimChoice) -> RobotStatus:
 @api.get("/robot/sim/scenes")
 def get_robot_sim_scenes() -> list[str]:
     """The scenes the sim can stand the robot in, by name, which the preferences' `sim_scene` chooses from for the next
-    Activate: every one the sim ships but a stand's own, which a `sim_scene` of `null` stands a robot on a stand in."""
+    Activate: the workbench scenes the sim ships; a `sim_scene` of `null` stands a robot on its stand."""
     return offered_scenes()
 
 
@@ -563,6 +578,13 @@ def post_robot_sim_window() -> None:
             status_code=409, code="not_sim", message="the hardware is chosen; choose the sim to open its window"
         )
     config.SIM_WORLD.world(robot=(robot.workcell or load_workcell()).robot).show_window()
+
+
+@api.post("/robot/sim/reset-props", status_code=204)
+def post_robot_sim_reset_props() -> None:
+    """Puts every loose body of the sim's scene, what the arms knocked off the bench, back where the scene sets it, at
+    rest; the robot is left as it is, up and driven or down. Only while the sim is chosen."""
+    _sim_world().reset_props()
 
 
 def _sim_world() -> anvil.sim.World:
@@ -656,7 +678,8 @@ def patch_settings(controller: str, patch: Annotated[dict[str, Any], Body()]) ->
 def post_settings_save(controller: str) -> Response:
     """Saves the tuning `controller` runs now into the saved workcell, which a robot brought up next runs: each chain
     joint's gains into that controller's section of its arm's tuning, the gravity corrections and the gripper's gains
-    and assist, which every controller reads, onto the arm. `ee_pose`'s IK parameters are not kept."""
+    and assist, which every controller reads, onto the arm; `ee_pose`'s rest posture goes into its section's IK too,
+    and its other IK parameters are not kept."""
     workcell = robot.save_settings(controller=controller)
     return Response(content=workcell.to_json(), media_type="application/json")
 
@@ -732,8 +755,8 @@ def delete_tuning_profile(profile_id: int) -> TuningProfiles:
 @api.post("/tuning/profiles/{profile_id}/apply")
 def post_tuning_profile_apply(profile_id: int) -> Any:  # noqa: ANN401  the SDK's JSON, passed through
     """Retunes the profile's controller to it, its gains ramping there over the `gain_slew_s` preference, and keeps
-    it as the profile the controller is on, which the next robot up starts it on. Refused for one that does not fit
-    the robot's arms."""
+    it as the profile the controller is on, which the next robot up starts it on; with the robot down, only keeps it.
+    Refused for one that does not fit the robot's arms."""
     return _apply_profile(profile_id=profile_id)
 
 
@@ -844,9 +867,22 @@ def _reapply(store: config.TuningStore, profiles: list[config.TuningProfile]) ->
 
 
 def _apply_profile(profile_id: int) -> Any:  # noqa: ANN401  the SDK's JSON, passed through
-    """Retunes a profile's controller to it, on the path a click and a headset button share."""
+    """Retunes a profile's controller to it, on the path a click and a headset button share; with the robot down, keeps
+    it for the next robot up to start the controller on, `null` for the settings nothing runs."""
     store = tuning.load()
     profile = tuning.profile(store=store, profile_id=profile_id)
+    if robot.workcell is None:
+        reason = tuning.unfit(
+            preset=tuning.arm_preset(store=store, preset_id=profile.arm_preset), workcell=load_workcell()
+        )
+        if reason is not None:
+            message = f"the {profile.name} profile does not fit this robot: {reason}"
+            raise ApiError(status_code=422, code="profile_doesnt_fit", message=message)
+        tuning.remember_active(controller=profile.controller, profile_id=profile.id)
+        hub.event(
+            kind="settings", message=f"the {profile.controller} controller will start on the {profile.name} profile"
+        )
+        return None
     settings = tuning.applied(
         store=store,
         profile=profile,
@@ -1238,7 +1274,6 @@ def get_drivers() -> list[DriverInfo]:
                 reasons=reasons,
                 preconditions=module.preconditions(robot_status=robot_status),
                 options_schema=module.Options.model_json_schema(),
-                last_options=robot.last_driver_options.get(module.NAME),
             )
         )
     return drivers
@@ -1273,25 +1308,68 @@ def post_driver_replay_check(body: episode_replay.Options) -> ReplayCheck:
     )
 
 
-@api.post("/driver/command", status_code=204)
-def post_driver_command(
+@api.post("/policy/command", status_code=204)
+def post_policy_command(
     target: Annotated[
-        remote.JointTarget | remote.EePoseTarget | remote.TrajectoryTarget, Body(discriminator="controller")
+        policy.JointTarget | policy.EePoseTarget | policy.TrajectoryTarget, Body(discriminator="controller")
     ],
 ) -> None:
-    """One command for the remote driver's controller. Stream `ee_pose` and `joint` at 10 Hz or faster, since one older
-    than 100 ms holds the arms; a `joint_trajectory` is sent once."""
-    driver = robot.driver
-    if not isinstance(driver, remote.Remote):
-        message = 'the remote driver is not attached; PUT /driver {"name": "remote"} first'
-        raise ApiError(status_code=409, code="no_remote_driver", message=message)
+    """One command from the policy, for the controller it names, made active when it is not. Stream `ee_pose` and
+    `joint` at 10 Hz or faster, since one older than 100 ms holds the arms; a `joint_trajectory` is sent once. Refused
+    as `teleop_driving` while teleop has the arms, and as `no_policy` before the policy is first handed them. A command
+    with `relative_to_t_ns` moves by deltas from the recent `state` the stream sent with that `t_ns`."""
     _refuse_estopped()
-    driver.send(target=target)
+    robot_policy = robot.policy
+    if robot_policy is None:
+        raise ApiError(status_code=409, code="no_policy", message=NO_POLICY)
+    if target.relative_to_t_ns is not None:
+        measured_q = hub.measured_q(t_ns=target.relative_to_t_ns)
+        if measured_q is None:
+            message = (
+                f"no state stamped {target.relative_to_t_ns} among those the stream sent in the last "
+                f"{stream.STATES_KEPT_NS / 1e9:g} s; send the t_ns of a recent state message from WS /api/v1/stream"
+            )
+            raise ApiError(status_code=422, code="unknown_state", message=message)
+        target = (
+            policy.absolute_pose(target=target, observed=robot.tool_poses(q=measured_q))
+            if isinstance(target, policy.EePoseTarget)
+            else policy.absolute(target=target, measured_q=measured_q)
+        )
+    robot_policy.send(target=target)
+
+
+@api.put("/policy", status_code=204)
+def put_policy(body: policy.PolicyNaming) -> None:
+    """Names the policy's client, a checkpoint say, in every episode recorded from now on, the robot up or not."""
+    robot.name_policy(client=body.client)
+
+
+@api.get("/policy")
+def get_policy() -> PolicyState:
+    """Who has the arms, and what the policy has sent: a policy's commands move them while `driving` is
+    `policy`."""
+    return _policy()
+
+
+@api.put("/driving")
+def put_driving(body: DrivingChange) -> PolicyState:
+    """Hands the arms to the teleop driver or to the policy; they hold between the two, and the Quest drives
+    once its grip closes again. Handed to teleop with leaders, each leader is first played to its follower, the robot
+    `homing` meanwhile, so leader-follower takes over with nothing to move."""
+    robot.drive(by=body.by)
+    return _policy()
+
+
+def _policy() -> PolicyState:
+    state = robot.policy_state()
+    if state is None:
+        raise ApiError(status_code=409, code="no_policy", message=NO_POLICY)
+    return state
 
 
 @api.post("/driver/keyboard", status_code=204)
 def post_driver_keyboard(keyboard_input: keyboard.KeyboardInput) -> None:
-    """What the page's keyboard, mouse and touch screen say, for the keyboard driver. Send the keys and sticks held at
+    """What the page's keyboard and mouse say, for the keyboard driver. Send the keys and sticks held at
     10 Hz or faster while any is: they last 300 ms after the last say, so a page that stops saying stops the arm."""
     driver = robot.driver
     if not isinstance(driver, keyboard.Keyboard):
@@ -1480,17 +1558,46 @@ def post_gloves_mount() -> GlovesStatus:
 
 @api.get("/force-feedback")
 def get_force_feedback() -> ForceFeedback:
-    """The leaders' force feedback as the robot up runs it; refused for a robot without leaders."""
-    return ForceFeedback.model_validate(robot.settings(controller="leader_follower")["force_feedback"])
+    """The leaders' force feedback: as the robot up runs it, else what the next robot with leaders comes up with,
+    whatever the workcell is now, so it is set before leaders are chosen."""
+    if "leader_follower" in robot.controllers:
+        return ForceFeedback.model_validate(robot.settings(controller="leader_follower")["force_feedback"])
+    return leader_follower.kept()
 
 
 @api.patch("/force-feedback")
 def patch_force_feedback(patch: Annotated[dict[str, Any], Body()]) -> ForceFeedback:
-    """A JSON merge-patch over what `GET /force-feedback` gives, taken at once, the leaders' gains slewing to it, and
-    kept for every robot with leaders brought up next: `{"enabled": true}` turns it on at the share it was left at."""
+    """A JSON merge-patch over what `GET /force-feedback` gives, kept for every robot with leaders brought up next, and
+    taken at once by one up, the leaders' gains slewing to it: `{"enabled": true}` turns it on at the share it was left
+    at. Kept whatever the workcell is now, for the next robot with leaders."""
+    if "leader_follower" not in robot.controllers:
+        feedback = leader_follower.kept(patch=patch)
+        leader_follower.keep(patch=patch)
+        return feedback
     settings = robot.configure(controller="leader_follower", patch={"force_feedback": patch})
     leader_follower.keep(patch=patch)
     return ForceFeedback.model_validate(settings["force_feedback"])
+
+
+@api.get("/protection")
+def get_protection() -> ProtectionView:
+    """The limits motor protection holds the robot to: the levels, each some way short of the temperature a drive lets
+    go of its joint at, and what happens at each. What it makes of the motors now is `GET /robot`'s `protection`."""
+    held = json.loads(protection.limits().to_json())
+    return ProtectionView.model_validate({"limits": held, "shipped": protection.shipped()})
+
+
+@api.patch("/protection")
+def patch_protection(patch: Annotated[dict[str, Any], Body()]) -> ProtectionView:
+    """A JSON merge-patch over the limits `GET /protection` gives, kept for every robot brought up next and taken at
+    once by one that is up, every level starting over as not tripped; a field set to `null` goes back to the shipped
+    one. `{"temperature": {"levels": []}}` watches no temperature."""
+    wire = json.dumps(merge_patch(target=get_protection().limits.model_dump(mode="json"), patch=patch))
+    limits = anvil.control.ProtectionLimits.from_json(wire=wire)
+    protection.keep(limits=limits)
+    robot.set_protection(limits=limits)
+    hub.event(kind="settings", message="the motor protection levels were changed")
+    return get_protection()
 
 
 @api.get("/engagement")
@@ -1580,9 +1687,20 @@ def patch_preferences(patch: Annotated[dict[str, Any], Body()], request: Request
 
 
 def _set_preferences(change: Callable[[config.Preferences], config.Preferences]) -> config.Preferences:
-    completed = config.load_preferences().setup_guide.completed
+    before = config.load_preferences()
+    completed = before.setup_guide.completed
     preferences = config.update_preferences(change=change)
     _follow_preferences(preferences=preferences)
+    # A scene chosen while the robot is down in the sim stands it there at once, as a lift height saved then does, and
+    # what watches the world follows it into the new one.
+    changed = preferences.sim_scene != before.sim_scene and robot.phase in {Phase.DOWN, Phase.FAILED}
+    if (
+        changed
+        and robot.sim
+        and config.WORKCELL_PATH.is_file()
+        and config.SIM_WORLD.follow(robot=load_workcell().robot)
+    ):
+        cameras.follow()
     for step in preferences.setup_guide.completed:
         if step not in completed:
             track(event="Setup Guide Step Completed", properties={"step": step})
@@ -1614,12 +1732,13 @@ def _refuse_unknown_scene(chosen: str | None, current: str | None) -> None:
 
 
 def _checked(preferences: config.Preferences, current: config.Preferences, on_the_box: bool) -> config.Preferences:
-    """`preferences`, refused naming the drivers when it offers one there is not; when it changes the tuning profiles or
+    """`preferences`, refused naming the drivers when it offers one there is not, but the one saved already, which a
+    release that dropped it keeps; when it changes the tuning profiles or
     the annotation presets, which their own routes keep numbered, or the sim chosen, which `PUT /robot/sim` switches;
     when it moves the episodes, the LeRobot exports or the projects anywhere but a directory on the box or pins a
     session there is not; when a page off the box would change who sees the cameras, which would leave keeping them to
     the box's screen meaning nothing."""
-    if preferences.driver is not None and preferences.driver not in DRIVERS:
+    if preferences.driver not in {None, current.driver, *DRIVERS}:
         message = f"no {preferences.driver} driver; the drivers are {', '.join(DRIVERS)}"
         raise ApiError(status_code=422, code="refused", message=message)
     if (preferences.tuning, preferences.annotation_presets) != (current.tuning, current.annotation_presets):
@@ -1760,6 +1879,31 @@ def get_shares() -> GoodShares:
 def delete_recording(body: RecordingStop | None = None) -> anvil.recorder.RecorderStats:
     body = body or RecordingStop()
     return recording.stop(discard=body.discard, outcome=body.outcome, note=body.note)
+
+
+@api.put("/recording/channels", status_code=204)
+def put_recording_channel(body: RecordingChannel) -> None:
+    """Declares a channel of the client's own, a sensor's say, into every episode recorded from now on, the one being
+    recorded included, so messages can be posted on it; one on a topic declared already replaces it from the next
+    episode. Held until the backend stops: a program declares its channels each time it starts."""
+    recording.declare(channel=body.channel())
+
+
+@api.get("/recording/channels")
+def get_recording_channels() -> list[RecordingChannel]:
+    """Every channel declared, the drivers' own among them."""
+    return [RecordingChannel.of(channel=channel) for channel in recording.channels()]
+
+
+@api.post("/recording/messages", status_code=204)
+def post_recording_messages(body: LoggedMessages) -> None:
+    """Writes each message into the episode being recorded, in order, on a channel `PUT /recording/channels` declared;
+    taken and dropped while nothing records, so a program can post all the time. A message without `t_ns` is stamped as
+    the web app received it."""
+    received_ns = time.monotonic_ns()
+    for message in body.messages:
+        t_ns = received_ns if message.t_ns is None else message.t_ns
+        recording.log(topic=message.topic, message=message.data, t_ns=t_ns)
 
 
 @api.get("/sessions")
@@ -2064,7 +2208,7 @@ def _start_recording(body: RecordingStart) -> None:
         name=name,
         task=body.task,
         operator=body.operator,
-        driver=robot.driver_fields(),
+        drivers=robot.drivers_fields(),
         readiness=robot.readiness,
     )
 
@@ -2128,6 +2272,7 @@ def post_burn_in(body: BurnInStart) -> None:
                 failed=lambda: robot.phase in {Phase.ESTOPPED, Phase.FAILED},
             ),
             abandon=burn_ins.abandon,
+            stop=lambda: burn_ins.ask(what="stop"),
         )
     except ApiError as refused:
         burn_ins.abandon(error=refused.body.message)
@@ -2306,16 +2451,13 @@ def get_system_port() -> WebPort:
 
 @api.put("/system/port")
 def put_system_port(body: PortChange) -> WebPort:
-    """Saves the port the web app serves on and restarts it there, which drops this page's connection for a few seconds
-    while systemd starts it again. Only where it runs as a service; refused while the robot is up or a recording runs,
-    which the restart would drop, and for a port the headset's teleop takes or something else already listens on, where
-    the restarted web app could not serve."""
-    if not service.running_as_service():
-        message = (
-            f"this web app was started by hand, so nothing would start it again: run anvil-web serve --port {body.port}"
-        )
-        raise ApiError(status_code=409, code="not_a_service", message=message)
-    if robot.status().phase != Phase.DOWN or recording.status().recording:
+    """Saves the port the web app serves on. Where it runs as a service, it restarts there at once, which drops this
+    page's connection for a few seconds while systemd starts it again, and is refused while the robot is up or a
+    recording runs, which the restart would drop; started by hand, the next `anvil-web serve` without `--port` serves
+    there. Refused for a port the headset's teleop takes or something else already listens on, where the web app could
+    not serve."""
+    restarting = service.running_as_service()
+    if restarting and (robot.status().phase != Phase.DOWN or recording.status().recording):
         message = "bring the robot down and stop the recording first: changing the port restarts the web app"
         raise ApiError(status_code=409, code="busy", message=message)
     headset = int(anvil.apps.QuestConfig().address.rpartition(":")[2])
@@ -2326,6 +2468,8 @@ def put_system_port(body: PortChange) -> WebPort:
         message = f"something on this machine already listens on port {body.port}; pick another"
         raise ApiError(status_code=422, code="refused", message=message)
     config.update_preferences(change=lambda current: current.model_copy(update={"port": body.port}))
+    if not restarting:
+        return WebPort(port=config.PORT, saved=body.port, restartable=False)
     logger.info("restarting onto port %d, as Settings asked; systemd starts the web app again", body.port)
     # After this answer is sent: a stop as systemctl's, which brings everything down, and systemd starts it again.
     threading.Timer(interval=RESTART_DELAY_S, function=os.kill, args=(os.getpid(), signal.SIGTERM)).start()
@@ -2389,14 +2533,13 @@ def post_projects(body: ProjectCreate) -> Project:
     dependencies. Only on a box installed from a release."""
     if DOCS is None:
         raise ApiError(status_code=409, code="no_docs", message=DOCS_MISSING)
-    return projects.create(name=body.name, instructions=DOCS / docs_mcp.INSTRUCTIONS)
+    return projects.create(name=body.name, instructions=DOCS / agent_mcp.INSTRUCTIONS)
 
 
 app.include_router(api)
 if DOCS is not None:
     app.mount("/sdk-docs", StaticFiles(directory=DOCS, html=True), name="sdk-docs")
-if DOCS_MCP is not None:
-    app.add_route("/mcp", docs_mcp.Endpoint(mcp=DOCS_MCP), include_in_schema=False)
+app.add_route("/mcp", agent_mcp.Endpoint(mcp=AGENT_MCP), include_in_schema=False)
 
 
 def _page_file(file: Path, cache_control: str, request: Request) -> Response:

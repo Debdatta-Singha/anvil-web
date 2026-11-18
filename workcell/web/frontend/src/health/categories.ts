@@ -17,6 +17,7 @@ export type HealthTone = 'good' | 'warn' | 'bad' | 'neutral'
  */
 export interface Problem {
   key: string
+  /** `bad` where the robot stopped, or its hardware is at risk; `warn` for the rest, which leaves the robot working. */
   tone: 'warn' | 'bad'
   text: string
   detail?: string
@@ -52,6 +53,40 @@ export const GOOD_PCT_MIN = 95
 // Link states the kernel reports for a CAN controller: warning is still sending; the rest have stopped or will.
 const LINK_WARN = new Set(['ERROR-WARNING'])
 const LINK_BAD = new Set(['ERROR-PASSIVE', 'BUS-OFF', 'STOPPED'])
+
+// Up to this many subjects of one problem are named in its detail; past it, the rest are counted.
+const NAMED = 6
+
+/** Every one of `count` `things`: both of two. */
+function every(count: number, things: string): string {
+  return count === 2 ? `Both ${things}` : `All ${count} ${things}`
+}
+
+/** `subjects` named, the first `NAMED` of them, the rest counted. */
+function named(subjects: string[]): string {
+  const rest = subjects.length - NAMED
+  return subjects.slice(0, NAMED).join(', ') + (rest > 0 ? ` and ${rest} more` : '')
+}
+
+/** One problem said of several alike, as `one` says it of a single subject and `many` of a count of them. */
+function together(
+  problem: Omit<Problem, 'text' | 'detail'>,
+  subjects: string[],
+  one: (subject: string) => string,
+  many: (count: number) => string,
+  detail?: string
+): Problem {
+  return subjects.length === 1
+    ? { ...problem, text: one(subjects[0]!), detail }
+    : { ...problem, text: many(subjects.length), detail: detail ?? named(subjects) }
+}
+
+/** Each run of `items` alike under `kindOf`, in the order each kind first appears. */
+function grouped<T>(items: T[], kindOf: (item: T) => string): [string, T[]][] {
+  const kinds = new Map<string, T[]>()
+  for (const item of items) kinds.set(kindOf(item), [...(kinds.get(kindOf(item)) ?? []), item])
+  return [...kinds]
+}
 
 function worst(problems: Problem[], otherwise: HealthTone): HealthTone {
   if (problems.some((problem) => problem.tone === 'bad')) return 'bad'
@@ -92,12 +127,13 @@ function control({ glance, disconnected }: HealthInput): Category {
       detail: 'Nothing stops a command driving a joint past its travel.',
     })
   }
-  for (const failed of robot?.started_despite ?? []) {
+  const despite = robot?.started_despite ?? []
+  if (despite.length > 0) {
     problems.push({
-      key: `control:despite:${failed}`,
+      key: 'control:despite',
       tone: 'warn',
-      text: 'Started despite a failed check',
-      detail: failed,
+      text: despite.length === 1 ? 'Started despite a failed check' : `Started despite ${despite.length} failed checks`,
+      detail: despite.join(' · '),
     })
   }
   const value = robot === undefined ? '—' : PHASE_LABELS[robot.phase]
@@ -118,10 +154,16 @@ export const WINDOW_TEXT: Record<Schemas['HealthWindow'], string> = {
 }
 
 /** More than its share of frames lost over the window the shares are counted over, as the `key` names it. */
-function lossy(glance: Glance, key: string, pct: number | null | undefined, what: string): Problem[] {
+function lossy(
+  glance: Glance,
+  key: string,
+  tone: Problem['tone'],
+  pct: number | null | undefined,
+  what: string
+): Problem[] {
   const { shares } = glance
   if (shares === undefined || pct === null || pct === undefined || pct >= GOOD_PCT_MIN) return []
-  return [{ key, tone: 'bad', text: `Only ${pct.toFixed(1)}% of ${what} got through ${WINDOW_TEXT[shares.window]}` }]
+  return [{ key, tone, text: `Only ${pct.toFixed(1)}% of ${what} got through ${WINDOW_TEXT[shares.window]}` }]
 }
 
 function can({ glance, canDrops, canDropsRising }: HealthInput): Category {
@@ -134,36 +176,69 @@ function can({ glance, canDrops, canDropsRising }: HealthInput): Category {
     : []
   const lost = [
     ...cardLost,
-    ...(sim ? [] : lossy(glance, 'can:lossy', glance.shares?.can_good_pct, "the drives' CAN frames")),
+    ...(sim ? [] : lossy(glance, 'can:lossy', 'bad', glance.shares?.can_good_pct, "the drives' CAN frames")),
   ]
   if (!live(glance)) {
     const value = cardLost.length > 0 ? 'Card lost' : '—'
     return { id: 'can', label: 'CAN', value, tone: worst(lost, 'neutral'), problems: lost }
   }
   const problems: Problem[] = [...lost]
-  for (const link of links) {
-    const where = `${link.arm ? armLabel(glance.saved, link.arm) : 'An arm'} (${link.interface})`
-    const key = `can:${link.interface}`
-    if (link.present === false) {
-      problems.push({
-        key,
-        tone: 'bad',
-        text: `${where}: CAN adapter unplugged`,
-        detail: 'Plug it back in, then Deactivate and Activate.',
-        urgent: true,
-      })
-    } else if (link.replugged === true) {
-      problems.push({
-        key,
-        tone: 'bad',
-        text: `${where}: CAN adapter replugged`,
-        detail: 'It was unplugged and plugged back in; Deactivate and Activate to drive this arm again.',
-        urgent: true,
-      })
-    } else if (link.state !== null && LINK_BAD.has(link.state)) {
-      problems.push({ key, tone: 'bad', text: `${where}: CAN link ${link.state}`, urgent: true })
-    } else if (link.state !== null && LINK_WARN.has(link.state)) {
-      problems.push({ key, tone: 'warn', text: `${where}: CAN link erroring` })
+  const off = links.flatMap((link) => {
+    const kind =
+      link.present === false
+        ? 'unplugged'
+        : link.replugged === true
+          ? 'replugged'
+          : link.state !== null && (LINK_BAD.has(link.state) || LINK_WARN.has(link.state))
+            ? link.state
+            : null
+    if (kind === null) return []
+    return [{ kind, where: `${link.arm ? armLabel(glance.saved, link.arm) : 'An arm'} (${link.interface})` }]
+  })
+  for (const [kind, alike] of grouped(off, (link) => link.kind)) {
+    const where = alike.map((link) => link.where)
+    const adapters = (count: number) =>
+      count === links.length ? every(count, 'CAN adapters') : `${count} CAN adapters`
+    const key = `can:${kind}`
+    if (kind === 'unplugged') {
+      const plug = 'Plug it back in, then Deactivate and Activate.'
+      problems.push(
+        together(
+          { key, tone: 'bad', urgent: true },
+          where,
+          (one) => `${one}: CAN adapter unplugged`,
+          (count) => `${adapters(count)} unplugged`,
+          where.length === 1 ? plug : `${named(where)}. ${plug.replace('it', 'them')}`
+        )
+      )
+    } else if (kind === 'replugged') {
+      problems.push(
+        together(
+          { key, tone: 'bad', urgent: true },
+          where,
+          (one) => `${one}: CAN adapter replugged`,
+          (count) => `${adapters(count)} replugged`,
+          `${where.length === 1 ? '' : `${named(where)}. `}Unplugged and plugged back in; Deactivate and Activate to drive again.`
+        )
+      )
+    } else if (LINK_BAD.has(kind)) {
+      problems.push(
+        together(
+          { key, tone: 'bad', urgent: true },
+          where,
+          (one) => `${one}: CAN link ${kind}`,
+          (count) => `${count} CAN links ${kind}`
+        )
+      )
+    } else {
+      problems.push(
+        together(
+          { key, tone: 'warn' },
+          where,
+          (one) => `${one}: CAN link erroring`,
+          (count) => `${count} CAN links erroring`
+        )
+      )
     }
   }
   const { robot } = glance
@@ -203,38 +278,66 @@ function motors({ glance }: HealthInput): Category {
   if (state === undefined || glance.motors.length === 0) {
     return { id: 'motors', label: 'Motors', value: '—', tone: 'neutral', problems: [] }
   }
-  const problems: Problem[] = []
+  // An arm whose CAN adapter or link is gone: its motors' silence is that, which the CAN tile says once.
+  const cut = new Set(
+    glance.robot?.sim === true
+      ? []
+      : (glance.hardware.report?.links ?? [])
+          .filter((link) => link.present === false || link.replugged === true || LINK_BAD.has(link.state ?? ''))
+          .map((link) => link.arm)
+  )
+  const faulted: { arm: string; name: string; status: string }[] = []
+  const hot: { arm: string; name: string; temp_c: number }[] = []
   for (const motor of glance.motors) {
     const name = `${armLabel(saved, motor.arm)} ${jointShort(motor.joint)}`
     const health = glance.health.get(motor.actuator)
     const status = state.status_names[motor.actuator]
     // Up, every drive is enabled; one with its torque off lost power, or never enabled, under an arm that should hold.
     const torqueOff = health === 'disabled' && glance.robot?.phase !== 'stopping'
+    if (health === 'unreachable' && cut.has(motor.arm)) continue
     if (health === 'fault' || health === 'unreachable' || torqueOff) {
-      problems.push({
-        key: `motors:${motor.actuator}`,
-        tone: 'bad',
-        text: `${name}: ${statusLabel(status)}`,
-        urgent: true,
-      })
+      faulted.push({ arm: motor.arm, name, status: statusLabel(status) })
       continue
     }
-    const hottest = Math.max(state.temp_mos_c[motor.actuator] ?? 0, state.temp_rotor_c[motor.actuator] ?? 0)
-    if (hottest >= HOT_C) {
-      problems.push({
-        key: `motors:${motor.actuator}:hot`,
-        tone: 'warn',
-        text: `${name} is hot: ${Math.round(hottest)} °C`,
-      })
-    }
+    const temp_c = Math.max(state.temp_mos_c[motor.actuator] ?? 0, state.temp_rotor_c[motor.actuator] ?? 0)
+    if (temp_c >= HOT_C) hot.push({ arm: motor.arm, name, temp_c })
   }
-  const faults = problems.filter((problem) => problem.tone === 'bad').length
+  const total = glance.motors.length
+  const perArm = (arm: string) => glance.motors.filter((motor) => motor.arm === arm).length
+  /** Who `alike` are, in the fewest words: every motor, every one of an arm's, or a count. */
+  const whom = (alike: { arm: string }[]) => {
+    const arms = new Set(alike.map((motor) => motor.arm))
+    if (alike.length === total && total > 1) return every(total, 'motors')
+    if (arms.size === 1 && alike.length === perArm(alike[0]!.arm) && alike.length > 1) {
+      return `${armLabel(saved, alike[0]!.arm)}, ${every(alike.length, 'motors').toLowerCase()}`
+    }
+    return `${alike.length} motors`
+  }
+  const problems: Problem[] = grouped(faulted, (motor) => motor.status).map(([status, alike]) =>
+    together(
+      { key: `motors:${status}`, tone: 'bad', urgent: true },
+      alike.map((motor) => motor.name),
+      (one) => `${one}: ${status}`,
+      () => `${whom(alike)}: ${status}`
+    )
+  )
+  if (hot.length > 0) {
+    const hottest_c = Math.round(Math.max(...hot.map((motor) => motor.temp_c)))
+    problems.push(
+      together(
+        { key: 'motors:hot', tone: 'bad' },
+        hot.map((motor) => motor.name),
+        (one) => `${one} is hot: ${hottest_c} °C`,
+        () => `${whom(hot)} are hot, up to ${hottest_c} °C`
+      )
+    )
+  }
   const value =
-    faults > 0
-      ? `${faults} ${faults === 1 ? 'fault' : 'faults'}`
-      : problems.length > 0
-        ? `${problems.length} hot`
-        : `${glance.motors.length}/${glance.motors.length}`
+    faulted.length > 0
+      ? `${faulted.length} ${faulted.length === 1 ? 'fault' : 'faults'}`
+      : hot.length > 0
+        ? `${hot.length} hot`
+        : `${total}/${total}`
   return { id: 'motors', label: 'Motors', value, tone: worst(problems, 'good'), problems }
 }
 
@@ -255,8 +358,17 @@ function quest({ glance }: HealthInput): Category | null {
     return { id: 'quest', label: 'Quest', value: live(glance) ? 'Not attached' : '—', tone: 'neutral', problems }
   }
   const status = driver.status
-  for (const check of status.headset.filter((warned) => warned.outcome === 'warned')) {
-    problems.push({ key: `quest:${check.name}`, tone: 'warn', text: `Quest: ${check.name}`, detail: check.message })
+  const warned = status.headset.filter((check) => check.outcome === 'warned')
+  if (warned.length > 0) {
+    problems.push(
+      together(
+        { key: 'quest:checks', tone: 'warn' },
+        warned.map((check) => check.name),
+        (one) => `Quest: ${one}`,
+        (count) => `Quest: ${count} checks to look at`,
+        warned.map((check) => check.message).join(' · ')
+      )
+    )
   }
   const installing = status.headset.some((check) => check.outcome === 'in_progress')
   const value =
@@ -279,25 +391,46 @@ function cameras({ glance, cameraDropsRising }: HealthInput): Category {
   const open = glance.cameras
   // Closed while no page watches them and no episode records them, which is nothing wrong: watching one opens them.
   if (open.length === 0) return { id: 'cameras', label: 'Cameras', value: 'Closed', tone: 'neutral', problems: [] }
-  const problems: Problem[] = []
-  // One problem per camera, whichever way it is out: the backend retries one that is, which closes and opens it.
+  // A camera out or slow leaves the robot working: said in amber. The backend retries one that is out, which closes and
+  // opens it, so it is one problem whichever way it is out.
+  const out: { name: string; error: string }[] = []
+  const slow: { name: string; text: string }[] = []
   for (const camera of wanted) {
     const status = open.find((candidate) => candidate.name === camera.name)
-    const key = `cameras:${camera.name}`
     if (status === undefined || status.error !== null) {
-      problems.push({ key, tone: 'bad', text: `${camera.name}: no video`, detail: status?.error ?? 'Not open' })
+      out.push({ name: camera.name, error: status?.error ?? 'Not open' })
     } else if (camerasOf([status])?.slow) {
-      problems.push({
-        key,
-        tone: 'bad',
-        text: `${camera.name}: ${Math.round(status.achieved_fps ?? 0)} of ${status.fps} fps`,
-      })
+      slow.push({ name: camera.name, text: `${Math.round(status.achieved_fps ?? 0)} of ${status.fps} fps` })
     }
+  }
+  const cameraCount = (count: number) => (count === wanted.length ? every(count, 'cameras') : `${count} cameras`)
+  const problems: Problem[] = []
+  if (out.length > 0) {
+    problems.push(
+      together(
+        { key: 'cameras:out', tone: 'warn' },
+        out.map((camera) => camera.name),
+        (one) => `${one}: no video`,
+        (count) => `${cameraCount(count)}: no video`,
+        out.length === 1 ? out[0]!.error : named(out.map((camera) => camera.name))
+      )
+    )
+  }
+  if (slow.length > 0) {
+    problems.push(
+      together(
+        { key: 'cameras:slow', tone: 'warn' },
+        slow.map((camera) => camera.name),
+        (one) => `${one}: ${slow[0]!.text}`,
+        (count) => `${cameraCount(count)} running slow`,
+        slow.map((camera) => `${camera.name} ${camera.text}`).join(' · ')
+      )
+    )
   }
   if (cameraDropsRising) {
     problems.push({ key: 'cameras:drops', tone: 'warn', text: 'A camera is dropping frames' })
   }
-  problems.push(...lossy(glance, 'cameras:lossy', glance.shares?.frames_good_pct, "a camera's frames"))
+  problems.push(...lossy(glance, 'cameras:lossy', 'warn', glance.shares?.frames_good_pct, "a camera's frames"))
   return {
     id: 'cameras',
     label: 'Cameras',

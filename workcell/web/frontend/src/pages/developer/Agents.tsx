@@ -1,6 +1,5 @@
-import { Cable, FolderPlus, Laptop, Monitor, Wifi as WifiIcon } from 'lucide-react'
+import { Bot, Cable, Code2, FolderPlus, Laptop, Monitor, TriangleAlert, Wifi as WifiIcon } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
-import { Link } from 'react-router'
 
 import { call, client } from '@/api/client'
 import { readNetwork, wifiOf, type Wifi } from '@/api/network'
@@ -19,7 +18,7 @@ import { useLoaded } from '../robot-info/data'
 
 const MCP_PATH = '/mcp'
 const loadPreferences = () => call(client.GET('/api/v1/preferences'))
-// The same SVG objects every render: React 19 sets the inner HTML again for a new one. `add` puts the box's docs server
+// The same SVG objects every render: React 19 sets the inner HTML again for a new one. `add` puts the box's anvil server
 // in the agent's own config for every directory; `prompt` starts its interactive session on a first message:
 // opencode's bare argument is a project to open instead.
 const AGENTS = [
@@ -49,8 +48,10 @@ const AGENTS = [
 type AgentName = (typeof AGENTS)[number]['name']
 // Which agent the page shows the commands for, kept for the next visit.
 const AGENT_KEY = 'anvil.developer.agent'
-const STARTER_PROMPT =
-  'Using the anvil docs server, write a script that brings the arm up in the sim, homes it, and prints where its gripper is.'
+const CODE_PROMPT =
+  'Using the anvil MCP server, write a script that brings the arm up in the sim, homes it, and prints where its gripper is.'
+const CONTROL_PROMPT =
+  'Using the anvil MCP server, bring the robot up in the sim, home it, take the arms, raise each gripper 5 cm, and show me what the cameras see.'
 const PROJECT_NAME = /^[a-z][a-z0-9_-]{0,63}$/
 const FOOT_LINK = 'text-ink underline underline-offset-3'
 
@@ -69,7 +70,7 @@ function Segmented<Id extends string>({
   onChange: (next: Id) => void
 }) {
   return (
-    <div role="radiogroup" aria-label={label} className="flex gap-1 rounded-md bg-surface-2 p-1">
+    <div role="radiogroup" aria-label={label} className="flex flex-wrap gap-1 rounded-md bg-surface-2 p-1">
       {options.map(({ id, icon, name, detail, disabled }) => (
         <button
           key={id}
@@ -79,7 +80,9 @@ function Segmented<Id extends string>({
           disabled={disabled}
           onClick={() => onChange(id)}
           className={cn(
-            'flex min-h-12 min-w-0 flex-1 cursor-pointer items-center justify-center gap-2.5 py-1.5 rounded-sm px-3.5 text-sm text-ink-2 disabled:cursor-not-allowed disabled:opacity-40',
+            'flex min-h-12 flex-1 cursor-pointer items-center justify-center gap-2.5 py-1.5 rounded-sm px-3.5 text-sm text-ink-2 disabled:cursor-not-allowed disabled:opacity-40',
+            // Side by side while each fits, a row each in a narrow column: a name over its detail needs the most room.
+            detail === undefined ? 'min-w-36' : 'min-w-52',
             value === id ? 'bg-card font-semibold text-ink shadow-[0_1px_2px_rgb(0_0_0/0.08)]' : 'hover:bg-surface'
           )}
         >
@@ -131,10 +134,12 @@ function keepAgent(name: AgentName): void {
   }
 }
 
-/** An optional uv project on the box, with anvil, an AGENTS.md and the docs server, for the agent to start in. */
+/** An optional uv project on the box, with anvil, an AGENTS.md and the anvil server, for the agent to start in. */
 function NewProject({ onCreated }: { onCreated: (path: string) => void }) {
   const [name, setName] = useState('')
-  const projectsRoot = useLoaded(loadPreferences).value?.projects_root
+  const preferences = useLoaded(loadPreferences)
+  const projectsRoot = preferences.value?.projects_root
+  const [moving, setMoving] = useState(false)
   const { pending, error, run } = useAction()
   const valid = PROJECT_NAME.test(name)
 
@@ -142,11 +147,26 @@ function NewProject({ onCreated }: { onCreated: (path: string) => void }) {
     <div className="flex flex-col gap-2">
       <p className="text-sm text-muted">
         Optionally, a new project on this machine: a uv project in{' '}
-        <Link to="/settings?tab=folders" className="font-mono underline">
-          {projectsRoot ?? 'the projects folder'}
-        </Link>{' '}
-        with <code>anvil</code> installed, an <code>AGENTS.md</code>, and the docs server in <code>.mcp.json</code>.
+        <span className="font-mono break-all">{projectsRoot ?? 'the projects folder'}</span>{' '}
+        <button
+          type="button"
+          className="cursor-pointer underline hover:text-ink"
+          disabled={projectsRoot === undefined}
+          onClick={() => setMoving(!moving)}
+        >
+          {moving ? 'keep it' : 'change'}
+        </button>{' '}
+        with <code>anvil</code> installed, an <code>AGENTS.md</code>, and the anvil server in <code>.mcp.json</code>.
       </p>
+      {moving && projectsRoot !== undefined && (
+        <ProjectsFolder
+          saved={projectsRoot}
+          onSaved={() => {
+            preferences.reload()
+            setMoving(false)
+          }}
+        />
+      )}
       <form
         className="flex gap-2"
         onSubmit={(event) => {
@@ -179,7 +199,45 @@ function NewProject({ onCreated }: { onCreated: (path: string) => void }) {
   )
 }
 
-/** The Developer page's first tab: a coding agent set up against this machine's SDK, in three steps. */
+/** The folder projects are made in, moved to another already on the machine; projects already made stay put. */
+function ProjectsFolder({ saved, onSaved }: { saved: string; onSaved: () => void }) {
+  const [wanted, setWanted] = useState(saved)
+  const { pending, error, run } = useAction()
+  const changed = wanted.trim() !== '' && wanted.trim() !== saved
+  return (
+    <form
+      className="flex flex-col gap-2"
+      onSubmit={(event) => {
+        event.preventDefault()
+        if (!changed) return
+        void run('projects folder', async () => {
+          await call(client.PATCH('/api/v1/preferences', { body: { projects_root: wanted.trim() } }))
+          onSaved()
+        })
+      }}
+    >
+      <span className="flex gap-2">
+        <input
+          type="text"
+          aria-label="Projects folder"
+          value={wanted}
+          onChange={(event) => setWanted(event.target.value)}
+          autoComplete="off"
+          spellCheck={false}
+          className="min-w-0 flex-1 rounded-sm border border-line-strong bg-card px-3.5 py-2 font-mono text-sm outline-none focus:border-ink"
+        />
+        <Button type="submit" variant="quiet" size="sm" disabled={!changed || pending !== null}>
+          {pending !== null ? 'Saving…' : 'Save'}
+        </Button>
+      </span>
+      <ErrorNote error={error} />
+    </form>
+  )
+}
+
+/** The Developer page's first tab: a coding agent set up against this machine once, where it runs and the anvil server
+ * added to it, then the two things it does with that server side by side, each started on its own prompt: write code on
+ * the SDK, and control the robot the web app holds. */
 export function Agents() {
   // Where another computer reaches the machine, over Wi-Fi or Ethernet, as the header's "Open from another computer".
   const [network, setNetwork] = useState<{ host: string; wifi: Wifi | null } | null>(null)
@@ -201,18 +259,16 @@ export function Agents() {
   const [agentName, setAgentName] = useState(readAgent)
   const agent = AGENTS.find((candidate) => candidate.name === agentName)!
   const [project, setProject] = useState<string | null>(null)
-
-  const install = `${agent.add} ${origin}${MCP_PATH}`
-  const start = `${project === null ? '' : `cd ${project} && `}${agent.prompt} "${STARTER_PROMPT}"`
+  const away = where === 'wifi'
 
   return (
-    <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-6 py-8">
+    <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 px-6 py-8">
       <div className="flex flex-col gap-2">
         <h1 className="text-3xl font-bold tracking-[-0.03em]">Build with a coding agent</h1>
-        <p className="text-[15px] text-muted">
-          The <code className="font-mono text-ink">anvil</code> MCP server teaches an agent the Python SDK: how a script
-          brings the arms up, moves them and records them, and the reference for the version installed on this machine,
-          served by the machine itself.
+        <p className="max-w-3xl text-[15px] text-muted">
+          The <code className="font-mono text-ink">anvil</code> MCP server, served by this machine, gives an agent the
+          Python SDK&apos;s docs for the version installed here and the tools to drive this machine&apos;s robot. Set it
+          up once, then use it for either.
         </p>
       </div>
 
@@ -247,18 +303,17 @@ export function Agents() {
               },
             ]}
           />
-          {where === 'wifi' && (
+          {away && (
             <p className="text-sm text-muted">
-              The computer has to be on the same network as this machine to reach it. The SDK runs on this machine only:
-              an agent there writes the code, and you run it here.
+              The computer has to be on the same network as this machine to reach it.
             </p>
           )}
         </Step>
 
-        <Step n={2} title="Add the anvil docs server">
+        <Step n={2} title="Add the anvil MCP server">
           <Segmented
             label="Your coding agent"
-            value={agentName}
+            value={agent.name}
             onChange={(next) => {
               setAgentName(next)
               keepAgent(next)
@@ -275,12 +330,42 @@ export function Agents() {
               ),
             }))}
           />
-          <CopyLine text={install} label={`${agent.name}'s command adding the docs server`} />
+          <CopyLine
+            text={`${agent.add} ${origin}${MCP_PATH}`}
+            label={`${agent.name}'s command adding the anvil server`}
+          />
         </Step>
 
-        <Step n={3} title={`Start ${agent.name}`}>
-          {where === 'box' && project === null && <NewProject onCreated={setProject} />}
-          <CopyLine text={start} label={`${agent.name}'s first prompt`} />
+        <Step n={3} title={`Start ${agent.name} on what you want`}>
+          <div className="grid grid-cols-1 items-stretch gap-4 lg:grid-cols-2">
+            <Path
+              icon={<Code2 className="size-5" />}
+              title="Write code"
+              about="It writes Python on the anvil SDK, reading the docs from this machine. The script brings the arms up itself, so deactivate them here first."
+              note={
+                away
+                  ? 'The SDK runs on this machine only: the agent writes the code there, and you run it here.'
+                  : undefined
+              }
+              start={`${project === null ? '' : `cd ${project} && `}${agent.prompt} "${CODE_PROMPT}"`}
+              label={`${agent.name}'s first prompt, to write code`}
+            >
+              {!away && project === null && <NewProject onCreated={setProject} />}
+            </Path>
+            <Path
+              icon={<Bot className="size-5" />}
+              title="Control the robot"
+              about="It drives the robot this web app holds: brings it up, moves the arms, looks through the cameras, and writes scripts that stream commands to it."
+              note={away ? 'The scripts it writes run there too, and reach the robot over the network.' : undefined}
+              start={`${agent.prompt} "${CONTROL_PROMPT}"`}
+              label={`${agent.name}'s first prompt, to control the robot`}
+            >
+              <p className="flex items-center gap-2 rounded-sm bg-warn-bg px-3 py-2 text-sm text-warn">
+                <TriangleAlert className="size-4 shrink-0" />
+                On the hardware, the agent moves the real arms. Be careful, and keep clear of them.
+              </p>
+            </Path>
+          </div>
         </Step>
       </Card>
 
@@ -296,5 +381,39 @@ export function Agents() {
         .
       </p>
     </div>
+  )
+}
+
+/** One of the two things the agent does with the server: what it is, what else it needs, and the prompt starting it. */
+function Path({
+  icon,
+  title,
+  about,
+  note,
+  start,
+  label,
+  children,
+}: {
+  icon: ReactNode
+  title: string
+  about: string
+  note?: string
+  start: string
+  label: string
+  children?: ReactNode
+}) {
+  return (
+    <section className="flex min-w-0 flex-col gap-3 rounded-md border border-line bg-surface/40 p-4">
+      <h3 className="flex items-center gap-2 text-[17px] font-semibold">
+        {icon}
+        {title}
+      </h3>
+      <p className="text-sm text-muted">{about}</p>
+      {note !== undefined && <p className="text-sm text-muted">{note}</p>}
+      {children}
+      <div className="mt-auto">
+        <CopyLine text={start} label={label} />
+      </div>
+    </section>
   )
 }

@@ -1,9 +1,8 @@
-import { Axis3d, Ghost, Orbit, Spline, Tag, Zap, type LucideIcon } from 'lucide-react'
+import { Ghost, Orbit, Spline, Zap, type LucideIcon } from 'lucide-react'
 
-import { call, client, type Schemas } from '@/api/client'
+import type { Schemas } from '@/api/client'
 import type { CameraConfig, WorkcellWire } from '@/api/workcell'
 
-import type { ViewFrames } from './frames'
 import type { Tint } from './tint'
 
 /** A thing the 3D view draws over the robot, on or off by a preference of its own. */
@@ -49,22 +48,6 @@ export const OVERLAYS = [
   swatch: string
   blurb: string
 }[]
-
-/** Each kind of coordinate frame the 3D views draw, red x, green y, blue z, and their names, as the page names them. */
-export const FRAMES = [
-  { key: 'world', label: 'World frame', icon: Axis3d, blurb: 'What every target and gap is measured in' },
-  { key: 'units', label: 'Unit bases', icon: Axis3d, blurb: 'Where each unit stands, as Placement mounts it' },
-  { key: 'arms', label: 'Arm bases', icon: Axis3d, blurb: 'The link each arm’s first joint turns on' },
-  { key: 'links', label: 'Every link', icon: Axis3d, blurb: 'Each link’s own frame, small' },
-  { key: 'names', label: 'Frame names', icon: Tag, blurb: 'The link each drawn frame belongs to' },
-] as const satisfies { key: keyof ViewFrames; label: string; icon: LucideIcon; blurb: string }[]
-
-/**
- * Turns one kind of frame on or off alone, a merge-patch of it, so a switch flipped before the last one is read back is
- * not undone by it.
- */
-export const patchFrame = (key: keyof ViewFrames, next: boolean) =>
-  call(client.PATCH('/api/v1/preferences', { body: { view_frames: { [key]: next } } }))
 
 /** Each tint's name where four sit side by side. */
 export const TINT_SHORT: Record<Tint, string> = { off: 'Off', torque: 'Torque', temperature: 'Temp', limits: 'Limits' }

@@ -5,10 +5,9 @@ import { useNavigate } from 'react-router'
 import { track } from '@/api/analytics'
 import { call, client } from '@/api/client'
 import { useRobot } from '@/api/robot'
-import { CONTROLS, modeOf, savedWorkcell, type DriverPreference, type WorkcellWire } from '@/api/workcell'
+import { controlLabel, modeOf, savedWorkcell, type DriverPreference, type WorkcellWire } from '@/api/workcell'
 import { RunNotes } from '@/components/RobotRun'
 import { useHealth } from '@/health/context'
-import { StatusStrip } from '@/health/Notices'
 import { Button } from '@/components/ui/Button'
 import { ErrorNote } from '@/components/ErrorNote'
 import { cn } from '@/lib/utils'
@@ -158,9 +157,7 @@ export function SetupGuide() {
         : online
           ? `Online · ${defaultLink?.ssid ?? (defaultLink?.kind === 'ethernet' ? 'Ethernet' : network.default_route)}`
           : 'Offline',
-    system: mode
-      ? `${mode.robotLabel} · ${CONTROLS.find((control) => control.id === mode.control)?.label}`
-      : 'Robot and control',
+    system: mode ? `${mode.robotLabel} · ${controlLabel(mode)}` : 'Robot and control',
     mechanical: 'Mounting, cables, power',
     checks:
       checksNow === 'passed'
@@ -203,7 +200,6 @@ export function SetupGuide() {
         }}
       />
       <main className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-3">
-        <StatusStrip />
         <RunNotes />
         <div className="flex min-h-0 flex-1 overflow-hidden rounded-lg bg-card max-md:flex-col">
           <nav
@@ -362,7 +358,7 @@ function DoneBanner({ why, next, onNext }: { why: string; next: string; onNext: 
       <CircleCheck className="size-9 shrink-0 text-ok" />
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="text-lg font-semibold text-ok-ink">Done: nothing to do here</span>
-        <span className="text-sm text-ink-2">{why} You can still change it below.</span>
+        <span className="text-sm text-ink-2">{why}</span>
       </div>
       <Button variant="dark" size="md" onClick={onNext}>
         {next === 'Ready' ? 'Go to Ready' : `Next to do: ${next}`}

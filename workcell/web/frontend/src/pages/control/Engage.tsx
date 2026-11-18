@@ -1,11 +1,15 @@
 import { Hand, Link2 } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
+import { Link } from 'react-router'
 
 import { call, client } from '@/api/client'
+import { useForceFeedback } from '@/api/forceFeedback'
+import { useRobot } from '@/api/robot'
 import { useEvents, type StreamEvent } from '@/api/stream'
 import { ErrorNote } from '@/components/ErrorNote'
 import { Button } from '@/components/ui/Button'
 import { Spinner } from '@/components/ui/Spinner'
+import { Switch } from '@/components/ui/Switch'
 import { useAction } from '@/lib/useAction'
 
 /** Whether the followers mirror their leaders, read again whenever any controller is retuned. */
@@ -58,7 +62,30 @@ export function Engage() {
           ? 'The followers mirror the leader arms. Disengage to hold them still and set the leaders down anywhere'
           : 'Disengaged: the followers hold still and the leaders float. Engage moves each follower to its leader'}
       </span>
+      <ForceFeedbackSwitch />
       <ErrorNote error={action.error} />
+    </div>
+  )
+}
+
+/** Force feedback on or off where the leaders are used, how strong it is a link away under Settings. */
+function ForceFeedbackSwitch() {
+  const { feedback, error, write } = useForceFeedback(useRobot())
+  if (feedback === undefined) return null
+  return (
+    <div className="flex flex-col gap-1">
+      <label className="flex items-center justify-between gap-2 rounded-md bg-surface px-3 py-2 text-sm font-medium">
+        Force feedback on the leaders
+        <Switch
+          checked={feedback.enabled}
+          onCheckedChange={(enabled) => void write({ enabled })}
+          aria-label="Force feedback"
+        />
+      </label>
+      <Link to="/settings?tab=leader-follower" className="px-1 text-[13px] text-muted underline hover:text-ink">
+        Set how strong
+      </Link>
+      <ErrorNote error={error} />
     </div>
   )
 }

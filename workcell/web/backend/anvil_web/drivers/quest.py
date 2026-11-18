@@ -2,7 +2,8 @@
 
 The headset's manager provisions it over adb on its own thread and nothing waits on it, so the headset may be plugged
 in before or after the attach. Every poll's command goes out, driving or not: the one a clutch closes on reseeds IK,
-and the one it opens on holds the arm where it is.
+and the one it opens on holds the arm where it is. Paused, while a motion or a policy has the arms, it goes on reading
+the headset, so its buttons still work, and sends nothing.
 """
 
 import contextlib
@@ -15,6 +16,7 @@ from typing import Any
 
 import anvil.apps
 import anvil.control
+import anvil.recorder
 import anvil.workcell
 from pydantic import BaseModel, Field
 
@@ -39,6 +41,7 @@ REQUESTED = (
     "controller_on",
     "controller_off",
     "toggle_controller",
+    "take_over",
 )
 # The requests that carry what the binding table writes after the colon: a number, or a controller.
 WITH_ARGUMENT = {"switch_profile", "annotate", "controller_on", "controller_off", "toggle_controller"}
@@ -89,6 +92,7 @@ class Quest:
         self._runtime = runtime
         self._requests = requests
         self._recording = recording
+        recording.declare(channel=anvil.recorder.Channel(topic=INPUT_TOPIC, message_encoding="json"))
         # Whether an episode was recording at the last poll: each start and stop, from the page or a button, is cued.
         self._was_recording = recording.recording
         # The headset's stamp on the last frame logged, so a frame polled twice is logged once.
@@ -205,8 +209,7 @@ class Quest:
         try:
             while not self._stopped.is_set():
                 with self._lock:
-                    if not self._paused:
-                        self._poll()
+                    self._poll(send=not self._paused)
                 deadline_s += self._period_s
                 now_s = time.perf_counter()
                 if now_s < deadline_s:
@@ -221,21 +224,22 @@ class Quest:
             logger.exception("the %s driver stopped", NAME)
             self._error = str(error)
 
-    def _poll(self) -> None:
+    def _poll(self, send: bool) -> None:
         snapshot = self._runtime.latest()
         app_output = self._app.poll(q=snapshot.q, q_commanded=snapshot.q_commanded)
         self._last = app_output
         frame = app_output.frame()
         if frame is not None and frame["headset_us"] != self._logged_us:
             self._logged_us = frame["headset_us"]
-            self._recording.log(topic=INPUT_TOPIC, message=frame)
+            self._recording.log(topic=INPUT_TOPIC, message=json.dumps(frame).encode(), t_ns=time.monotonic_ns())
         # World frame only: forward is where the left controller points, taken once before any press of the button
         # bound to it.
         if self._app.config.motion_frame == anvil.apps.QuestMotionFrame.WORLD and not self._recentered:
             with contextlib.suppress(ValueError):
                 self._app.recenter(hand=anvil.apps.QuestHand.LEFT)
                 self._recentered = True
-        self._runtime.send_command(command=app_output.command)
+        if send:
+            self._runtime.send_command(command=app_output.command)
         if self._recording.recording != self._was_recording:
             self._was_recording = not self._was_recording
             with contextlib.suppress(ValueError):

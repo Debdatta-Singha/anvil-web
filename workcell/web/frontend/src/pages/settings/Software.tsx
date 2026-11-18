@@ -72,8 +72,8 @@ export function Software() {
               {status === undefined
                 ? ''
                 : status.command !== null
-                  ? `This computer runs anvil-web ${status.installed} with anvil-robotics ${status.sdk}, installed some other way than uv tool, so this page cannot update it: ${status.command}.`
-                  : `This computer runs anvil-web ${status.installed} with anvil-robotics ${status.sdk}. Updating restarts the web app, so the robot has to be down and nothing recording; the page reloads when it is done.`}
+                  ? `Installed some other way than uv tool, so update it with: ${status.command}.`
+                  : 'Updating restarts the web app, so the robot must be deactivated.'}
             </p>
           </div>
           {/* Whenever the page can update, not only once the backend's check found a newer release: the update asks

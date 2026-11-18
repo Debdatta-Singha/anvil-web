@@ -12,9 +12,9 @@ import {
   type ArmWire,
   type CameraConfig,
   type Control,
+  type Drives,
   type Mode,
   type Preset,
-  type RemoteController,
   type WorkcellWire,
 } from '@/api/workcell'
 import { useAction } from '@/lib/useAction'
@@ -55,7 +55,7 @@ export function useModeChoice({
   heldFor,
 }: {
   current: Mode | null
-  initial: { robot: string | null; control: Control; remote?: RemoteController | null } | null
+  initial: { robot: string | null; control: Control | null; policy?: boolean } | null
   currentSim: boolean
   initialSim: boolean
   saved: WorkcellWire | null
@@ -66,8 +66,15 @@ export function useModeChoice({
   const [presets, setPresets] = useState<Preset[] | null>(null)
   const [loadError, setLoadError] = useState<unknown>(null)
   const [robot, setRobot] = useState<string | null>(initial?.robot ?? null)
+  // The teleop control, kept while the policy alone drives so choosing teleop again comes back to it.
   const [control, setControl] = useState<Control>(initial?.control ?? 'quest')
-  const [remote, setRemote] = useState<RemoteController>(initial?.remote ?? 'ee_pose')
+  const [drives, setDrives] = useState<Drives>(
+    initial?.control === null ? 'policy' : initial?.policy === true ? 'both' : 'teleop'
+  )
+  const teleop = drives === 'policy' ? null : control
+  // Whether a deployed policy runs with DAgger, kept while teleop drives, so choosing the policy picks it up again.
+  const [keptDagger, setKeptDagger] = useState(false)
+  const dagger = drives === 'teleop' ? keptDagger : drives === 'both'
   const [sim, setSim] = useState(initialSim)
   // Whether the followers end in the customer's own gripper rather than the one they ship with.
   const [externalGripper, setExternalGripper] = useState(() => hasExternalGripper(saved))
@@ -87,6 +94,7 @@ export function useModeChoice({
       (preferences) => {
         setCurrentScene(preferences.sim_scene ?? null)
         setScene(preferences.sim_scene ?? null)
+        setKeptDagger(preferences.dagger)
       },
       () => setCurrentScene(null)
     )
@@ -104,9 +112,9 @@ export function useModeChoice({
   }, [presets])
 
   const chosenRobot = robot ?? robots[0]?.robot ?? null
-  const presetOf = (robotKey: string | null, controlId: Control) =>
+  const presetOf = (robotKey: string | null, controlId: Control | null) =>
     presets?.find((preset) => preset.mode.robot === robotKey && preset.mode.control === presetControl(controlId))
-  const preset = presetOf(chosenRobot, control)
+  const preset = presetOf(chosenRobot, teleop)
   const placedArms = preset && armsOf ? armsOf(preset) : preset?.wire.robot.arms
   const arms = placedArms && withGripper(placedArms, saved, externalGripper)
   const placed = preset && arms ? { ...preset.wire, robot: { ...preset.wire.robot, arms } } : null
@@ -119,8 +127,8 @@ export function useModeChoice({
     sim === currentSim &&
     (!sim || scene === currentScene) &&
     current.robot === chosenRobot &&
-    current.control === control &&
-    (control !== 'remote' || current.remote === remote) &&
+    current.control === teleop &&
+    current.policy === (drives !== 'teleop') &&
     externalGripper === hasExternalGripper(saved) &&
     (armsOf === undefined || JSON.stringify(saved?.robot.arms.map(busOf)) === JSON.stringify(arms?.map(busOf)))
   const result = key === null ? undefined : checks[key]
@@ -165,14 +173,11 @@ export function useModeChoice({
       // In the sim, a robot with no camera yet gets every one it carries, so it shows what a real one would.
       const cameras = sim && kept.length === 0 ? simCameras(links) : camerasFor(kept, links)
       await call(client.PUT('/api/v1/workcell', { body: { ...placed, cameras } }))
-      // A driver's options are its own: switching drivers starts the new one on its defaults, but for the remote
-      // driver's, which say which controller it commands.
+      // A driver's options are its own: switching drivers starts the new one on its defaults.
       const patch =
-        control === 'remote'
-          ? { driver: control, options: { controller: remote } }
-          : current?.control === control
-            ? { driver: control }
-            : { driver: control, options: null }
+        current?.control === control
+          ? { driver: control, drives, dagger }
+          : { driver: control, drives, dagger, options: null }
       // Only in the sim, and then as chosen, so the hardware chosen keeps the scene the sim last stood the robot in.
       const sceneChange = sim && scene !== currentScene ? { sim_scene: scene } : {}
       await call(client.PATCH('/api/v1/preferences', { body: { ...patch, ...sceneChange } }))
@@ -191,8 +196,9 @@ export function useModeChoice({
     setRobot,
     control,
     setControl,
-    remote,
-    setRemote,
+    drives,
+    setDrives,
+    dagger,
     sim,
     setSim,
     externalGripper,

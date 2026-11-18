@@ -7,6 +7,7 @@ import { CopyLine } from '@/components/CopyLine'
 import { ErrorNote } from '@/components/ErrorNote'
 import { Button } from '@/components/ui/Button'
 import { Card, CardLabel } from '@/components/ui/Card'
+import { InfoTip } from '@/components/ui/InfoTip'
 import { Switch } from '@/components/ui/Switch'
 import { useAction } from '@/lib/useAction'
 
@@ -47,10 +48,11 @@ export function Foxglove() {
               {!on ? 'Off' : port !== null ? 'On: serving the robot to Foxglove' : 'On: serves once the robot is up'}
             </span>
             <p className="max-w-150 text-sm leading-5 text-muted">
-              While the robot is up, Foxglove shows it live: the arms in 3D, every camera and a plot of every joint, the
-              same channels a recording holds. Anyone who can open this page can connect, and nothing is encrypted, so
-              leave it off on a network you don&rsquo;t trust. It costs a few percent of a core, and each camera about a
-              megabyte a second for every viewer watching it.
+              Shows the robot live in Foxglove while it is up: the arms in 3D, every camera and every joint.{' '}
+              <InfoTip>
+                Anyone who can open this page can connect, and nothing is encrypted, so leave it off on a network you
+                don&rsquo;t trust. Each camera costs about a megabyte a second per viewer.
+              </InfoTip>
             </p>
           </div>
           <Switch
@@ -63,8 +65,8 @@ export function Foxglove() {
         {on && port !== null && (
           <div className="flex max-w-150 flex-col gap-2">
             <p className="text-sm leading-5">
-              In the Foxglove desktop app, open a connection, choose Foxglove WebSocket, and give this address. Import
-              the layout once, with Layouts, Import from file, to draw the robot and its cameras.
+              In Foxglove, open a connection, choose Foxglove WebSocket, and paste this address. Import the layout once
+              to draw the robot and its cameras.
             </p>
             <CopyLine text={`ws://${window.location.hostname}:${port}`} label="the Foxglove address" />
             <div>

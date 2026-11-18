@@ -14,6 +14,7 @@ import { useAction } from '@/lib/useAction'
 import { ExperimentalBadge } from '@/components/ui/ExperimentalBadge'
 
 import { useLoaded } from '../robot-info/data'
+import { MotorProtection } from './MotorProtection'
 import { NumberField } from './NumberField'
 
 const loadPreferences = () => call(client.GET('/api/v1/preferences'))
@@ -74,9 +75,7 @@ export function Safety({ robot }: { robot: RobotStatus | undefined }) {
                   : 'Off: commands can drive a joint past its travel'}
             </span>
             <p className="max-w-150 text-sm leading-5 text-muted">
-              On, every controller clamps each joint&rsquo;s target to the travel its arm&rsquo;s description states, so
-              a command past a limit stops the joint at the limit. Turn this off only to reach a pose outside that
-              travel on purpose, with someone at the e-stop, and turn it back on when done.
+              Keeps every joint inside its travel. Turn it off only on purpose, carefully, and back on when done.
             </p>
           </div>
           <Switch
@@ -99,9 +98,10 @@ export function Safety({ robot }: { robot: RobotStatus | undefined }) {
           </div>
         )}
         <p className="text-[13px] text-muted">
-          {whenApplied} How fast each joint and the tool frame move is set per controller under Tuning.
+          {whenApplied} How fast each joint and the tool frame move is set per controller under Gains & speeds.
         </p>
       </Card>
+      <MotorProtection />
       {experimental.collision_avoidance && (
         <Card className="gap-1">
           <CardLabel className="flex items-center gap-1.5">
@@ -122,13 +122,11 @@ export function Safety({ robot }: { robot: RobotStatus | undefined }) {
             <CardLabel>Gain ramp</CardLabel>
             <span className="text-[17px] font-semibold">
               {preferences.value === undefined
-                ? 'Gains ease to a new tuning'
-                : `Gains take ${preferences.value.gain_slew_s} s to reach a new tuning`}
+                ? 'Stiffness changes ease in'
+                : `Stiffness changes ease in over ${preferences.value.gain_slew_s} s`}
             </span>
             <p className="max-w-150 text-sm leading-5 text-muted">
-              A retune never steps the gains: Apply on Tuning, a profile switch, a controller switch and Activate all
-              ease every controller&rsquo;s gains to the new tuning over this, so nothing jumps. A bar at the top of the
-              page shows the ramp as it runs. Between 0.1 and 10 seconds.
+              New gains blend in over this long instead of all at once, so the arms never jerk. 0.1 to 10 s.
             </p>
           </div>
           <label className="flex shrink-0 items-center gap-2 text-sm text-muted">

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { call, client, type Schemas } from '@/api/client'
 import { defaultMode, type CameraConfig, type WorkcellWire } from '@/api/workcell'
+import { CameraView } from '@/components/CameraView'
 import { ErrorNote } from '@/components/ErrorNote'
 import { Button } from '@/components/ui/Button'
 import { Dialog, DialogContent, DialogTrigger } from '@/components/ui/Dialog'
@@ -13,12 +14,14 @@ import { cn } from '@/lib/utils'
 
 import { CameraFocus } from '../setup/CameraFocus'
 import { CameraControls } from './CameraControls'
+import { CameraPrivacy } from './CameraPrivacy'
 import {
   cameraLocations,
   initialPicks,
   locationKeyOf,
   namesProblem,
   saveCameras,
+  streamOf,
   type CameraLocation,
   type CameraPick,
 } from './cameraPicks'
@@ -28,14 +31,23 @@ type Mode = Schemas['Mode']
 
 const modeKey = (mode: Mode) => `${mode.width_px}x${mode.height_px}@${mode.fps}`
 const modeLabel = (mode: Mode) => `${mode.width_px} × ${mode.height_px} · ${mode.fps} fps`
+// Frames a second each row's feed is shown at: enough to see a hand move, light on a box with several cameras.
+const ROW_RATE_HZ = 10
+// Frames a second the feed is shown at opened big.
+const BIG_RATE_HZ = 15
 
 /** Settings › Cameras: which cameras and their focus, once a workcell is saved. */
 export function Cameras({ saved, onSaved }: { saved: WorkcellWire | null | undefined; onSaved: () => unknown }) {
   if (saved === null) {
-    return <Empty title="No workcell chosen yet" line="Pick the robot and how you drive it under Arms." />
+    return <Empty title="No workcell chosen yet" line="Pick the robot and how you control it under Setup." />
   }
   if (saved === undefined) return <p className="px-1 text-muted">Reading the saved workcell…</p>
-  return <CameraSetup saved={saved} onSaved={onSaved} />
+  return (
+    <div className="flex flex-col gap-6">
+      <CameraSetup saved={saved} onSaved={onSaved} />
+      <CameraPrivacy />
+    </div>
+  )
 }
 
 /**
@@ -115,9 +127,7 @@ export function CameraEditor({ saved, onSaved }: { saved: WorkcellWire; onSaved:
     <section className="flex flex-col gap-3" data-testid="camera-editor">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="max-w-160 text-[13px] leading-[18px] text-muted">
-          The workcell&apos;s cameras, then every other camera on this machine: Add brings one into the workcell, X
-          takes it out. Name each; the scene camera is the big one on Teleop, wrist cameras the small ones. A change
-          applies at once where the cameras are open.
+          Your workcell&apos;s cameras, then the others on this machine. Add or remove them, and Save to apply.
         </p>
         <Button variant="ghost" size="sm" onClick={lookForDevices} disabled={devices === null}>
           <RefreshCw className="size-4" />
@@ -140,6 +150,7 @@ export function CameraEditor({ saved, onSaved }: { saved: WorkcellWire; onSaved:
                 <PickRow
                   key={pick.key}
                   pick={pick}
+                  streamed={streamOf(pick, initial)}
                   links={links}
                   lenses={lenses}
                   onChange={(next) => change(pick.key, next)}
@@ -157,7 +168,12 @@ export function CameraEditor({ saved, onSaved }: { saved: WorkcellWire; onSaved:
           ) : (
             <div className="flex flex-col divide-y divide-line rounded-md border border-line bg-card">
               {detected.map((pick) => (
-                <DetectedRow key={pick.key} pick={pick} onAdd={() => change(pick.key, { included: true })} />
+                <DetectedRow
+                  key={pick.key}
+                  pick={pick}
+                  streamed={streamOf(pick, initial)}
+                  onAdd={() => change(pick.key, { included: true })}
+                />
               ))}
             </div>
           )}
@@ -165,6 +181,9 @@ export function CameraEditor({ saved, onSaved }: { saved: WorkcellWire; onSaved:
       )}
       <div className="flex flex-wrap items-center justify-end gap-3">
         {problem && dirty && <span className="mr-auto text-sm text-bad-ink">{problem}</span>}
+        {!problem && dirty && (
+          <span className="mr-auto text-sm text-warn">Not applied yet: saving restarts the feeds it changes.</span>
+        )}
         {savedNote && !dirty && (
           <span className="mr-auto flex items-center gap-1.5 text-sm font-medium text-ok-ink">
             <Check className="size-4" />
@@ -191,12 +210,12 @@ export function CameraEditor({ saved, onSaved }: { saved: WorkcellWire; onSaved:
 }
 
 /** A camera on the box that is not the workcell's: what it sees, what it is, and Add. */
-function DetectedRow({ pick, onAdd }: { pick: CameraPick; onAdd: () => void }) {
+function DetectedRow({ pick, streamed, onAdd }: { pick: CameraPick; streamed: string | null; onAdd: () => void }) {
   const label =
     pick.device === '' ? `${pick.link}, rendered by the sim` : (pick.deviceName?.replace(/:$/, '') ?? pick.device)
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2">
-      <Preview device={pick.device} name={pick.name} plugged={pick.plugged} />
+      <Preview streamed={streamed} name={label} />
       <span className="min-w-0 flex-1 truncate text-sm" title={pick.device}>
         {label}
       </span>
@@ -214,11 +233,13 @@ function DetectedRow({ pick, onAdd }: { pick: CameraPick; onAdd: () => void }) {
  */
 function PickRow({
   pick,
+  streamed,
   links,
   lenses,
   onChange,
 }: {
   pick: CameraPick
+  streamed: string | null
   links: string[]
   lenses: Schemas['LensFov'][]
   onChange: (pick: Partial<CameraPick>) => void
@@ -227,7 +248,7 @@ function PickRow({
   return (
     <div className="flex flex-col gap-2 px-3 py-2">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <Preview device={pick.device} name={pick.name} plugged={pick.plugged} />
+        <Preview streamed={streamed} name={pick.name} />
         <input
           aria-label={`Name of the camera on ${pick.device !== '' ? pick.device : `${pick.link ?? 'no link'} in the sim`}`}
           className="h-9 w-44 rounded-sm border border-line-strong bg-card px-2 font-mono text-sm"
@@ -378,21 +399,15 @@ export function ModePicker({
   )
 }
 
-/** One frame of what a device sees, how one camera is told from another before naming it; tapped, shown big. */
-function Preview({ device, name, plugged }: { device: string; name: string; plugged: boolean }) {
-  const [taken, setTaken] = useState(0)
-  const [state, setState] = useState<'loading' | 'shown' | 'failed'>('loading')
-  // Why there was no frame, in the backend's words, asked again once the image would not load.
-  const [why, setWhy] = useState<string | null>(null)
-  const frame = `/api/v1/cameras/devices/frame?device=${encodeURIComponent(device)}&taken=${taken}`
+/**
+ * What a camera sees, live, how one camera is told from another before naming it and its settings judged as they
+ * change; tapped, shown big. Blank for one with nothing to stream yet.
+ */
+function Preview({ streamed, name }: { streamed: string | null; name: string }) {
   const box = 'relative flex h-36 w-48 shrink-0 items-center justify-center overflow-hidden rounded-sm bg-ink'
-  const takeAnother = () => {
-    setState('loading')
-    setTaken((count) => count + 1)
-  }
-  if (!plugged) {
+  if (streamed === null) {
     return (
-      <span className={cn(box, 'text-faint')}>
+      <span className={cn(box, 'text-faint')} title="Nothing to show until it is plugged in, or saved in the sim">
         <CameraOff className="size-5" />
       </span>
     )
@@ -400,53 +415,15 @@ function Preview({ device, name, plugged }: { device: string; name: string; plug
   return (
     <Dialog>
       <DialogTrigger asChild>
-        <button type="button" aria-label={`Show ${device} bigger`} className={cn(box, 'group cursor-zoom-in')}>
-          <img
-            src={frame}
-            alt=""
-            className={cn('size-full object-cover', state !== 'shown' && 'invisible')}
-            onLoad={() => setState('shown')}
-            onError={() => {
-              setState('failed')
-              setWhy(null)
-              fetch(frame).then(
-                async (response) => setWhy(((await response.json()) as { message?: string }).message ?? null),
-                () => setWhy('the machine did not answer')
-              )
-            }}
-          />
-          {state === 'loading' && <Spinner className="absolute size-5 text-faint" />}
-          {state === 'failed' && (
-            <span className="absolute px-2 text-center text-[11px] leading-tight text-faint" title={why ?? undefined}>
-              No frame{why !== null && ': tap for why'}
-            </span>
-          )}
-          {state === 'shown' && (
-            <span className="absolute right-1 bottom-1 rounded-[6px] bg-ink/60 p-1 text-white opacity-0 group-hover:opacity-100">
-              <Maximize2 className="size-3.5" />
-            </span>
-          )}
+        <button type="button" aria-label={`Show ${name} bigger`} className={cn(box, 'group cursor-zoom-in')}>
+          <CameraView camera={streamed} label={name} rate={ROW_RATE_HZ} className="size-full rounded-sm" />
+          <span className="absolute right-1 bottom-1 rounded-[6px] bg-ink/60 p-1 text-white opacity-0 group-hover:opacity-100">
+            <Maximize2 className="size-3.5" />
+          </span>
         </button>
       </DialogTrigger>
-      <DialogContent title={name} description={device} className="max-w-5xl">
-        <div className="relative flex min-h-60 items-center justify-center overflow-hidden rounded-md bg-ink">
-          <img
-            src={frame}
-            alt={`What ${device} sees`}
-            className={cn('max-h-[70dvh] w-full object-contain', state !== 'shown' && 'invisible')}
-          />
-          {state === 'loading' && <Spinner className="absolute size-6 text-faint" />}
-          {state === 'failed' && (
-            <span className="absolute px-4 text-center text-sm text-faint">
-              No frame from {device}
-              {why !== null && `: ${why}`}
-            </span>
-          )}
-        </div>
-        <Button variant="quiet" size="md" className="self-end" disabled={state === 'loading'} onClick={takeAnother}>
-          <RefreshCw className="size-4" />
-          Take another
-        </Button>
+      <DialogContent title={name} description={streamed !== name ? streamed : undefined} className="max-w-5xl">
+        <CameraView camera={streamed} label={name} rate={BIG_RATE_HZ} className="aspect-video max-h-[70dvh] w-full" />
       </DialogContent>
     </Dialog>
   )

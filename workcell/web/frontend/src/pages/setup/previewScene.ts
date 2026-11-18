@@ -40,6 +40,8 @@ export class PreviewScene extends Scene {
 
   constructor(container: HTMLElement) {
     super(container)
+    // Telling the robot and which way it stands needs no axes to orient by.
+    this.hideGizmo()
     this.world.rotation.x = -Math.PI / 2
     this.scene.add(this.world)
   }

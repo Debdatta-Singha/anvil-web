@@ -196,8 +196,7 @@ export function Zeroing() {
           {!down && <p className="text-sm text-warn">Deactivate the robot first: zeroing needs the arm&apos;s bus.</p>}
           {mode === 'auto' && tilted && (
             <p className="text-sm text-warn">
-              The workcell stands its unit tilted, and the automatic run moves an arm as if upright: zero it with the
-              hand sweep, or automatically while it stands upright.
+              This unit is tilted, and the automatic run assumes upright: use the hand sweep instead.
             </p>
           )}
           {mode === 'zero' && (
@@ -444,8 +443,7 @@ export function Auto({
         <span className="font-mono">
           {progress?.parked.map((joint) => `${joint.motor} ${signedDeg(joint.deg)}`).join(', ') ?? '…'}
         </span>
-        : the run takes that as each joint&apos;s zero until it finds its stops, so park the arm before starting,
-        whatever it reads.
+        . Park the arm at rest before starting.
         {status.gripper_left_out && ` ${status.gripper_left_out}; the arm is zeroed without it.`}
       </p>
       {progress && (
