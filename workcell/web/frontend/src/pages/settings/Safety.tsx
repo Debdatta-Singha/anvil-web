@@ -21,7 +21,7 @@ const loadPreferences = () => call(client.GET('/api/v1/preferences'))
 
 const OFF_WARNING =
   'Nothing stops a command at the end of a joint’s travel: a Quest pose, a trajectory or a leader arm past a limit ' +
-  'drives the joint into its hardstop, which can break the arm, its cabling or whatever it hits.'
+  'drives the joint into its hard stop, which can break the arm, its cabling or whatever it hits.'
 
 /**
  * The limits every controller holds the arms to: their travel, turning it off asking first; where collisions are set;
@@ -57,12 +57,15 @@ export function Safety({ robot }: { robot: RobotStatus | undefined }) {
       reload()
     })
   const live = typeof robot?.position_limits === 'boolean'
-  const whenApplied = live ? 'Applies to the running robot from its next tick.' : 'Takes effect at the next Activate.'
+  const whenApplied = live
+    ? 'Every change here applies to the running robot at once.'
+    : 'Every change here takes effect at the next Activate.'
   // What the running robot holds to while one is up, else what the next Activate will; unknown until either is read.
   const on: boolean | undefined = live ? robot.position_limits === true : preferences.value?.position_limits
 
   return (
     <div className="flex flex-col gap-4">
+      <p className="px-1 text-sm text-muted">{whenApplied}</p>
       <Card className="gap-3">
         <div className="flex items-start justify-between gap-6">
           <div className="flex flex-col gap-1">
@@ -98,7 +101,7 @@ export function Safety({ robot }: { robot: RobotStatus | undefined }) {
           </div>
         )}
         <p className="text-[13px] text-muted">
-          {whenApplied} How fast each joint and the tool frame move is set per controller under Gains & speeds.
+          How fast each joint and the tool frame move is set per controller under Gains & speeds.
         </p>
       </Card>
       <MotorProtection />
@@ -140,7 +143,6 @@ export function Safety({ robot }: { robot: RobotStatus | undefined }) {
             s
           </label>
         </div>
-        <p className="text-[13px] text-muted">{whenApplied}</p>
       </Card>
       <ErrorNote error={preferences.error ?? action.error} />
       <Dialog open={confirming} onOpenChange={setConfirming}>
@@ -149,6 +151,7 @@ export function Safety({ robot }: { robot: RobotStatus | undefined }) {
           <p className="text-[15px] leading-6">
             It stays off, for every controller and across restarts, until it is turned back on here.
           </p>
+          <ErrorNote error={action.error} />
           <div className="flex justify-end gap-3">
             <DialogClose asChild>
               <Button>Keep them on</Button>

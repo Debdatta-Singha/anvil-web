@@ -96,12 +96,14 @@ class Exporter:
         root = config.load_preferences().lerobot_exports_root
         path = root / name
         if path.parent != root or name == self.exporting or not (path / INFO_FILE).is_file():
-            message = f"no dataset {name!r} under {root}; GET /lerobot/datasets lists them"
+            message = f"no LeRobot dataset {name!r} in {root}; Data lists the ones there are"
             raise ApiError(status_code=404, code="no_dataset", message=message)
         return path
 
     def delete(self, name: str) -> None:
         shutil.rmtree(self.path(name=name))
+        # The page reloads the list on this event.
+        self._hub.event(kind="lerobot", message=f"deleted the LeRobot dataset {name}")
 
     def _run(self, name: str, episodes: list[Path]) -> None:
         self._hub.event(kind="lerobot", message=f"exporting {len(episodes)} episodes into the LeRobot dataset {name}")

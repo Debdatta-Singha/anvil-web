@@ -9,6 +9,7 @@ import { Card, CardLabel } from '@/components/ui/Card'
 import { Dialog, DialogClose, DialogContent } from '@/components/ui/Dialog'
 import { Spinner } from '@/components/ui/Spinner'
 import { Switch } from '@/components/ui/Switch'
+import { clockText } from '@/pages/control/time'
 import { useAction } from '@/lib/useAction'
 import { usePoll } from '@/lib/usePoll'
 import { cn } from '@/lib/utils'
@@ -55,11 +56,6 @@ async function upAtRest(): Promise<void> {
     if (Date.now() > deadline) throw new Error('the robot did not come up')
     await sleep(POLL_MS)
   }
-}
-
-function minutes(seconds: number): string {
-  const whole = Math.max(0, Math.floor(seconds))
-  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`
 }
 
 function span(range: number[] | null | undefined): string {
@@ -159,8 +155,8 @@ export function BurnIn() {
                 className="max-w-120"
               >
                 <p className="text-[15px] text-ink-2">
-                  Control is turned off for the run. The robot is activated without homing if it is down, and dehomed to
-                  rest first if it is homed.
+                  Control is turned off for the run; Home the robot after to turn it back on. The robot is activated
+                  without homing if it is down, and dehomed to rest first if it is homed.
                 </p>
                 <div className="flex justify-end gap-2.5">
                   <DialogClose asChild>
@@ -270,11 +266,11 @@ export function BurnIn() {
 
       {status?.sequence && (
         <div className="grid grid-cols-2 gap-x-4 gap-y-2 rounded-md bg-surface p-4 sm:grid-cols-4">
-          <Fact label={running ? 'Running' : 'Last run'}>{running ? status.mode : status.sequence}</Fact>
+          <Fact label={running ? 'State' : 'Last run'}>{running ? status.mode : status.sequence}</Fact>
           <Fact label="Pose">
             {status.pose === null ? '—' : `${status.pose + 1} of ${status.poses}`} · cycle {status.cycle ?? '—'}
           </Fact>
-          <Fact label="Time running">{minutes(status.run_s)}</Fact>
+          <Fact label="Time running">{clockText(status.run_s)}</Fact>
           <Fact label="Poses done">{status.poses_done}</Fact>
           <Fact label="Faults" bad={status.faults > 0}>
             {status.faults}
@@ -284,7 +280,10 @@ export function BurnIn() {
           </Fact>
           <div className="col-span-2 flex min-w-0 flex-col gap-0.5">
             <span className="text-xs text-muted">First fault</span>
-            <span className={cn('truncate text-sm', status.first_fault && 'font-semibold text-bad-ink')}>
+            <span
+              className={cn('truncate text-sm', status.first_fault && 'font-semibold text-bad-ink')}
+              title={status.first_fault ?? undefined}
+            >
               {status.first_fault ?? 'none'}
             </span>
           </div>
@@ -310,8 +309,9 @@ export function BurnIn() {
               <span className="font-mono">{actuator.peak_error_deg.toFixed(2)}°</span>
               <span className="font-mono">{span(actuator.reached_deg)}</span>
               <span className="font-mono">{actuator.asked_deg ? span(actuator.asked_deg) : 'open/closed'}</span>
-              <span className="font-mono">{actuator.peak_mos_c} °C</span>
-              <span className="font-mono">{actuator.peak_rotor_c} °C</span>
+              {/* The sim's motors do not heat. */}
+              <span className="font-mono">{robot?.sim ? '—' : `${actuator.peak_mos_c} °C`}</span>
+              <span className="font-mono">{robot?.sim ? '—' : `${actuator.peak_rotor_c} °C`}</span>
             </div>
           ))}
         </div>

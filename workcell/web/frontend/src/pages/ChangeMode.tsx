@@ -2,11 +2,10 @@ import type { RobotStatus } from '@/api/client'
 import type { Mode, WorkcellWire } from '@/api/workcell'
 import { Button } from '@/components/ui/Button'
 import { DialogClose, DialogContent } from '@/components/ui/Dialog'
-import { Spinner } from '@/components/ui/Spinner'
 
-import { RobotEditor } from './mode/RobotEditor'
+import { RobotEditor, SaveButton } from './mode/RobotEditor'
 
-/** Change mode: the robot editor as a dialog over the command center, its Apply kept in sight as the rest scrolls. */
+/** Robot & control: the robot editor as a dialog over the command center, its save kept in sight as the rest scrolls. */
 export function ChangeMode({
   current,
   saved,
@@ -19,7 +18,7 @@ export function ChangeMode({
   onApplied: () => void
 }) {
   return (
-    <DialogContent title="Change robot or control" className="max-w-190">
+    <DialogContent title="Robot & control" className="max-w-190">
       <RobotEditor robot={robot} saved={saved} mode={current} guideLink onSaved={onApplied} onConverted={onApplied}>
         {({ lead, body, save }) => (
           <>
@@ -31,16 +30,7 @@ export function ChangeMode({
                   Cancel
                 </Button>
               </DialogClose>
-              <Button variant="dark" size="md" disabled={save.blocked || save.unchanged} onClick={save.run}>
-                {save.pending ? <Spinner /> : null}
-                {save.unchanged
-                  ? 'Current mode'
-                  : save.checking
-                    ? 'Checking…'
-                    : save.failed || save.silent
-                      ? 'Apply anyway'
-                      : 'Save'}
-              </Button>
+              <SaveButton save={save} />
             </div>
           </>
         )}

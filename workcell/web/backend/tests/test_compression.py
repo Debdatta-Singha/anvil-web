@@ -89,6 +89,7 @@ def test_auto_compress_is_off_until_ticked_then_steps_aside_for_a_recording_and_
 
     monkeypatch.setattr(anvil.recorder, "Compression", REAL_COMPRESSION)
     assert client.request("DELETE", "/api/v1/recording", json={"discard": True}).status_code == 200
+    assert not list(second.parent.glob(f"{second.stem}.*")), "a discarded episode leaves no file"
     # The file reads compressed as it is renamed over the episode, a moment before the worker lets it go.
     listed = _until(
         lambda: (one := _listed(client=client, path=recorded))["compressed"] and not one["compressing"] and one,

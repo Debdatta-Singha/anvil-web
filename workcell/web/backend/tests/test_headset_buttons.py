@@ -87,10 +87,12 @@ def _until(client: TestClient, what: str, check: Callable[[dict], bool]) -> dict
 def test_the_buttons_pin_annotations_as_it_records_then_stop_it_as_marked_or_relabel_the_last(
     client: TestClient, headset: Headset
 ) -> None:
-    """An annotation defined ahead is pinned where its button is pressed, and refused with nothing recording; Mark
-    success stops the episode recording as a success; with none recording, Mark failure relabels the one just recorded;
-    each says so on the page."""
-    [preset] = client.put("/api/v1/annotation-presets", json=[{"key": "phase", "value": "grasp"}]).json()
+    """An annotation defined ahead is pinned where its button is pressed, or from the page, and refused with nothing
+    recording; Mark success stops the episode recording as a success; with none recording, Mark failure relabels the one
+    just recorded; a mode the app switches itself is said by what changed; each says so on the page."""
+    # The events are the process's, and an earlier test on this worker said its own.
+    since_ns = time.monotonic_ns()
+    [preset] = client.put("/api/v1/annotation-presets", json=[{"key": "contact", "value": "cup"}]).json()
     patched = client.patch(QUEST_CONFIG, json={"bindings": {"left_y": f"annotate:{preset['id']}"}})
     assert patched.status_code == 200, patched.text
     headset.press(left=SECOND)
@@ -100,24 +102,35 @@ def test_the_buttons_pin_annotations_as_it_records_then_stop_it_as_marked_or_rel
         assert time.monotonic() < deadline_s, "A never started a recording"
         time.sleep(POLL_S)
     headset.press(left=SECOND)
+    from_page = client.post(f"/api/v1/annotation-presets/{preset['id']}/pin")
+    assert from_page.status_code == 204, from_page.text
     headset.press(right=SECOND)
     episode = _until(client=client, what="stopped as a success", check=lambda episode: episode["outcome"] == "success")
     url = f"/api/v1/episodes/{episode['session']}/{episode['index']}"
-    [pinned] = client.get(f"{url}/annotations").json()
-    assert (pinned["key"], pinned["value"]) == ("phase", "grasp")
-    assert pinned["t_s"] > 0, "pinned into the episode, not on the whole of it"
+    pinned = client.get(f"{url}/annotations").json()
+    assert [(one["key"], one["value"]) for one in pinned] == [("contact", "cup")] * 2
+    assert all(one["t_s"] > 0 for one in pinned), "pinned into the episode, not on the whole of it"
+    assert episode["annotations"] == ["contact: cup"] * 2, "listed with it, to find it by"
 
     headset.press(left=FIRST)
     _until(client=client, what="relabeled a failure", check=lambda episode: episode["outcome"] == "failure")
-    events = client.get("/api/v1/events").json()
-    said = [event["message"] for event in events if event["kind"] == "headset"]
-    marked = f"episode {episode['index']:04d} of {episode['session']} marked"
-    assert said == [
-        f"phase=grasp pinned to episode {episode['index']:04d} at 0:00",
-        f"{marked} success",
-        f"{marked} failure",
+    patched = client.patch(QUEST_CONFIG, json={"bindings": {"left_x": "toggle_motion_frame"}})
+    assert patched.status_code == 200, patched.text
+    headset.press(left=FIRST)
+    named = f"episode #{episode['index']:04d} of {episode['session']}"
+    expected = [
+        f"pinned contact: cup to {named} at 0:00",
+        f"{named} marked success",
+        f"{named} marked failure",
+        "the motion frame is now world",
     ]
+    deadline_s = time.monotonic() + HOMING_TIMEOUT_S
+    while True:
+        events = [event for event in client.get("/api/v1/events").json() if event["t_ns"] >= since_ns]
+        said = [event["message"] for event in events if event["kind"] == "headset"]
+        if len(said) >= len(expected) or time.monotonic() > deadline_s:
+            break
+        time.sleep(POLL_S)
+    assert said == expected
     refused = [event["message"] for event in events if event["kind"] == "refused"]
-    assert refused == [
-        f"annotate:{preset['id']}: nothing is being recorded; an annotation is pinned into an episode as it records"
-    ]
+    assert refused == ["nothing is being recorded; an annotation is pinned into an episode as it records"]

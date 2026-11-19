@@ -30,15 +30,14 @@ const FEATURES: {
     key: 'collision_avoidance',
     label: 'Collision avoidance',
     icon: Boxes,
-    where: 'Robot tab',
-    settings: { tab: 'collisions', label: 'Collisions' },
-    help: 'Stops the arms short of each other and of keep-out boxes, as set under Collisions.',
+    where: 'Settings › Collisions',
+    help: 'Stops the arms short of each other and of keep-out boxes, as set there.',
   },
   {
     key: 'lerobot_export',
     label: 'Export to LeRobot',
     icon: Database,
-    where: 'Data tab · Export to LeRobot',
+    where: 'Data tab · LeRobot…',
     settings: { tab: 'folders', label: 'Folders' },
     help: 'Turns picked episodes into a LeRobot dataset to download. Runs only while the robot is idle.',
   },
@@ -48,7 +47,7 @@ const FEATURES: {
     icon: Grab,
     where: 'Control tab',
     settings: { tab: 'gloves', label: 'Gloves' },
-    help: 'Drives a RealHand L6 on each arm from a UDCap glove. Needs the gloves’ USB receiver on this machine.',
+    help: 'Drives a RealHand L6 on each arm from a UDCap glove. Needs the gloves’ USB receiver on the robot’s computer.',
   },
 ]
 
@@ -116,7 +115,10 @@ export function Experimental() {
               <Switch
                 checked={preferences[key]}
                 disabled={action.pending !== null}
-                onCheckedChange={(next) => void set({ [key]: next })}
+                onCheckedChange={(next) => {
+                  setOpened(true)
+                  void set({ [key]: next })
+                }}
                 aria-label={label}
               />
             </div>

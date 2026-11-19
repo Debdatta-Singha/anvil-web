@@ -27,7 +27,13 @@ export function useKeepOut(boxes: CollisionBox[] | undefined, robot: RobotStatus
   const keepOut = useMemo(
     () => ({
       boxes: (JSON.parse(boxesKey) as CollisionBox[]).map(
-        ({ name, center_m, size_m, rule }): DrawnBox => ({ name, center_m, size_m, color: rule.color })
+        ({ name, center_m, size_m, rule }): DrawnBox => ({
+          name,
+          center_m,
+          size_m,
+          color: rule.color,
+          watched: rule.action !== 'off',
+        })
       ),
       tones: new Map(JSON.parse(tonesKey) as [string, Tone][]),
     }),

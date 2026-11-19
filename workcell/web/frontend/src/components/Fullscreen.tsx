@@ -31,11 +31,12 @@ export function FullscreenToggle({ className }: { className?: string }) {
 
 /**
  * The robot's controls over a view in full screen, with no bar under them: Activate and Deactivate, which get out of
- * the way while the pointer rests, an episode recording, and the E-stop, which never do.
+ * the way while the pointer rests, an episode recording, and the E-stop, which never do. Wrapped in a narrow window,
+ * so the E-stop stays on screen.
  */
 export function FullscreenBar({ idle }: { idle: boolean }) {
   return (
-    <div className="pointer-events-none fixed top-3 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2">
+    <div className="pointer-events-none fixed top-3 left-1/2 z-50 flex w-max max-w-[calc(100vw-24px)] -translate-x-1/2 flex-wrap items-center justify-center gap-2">
       <span
         className={cn('pointer-events-auto transition-opacity duration-300', idle && 'pointer-events-none opacity-0')}
       >

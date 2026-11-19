@@ -12,6 +12,7 @@ import { usePoll } from '@/lib/usePoll'
 import { useLoaded } from '../robot-info/data'
 
 import { Port } from './Port'
+import { Restart } from './Restart'
 
 // How often the page asks how an update is going; the backend restarts at its end, so some asks go unanswered.
 const UPDATE_POLL_MS = 2000
@@ -107,7 +108,7 @@ export function Software() {
             <div className="flex flex-col gap-1">
               <CardLabel>Beta releases</CardLabel>
               <span className="text-[17px] font-semibold">
-                {status?.betas === true ? 'This computer runs a beta' : 'Final releases'}
+                {status?.betas === true ? 'The robot’s computer runs a beta' : 'Final releases'}
               </span>
               <p className="max-w-150 text-sm leading-5 text-muted">{betaSummary(beta, status?.installed)}</p>
             </div>
@@ -134,10 +135,11 @@ export function Software() {
           </div>
         </Card>
       )}
+      {settled && <Restart />}
       <PasswordDialog
         open={asking !== null}
         title={asking?.betas ? 'Update to the beta' : 'Update'}
-        description="This runs as root, so it takes your password on this computer. It is handed to sudo and kept nowhere."
+        description="This runs as root, so it takes your password on the robot’s computer. It is handed to sudo and kept nowhere."
         confirm="Update"
         onSubmit={(password) => update(password, asking?.betas ?? false)}
         onClose={() => setAsking(null)}

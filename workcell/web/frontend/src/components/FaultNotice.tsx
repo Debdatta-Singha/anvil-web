@@ -3,6 +3,7 @@ import { TriangleAlert } from 'lucide-react'
 import type { RobotStatus } from '@/api/client'
 import { statusLabel } from '@/api/motors'
 import { faultOf } from '@/api/robot'
+import { sentence } from '@/lib/utils'
 import { jointLabel } from '@/pages/control/glance'
 
 /** A fault, said on the page the operator is on with how to recover; the header's indicator links to Robot info. */
@@ -25,8 +26,7 @@ export function FaultNotice({ robot }: { robot: RobotStatus | undefined }) {
         ) : fault !== null ? (
           <>
             <span className="font-semibold">The robot stopped on a fault: the drives hold their last command.</span>
-            <span>{fault}</span>
-            <span>To recover, Deactivate, then Activate again.</span>
+            <span>{sentence(fault)}</span>
           </>
         ) : (
           <>

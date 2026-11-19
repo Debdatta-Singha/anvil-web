@@ -45,6 +45,6 @@ describe('armsAlive', () => {
     const why = 'can1 is flashed as a follower; if that is this arm, set its port by hand'
     const [life] = armsAlive(WIRE, [{ ...finding('missing', null), interface: null, detail: why }])
     expect(life?.silent).toHaveLength(7)
-    expect(life && lifeLine(WIRE, life)).toBe(`Left arm is on no port: ${why}.`)
+    expect(life && lifeLine(WIRE, life)).toBe(`Left arm is not on a CAN interface: ${why}.`)
   })
 })

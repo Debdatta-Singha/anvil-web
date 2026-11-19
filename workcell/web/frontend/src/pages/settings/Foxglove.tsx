@@ -47,7 +47,7 @@ export function Foxglove() {
             <span className="text-[17px] font-semibold">
               {!on ? 'Off' : port !== null ? 'On: serving the robot to Foxglove' : 'On: serves once the robot is up'}
             </span>
-            <p className="max-w-150 text-sm leading-5 text-muted">
+            <p className="max-w-160 text-sm leading-5 text-muted">
               Shows the robot live in Foxglove while it is up: the arms in 3D, every camera and every joint.{' '}
               <InfoTip>
                 Anyone who can open this page can connect, and nothing is encrypted, so leave it off on a network you

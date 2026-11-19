@@ -1,9 +1,8 @@
 import { useState } from 'react'
 
 import type { Schemas } from '@/api/client'
-import { episodeLabel, episodeOfPath, nextEpisode } from '@/api/teleop'
+import { episodeLabel, episodeOfPath, nextEpisode, NO_SESSIONS } from '@/api/teleop'
 import { Dialog } from '@/components/ui/Dialog'
-import { cn } from '@/lib/utils'
 
 import { OutcomeMark } from './EpisodeOutcome'
 import { EpisodeSummary } from './EpisodeSummary'
@@ -35,9 +34,7 @@ export function Episodes({ glance }: { glance: Glance }) {
     <div className="flex min-h-40 flex-1 flex-col gap-2 overflow-hidden rounded-lg bg-card p-3">
       <div className="flex items-baseline justify-between gap-2 px-1">
         <span className="text-sm font-semibold">Episodes</span>
-        <span className="truncate text-xs text-muted">
-          {pinned ? `${listed.length} saved · ${pinned}` : 'No session yet: recording makes one'}
-        </span>
+        <span className="truncate text-xs text-muted">{listed.length > 0 && `${listed.length} saved`}</span>
       </div>
       <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto" data-testid="episodes">
         {isRecording && (
@@ -60,7 +57,7 @@ export function Episodes({ glance }: { glance: Glance }) {
             <button
               type="button"
               onClick={() => setOpen(episode)}
-              aria-label={`Open episode ${episodeLabel(episode.index)}`}
+              aria-label={`Peek at episode ${episodeLabel(episode.index)}`}
               className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 self-stretch py-1.5 pl-2.5 text-left"
             >
               <EpisodeSummary episode={episode} />
@@ -69,9 +66,11 @@ export function Episodes({ glance }: { glance: Glance }) {
             <DeleteEpisode episode={episode} size="icon" onDeleted={sessions.reload} />
           </div>
         ))}
-        {pinned && listed.length === 0 && !isRecording && (
-          <span className={cn('px-1 text-sm text-muted')}>
-            Nothing recorded into {pinned} yet: episode {episodeLabel(nextEpisode(sessions.episodes, pinned))} is next.
+        {listed.length === 0 && !isRecording && (
+          <span className="px-1 text-sm text-muted">
+            {pinned
+              ? `Nothing recorded yet: episode ${episodeLabel(nextEpisode(sessions.episodes, pinned))} is next.`
+              : NO_SESSIONS}
           </span>
         )}
       </div>

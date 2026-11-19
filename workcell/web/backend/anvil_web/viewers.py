@@ -8,8 +8,8 @@ from urllib.parse import urlsplit
 LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1"})
 # What anyone else is told while the box keeps its cameras to its own screen.
 CAMERAS_PRIVATE = (
-    "this box shows its cameras only on its own screen; to see them here, turn off Settings > Cameras > Privacy on "
-    "the box itself"
+    "the robot's computer shows its cameras only on its own screen; to see them here, turn off Settings › Cameras › "
+    "Privacy on the robot's computer itself"
 )
 
 

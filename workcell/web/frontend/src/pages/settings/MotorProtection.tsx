@@ -99,9 +99,9 @@ export function MotorProtection() {
             Add a level
           </Button>
           <label className="flex items-center gap-2 text-sm text-muted">
-            A level lets go once the motor is
+            A level clears once the motor is
             <NumberField
-              label="Degrees under a temperature level before it lets go"
+              label="Degrees under a temperature level before it clears"
               className="w-20"
               value={limits?.temperature.clear_c}
               disabled={disabled}
@@ -165,9 +165,9 @@ export function MotorProtection() {
             Add a level
           </Button>
           <label className="flex items-center gap-2 text-sm text-muted">
-            A level lets go once the torque is
+            A level clears once the torque is
             <NumberField
-              label="Percent of the full scale under a torque level before it lets go"
+              label="Percent of the full scale under a torque level before it clears"
               className="w-20"
               value={limits === undefined ? undefined : percent(limits.torque.clear_share)}
               disabled={disabled}
@@ -176,7 +176,6 @@ export function MotorProtection() {
             % under it
           </label>
         </div>
-        <p className="text-[13px] text-muted">Changes apply to the running robot at once.</p>
         <ErrorNote error={protection.error ?? action.error} />
       </Card>
     </>

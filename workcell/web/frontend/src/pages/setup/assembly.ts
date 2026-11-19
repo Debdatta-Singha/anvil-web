@@ -52,15 +52,15 @@ const camera: MechStep = {
 const can = (leaderPorts: string): MechStep => ({
   title: 'Plug the robot into the Devbox',
   body:
-    'Plug each arm’s CAN cable into its orange Robot CAN interface: the left arm into the left follower port, the right ' +
+    'Plug each arm’s CAN cable into its orange Robot CAN interface: the left arm into the left follower one, the right ' +
     `arm into the right. ${leaderPorts}`,
-  warn: 'Plug in the CAN cables before you turn on the Devbox. Plugging in while it’s on can disable the CAN bus until you reboot.',
+  warn: 'Plug in the CAN cables before you turn on the Devbox. Plugging in while it’s on can disable the CAN interfaces until you reboot.',
   photo: { src: devboxCanPorts, alt: 'Devbox rear, follower and leader CAN interfaces' },
 })
 
 const power: MechStep = {
   title: 'Connect power',
-  body: 'Plug the keyboard’s USB adaptor into any free USB port. Plug both Devbox power cables into the wall. The robot and computer power separately: the red switch on the back turns on the robot, the switch on the front turns on the computer.',
+  body: 'Plug the keyboard’s USB adapter into any free USB port. Plug both Devbox power cables into the wall. The robot and computer power separately: the red switch on the back turns on the robot, the switch on the front turns on the computer.',
   photo: { src: devboxRear, alt: 'Devbox rear, Devbox power and robot power with its red switch' },
 }
 
@@ -79,7 +79,7 @@ const powerSwitch = {
   label: 'Power switch in reach',
   detail: 'The red switch cuts every motor. Keep it where you can hit it.',
 }
-const LEADERS = 'Leader arms go into the leader ports; leave those empty for Quest teleop.'
+const LEADERS = 'Leader arms go into the leader CAN interfaces; leave those empty for Quest teleop.'
 
 export const MECH_ROBOTS: MechRobot[] = [
   {
@@ -130,8 +130,8 @@ export const MECH_ROBOTS: MechRobot[] = [
       {
         ...can(LEADERS),
         body:
-          'Plug the arm’s CAN cable into the left follower port, and a leader arm into the left leader port. ' +
-          'Leave the leader port empty for Quest teleop.',
+          'Plug the arm’s CAN cable into the left follower CAN interface, and a leader arm into the left leader one. ' +
+          'Leave the leader CAN interface empty for Quest teleop.',
       },
       power,
     ],

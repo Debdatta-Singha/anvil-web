@@ -151,7 +151,7 @@ class Cameras:
             opened.close()
         self._standing = standing
         missing = [camera for name, camera in wanted.items() if name not in self._opened]
-        self._unopened = {}
+        unopened: dict[str, tuple[anvil.workcell.CameraConfig, str]] = {}
         if missing:
             # Stood only for a camera to render it: a world takes most of a second to start.
             world = None if sim is None else sim.world(robot=workcell.robot)
@@ -170,13 +170,15 @@ class Cameras:
                             opened,
                         )
                     self._failing.add(camera.name)
-                    self._unopened[camera.name] = (camera, opened)
+                    unopened[camera.name] = (camera, opened)
                     continue
                 if camera.name in self._failing:
                     self._failing.discard(camera.name)
                     logger.info("the %s camera opened, after failing to", camera.name)
                 self._opened[camera.name] = (opened, camera)
                 self._rates[camera.name] = _Rate(camera=opened[camera.name])
+        self._unopened = unopened
+        self._opened = {name: self._opened[name] for name in wanted if name in self._opened}
         self.cameras = {name: opened[name] for name, (opened, _) in self._opened.items()}
 
     def _close(self) -> None:
@@ -203,7 +205,7 @@ class Cameras:
                 lens=camera_config.lens,
                 achieved_fps=None,
                 frames_dropped=0,
-                error=f"did not open: {reason}",
+                error=reason,
             )
             for name, (camera_config, reason) in dict(self._unopened).items()
         ]
@@ -272,7 +274,7 @@ class Cameras:
         """The open camera `name`; refused naming the open ones when it is not one of them."""
         cameras = self.cameras
         if cameras is None:
-            raise ApiError(status_code=409, code="no_cameras", message="no cameras are open; POST /cameras first")
+            raise ApiError(status_code=409, code="no_cameras", message="no cameras are open; open them first")
         if name not in cameras:
             message = f"no {name} camera is open; the open ones are {', '.join(cameras) or 'none'}"
             raise ApiError(status_code=404, code="no_cameras", message=message)

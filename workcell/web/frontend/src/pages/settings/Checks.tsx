@@ -19,7 +19,7 @@ export function Checks({ robot, saved }: { robot: RobotStatus | undefined; saved
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="max-w-160 text-sm leading-5 text-muted">
-          The CAN buses, every motor of the workcell, its cameras and the headset, as the setup guide checks them.
+          The CAN interfaces, every motor of the workcell, its cameras and the headset, as the setup guide checks them.
         </p>
         <span className="flex items-center gap-3">
           <span className="text-[15px] font-semibold whitespace-nowrap">{summary.text}</span>

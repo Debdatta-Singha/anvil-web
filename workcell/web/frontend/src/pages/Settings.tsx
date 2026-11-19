@@ -91,7 +91,7 @@ const GROUPS: { label: string; sections: Section[] }[] = [
   {
     label: 'Robot',
     sections: [
-      { id: 'setup', label: 'Setup', icon: Bot },
+      { id: 'setup', label: 'Robot & control', icon: Bot },
       { id: 'workcell', label: 'Configure workcell', icon: Move3d },
       { id: 'tuning', label: 'Gains & speeds', icon: SlidersHorizontal },
     ],
@@ -123,7 +123,7 @@ const GROUPS: { label: string; sections: Section[] }[] = [
     sections: [
       { id: 'checks', label: 'Hardware checks', icon: ListChecks },
       { id: 'zeroing', label: 'Zeroing', icon: Crosshair },
-      { id: 'burn-in', label: 'Burn-in tests', icon: Flame },
+      { id: 'burn-in', label: 'Burn-in', icon: Flame },
     ],
   },
   {

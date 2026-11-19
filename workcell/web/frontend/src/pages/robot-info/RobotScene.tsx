@@ -1,5 +1,5 @@
 import { LocateFixed } from 'lucide-react'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 
 import { cameraStream, type Frame } from '@/api/cameras'
 import { call, client } from '@/api/client'
@@ -50,7 +50,8 @@ const FRUSTUM_IMAGE_WIDTH_PX = 320
  * and its handles drag it as `mode` says. With `placing`, each unit stands at its mount and the selected one's handles
  * slide or turn it. With `operator`, the Quest's operator stands across from it; with `reach`,
  * where each follower's gripper can reach, fetched once per URDF. Each of `cameras` draws its field of view on its
- * link, its live image on the far plane. The meshes are fetched once per mount and revalidated by the browser.
+ * link, its live image on the far plane, or why there is none. The meshes are fetched once per mount and revalidated
+ * by the browser.
  */
 export default function RobotScene({
   urdf,
@@ -110,6 +111,17 @@ export default function RobotScene({
   const view = useRef<{ robot: string; view: SceneView | null } | null>(null)
   const [loading, setLoading] = useState(true)
   const [envelope, setEnvelope] = useState<ReachEnvelope | null>(null)
+  // Why each camera that sends no frames sends none, by camera.
+  const [unseen, setUnseen] = useState<ReadonlyMap<string, string>>(new Map())
+  const onUnseen = useCallback((camera: string, error: string | null) => {
+    setUnseen((was) => {
+      if ((was.get(camera) ?? null) === error) return was
+      const now = new Map(was)
+      if (error === null) now.delete(camera)
+      else now.set(camera, error)
+      return now
+    })
+  }, [])
   // A view without frames follows the preferences into nothing, its own scene left out of what they redraw.
   const noScene = useRef<PlacementScene | null>(null)
   const frames = useViewFrames(withFrames ? scene : noScene, tcpLinks ?? NO_TOOLS)
@@ -222,10 +234,28 @@ export default function RobotScene({
     if (mounts !== undefined) scene.current?.showMounts(mounts, selectedMount ?? null, placeMode ?? 'translate')
   }, [mounts, selectedMount, placeMode])
 
+  const unseenBy = new Map<string, string[]>()
+  for (const { name } of cameras) {
+    const error = unseen.get(name)
+    if (error !== undefined) unseenBy.set(error, [...(unseenBy.get(error) ?? []), name])
+  }
+
   return (
     <div ref={container} className="relative size-full overflow-hidden">
       {operator && !loading && <OperatorFeed scene={scene} />}
-      {!loading && cameras.map((camera) => <CameraFeed key={camera.name} scene={scene} camera={camera.name} />)}
+      {!loading &&
+        cameras.map((camera) => (
+          <CameraFeed key={camera.name} scene={scene} camera={camera.name} onUnseen={onUnseen} />
+        ))}
+      {unseenBy.size > 0 && (
+        <div className="pointer-events-none absolute top-9 left-2.5 z-10 flex max-w-md flex-col gap-1">
+          {[...unseenBy].map(([error, names]) => (
+            <span key={error} className="rounded-sm bg-card/85 px-2 py-1 text-xs text-ink">
+              No picture from {names.join(', ')}: {error}
+            </span>
+          ))}
+        </div>
+      )}
       {loading && <Loading label="Loading the robot's meshes…" className="pointer-events-none absolute inset-0" />}
     </div>
   )
@@ -272,13 +302,23 @@ function OperatorFeed({ scene }: { scene: RefObject<PlacementScene | null> }) {
 
 /**
  * One camera's frames, a few a second, decoded newest-wins and handed to the scene for its frustum: a frame that
- * arrives while the last is still decoding replaces any waiting.
+ * arrives while the last is still decoding replaces any waiting. A camera the stream refuses, a private one among
+ * them, has its picture taken away rather than left standing, and `onUnseen` told why until frames come again.
  */
-function CameraFeed({ scene, camera }: { scene: RefObject<PlacementScene | null>; camera: string }) {
+function CameraFeed({
+  scene,
+  camera,
+  onUnseen,
+}: {
+  scene: RefObject<PlacementScene | null>
+  camera: string
+  onUnseen: (camera: string, error: string | null) => void
+}) {
   useEffect(() => {
     let decoding = false
     let waiting: Frame | null = null
     let stopped = false
+    let refused = false
 
     async function decode(frame: Frame) {
       decoding = true
@@ -289,7 +329,7 @@ function CameraFeed({ scene, camera }: { scene: RefObject<PlacementScene | null>
           resizeWidth: Math.max(1, Math.round(width * scale)),
           resizeHeight: Math.max(1, Math.round(height * scale)),
         })
-        if (stopped || scene.current === null) image.close()
+        if (stopped || refused || scene.current === null) image.close()
         else scene.current.showCameraImage(camera, image)
       } catch {
         // A frame that will not decode leaves the last one shown.
@@ -302,15 +342,23 @@ function CameraFeed({ scene, camera }: { scene: RefObject<PlacementScene | null>
 
     const unsubscribe = cameraStream.subscribe(camera, FRUSTUM_IMAGE_RATE_HZ, {
       frame: (frame) => {
+        refused = false
+        onUnseen(camera, null)
         if (decoding) waiting = frame
         else void decode(frame)
       },
-      error: () => undefined,
+      error: (error) => {
+        refused = true
+        waiting = null
+        scene.current?.showCameraImage(camera, null)
+        onUnseen(camera, error)
+      },
     })
     return () => {
       stopped = true
       unsubscribe()
+      onUnseen(camera, null)
     }
-  }, [scene, camera])
+  }, [scene, camera, onUnseen])
   return null
 }

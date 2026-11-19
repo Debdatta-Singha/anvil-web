@@ -133,9 +133,13 @@ describe('a preset in a line', () => {
     expect(armPresetLine({ arms })).toBe('kp 20–60 · kd 1.2 · ≤ 90–180 °/s · tool ≤ 0.5 m/s')
     arms[0]!.joints[1]!.max_dps = null
     expect(armPresetLine({ arms })).toBe('kp 20–60 · kd 1.2 · tool ≤ 0.5 m/s')
+    const leader = { variant: 'openarm/v2', role: 'leader', joints: [joint(0, 0, null)], tcp_max_mps: 1.5 }
+    expect(armPresetLine({ arms: [...arms, leader] })).toBe('kp 20–60 · kd 1.2 · tool ≤ 0.5 m/s')
     const grip = { max_torque_nm: 2, stiffness_nm_per_m: 30, opening_scale: 1, shut_torque_nm: 0.25 }
-    expect(gripperPresetLine({ kp: 8, kd: 0.3, assist: grip })).toBe(
+    expect(gripperPresetLine({ kp: 8, kd: 0.3, assist: grip, arms: {} })).toBe(
       'kp 8 · kd 0.3 · max 2 N·m · stiffness 30 N·m/m · opening 1× · shut 0.25 N·m'
     )
+    const apart = { right: { kp: 8, kd: 0.3, assist: { ...grip, max_torque_nm: 1 } } }
+    expect(gripperPresetLine({ kp: 8, kd: 0.3, assist: grip, arms: apart })).toContain('max 1–2 N·m')
   })
 })

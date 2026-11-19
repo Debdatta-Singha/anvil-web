@@ -61,7 +61,7 @@ const SLOW_SHARE = 0.8
  */
 export function shownCameras(cameras: Schemas['CameraStatus'][]): Schemas['CameraStatus'][] {
   return cameras.map((camera) =>
-    camera.device === null && camera.error === null
+    camera.device === null && camera.error === null && camera.achieved_fps !== 0
       ? { ...camera, achieved_fps: camera.fps, frames_dropped: 0 }
       : camera
   )
@@ -121,14 +121,15 @@ export function episodeNow(glance: Glance): { episode: number | null; last: numb
   return { episode, last }
 }
 
-/** What stops the Quest driver driving, in its own words: its error, or the headset check that failed; else `null`. */
-export function questProblemOf(driver: DriverStatus | null): string | null {
+/** What stops the Quest driver driving, in its own words: `stopped` with its error when the driver itself died, which
+ * nothing on the headset mends, else the headset check that failed; `null` when nothing does. */
+export function questProblemOf(driver: DriverStatus | null): { stopped: boolean; text: string } | null {
   if (driver?.kind !== 'quest') return null
   const status = driver.status
-  if (status.error !== null) return status.error
+  if (status.error !== null) return { stopped: true, text: status.error }
   if (status.connected) return null
   const failing = status.headset.find((check) => check.outcome === 'failed')
-  return failing === undefined ? null : `${failing.name}: ${failing.message}`
+  return failing === undefined ? null : { stopped: false, text: `${failing.name}: ${failing.message}` }
 }
 
 /** Problems Robot info's errors explain: the robot's fault, each drive's, a slow loop, a slow or dropping camera and a

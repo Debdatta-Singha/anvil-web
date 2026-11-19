@@ -28,7 +28,7 @@ const MODES: { id: Mode; label: string; description: string }[] = [
   },
   {
     id: 'sweep',
-    label: 'Zero limit',
+    label: 'Hand sweep',
     description: 'Sweep each joint to both its stops by hand; each is then trimmed onto its zero under power.',
   },
   {
@@ -193,10 +193,12 @@ export function Zeroing() {
               </button>
             ))}
           </div>
-          {!down && <p className="text-sm text-warn">Deactivate the robot first: zeroing needs the arm&apos;s bus.</p>}
+          {!down && (
+            <p className="text-sm text-warn">Deactivate the robot first: zeroing needs the arm&apos;s CAN interface.</p>
+          )}
           {mode === 'auto' && tilted && (
             <p className="text-sm text-warn">
-              This unit is tilted, and the automatic run assumes upright: use the hand sweep instead.
+              This unit is tilted, and the automatic run assumes upright: use Hand sweep instead.
             </p>
           )}
           {mode === 'zero' && (
@@ -234,7 +236,7 @@ export function Zeroing() {
               </label>
               <Button variant="dark" disabled={!startable} onClick={() => void begin('sweep')}>
                 {action.pending === 'sweep' ? <Spinner /> : <Hand />}
-                Hold it passive and start the sweep
+                Start the hand sweep
               </Button>
             </div>
           )}

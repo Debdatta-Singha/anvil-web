@@ -40,8 +40,8 @@ export function sharedPresets(): Promise<Preset[]> {
 /**
  * A robot and a control, which name a preset, whether Activate brings it up in the sim or on the hardware and the scene
  * the sim stands it in, checked against the hardware while the robot is down, and applied by saving that preset as the
- * workcell with the saved cameras, the control as the driver offered first, the scene for the next Activate, and
- * switching to the sim or the hardware where `currentSim` is the other. `armsOf` places the preset's arms on this host's links first; without it they keep the preset's buses. No
+ * workcell with the saved cameras and what of the saved robot still fits it (`keptOver`), the control as the driver
+ * offered first, the scene for the next Activate, and switching to the sim or the hardware where `currentSim` is the other. `armsOf` places the preset's arms on this host's links first; without it they keep the preset's buses. No
  * check is asked of a preset `heldFor` holds, whose arms are not placed yet, nor in the sim, which has no motors.
  */
 export function useModeChoice({
@@ -119,7 +119,7 @@ export function useModeChoice({
   const arms = placedArms && withGripper(placedArms, saved, externalGripper)
   const placed = preset && arms ? { ...preset.wire, robot: { ...preset.wire.robot, arms } } : null
   // The saved cameras stay: a mode is the arms and how they are driven, not what looks at them.
-  const candidate = placed ? { ...placed, cameras: saved?.cameras ?? placed.cameras } : null
+  const candidate = placed ? { ...keptOver(placed, saved), cameras: saved?.cameras ?? placed.cameras } : null
   // A check is of the preset with its arms where they were placed, so moving one asks again.
   const key = preset && arms ? `${preset.name} ${JSON.stringify(arms.map(busOf))}` : null
   const unchanged =
@@ -165,14 +165,15 @@ export function useModeChoice({
     return apply.run('apply', async () => {
       // First, so a robot brought up meanwhile refuses the whole mode rather than half of it.
       if (sim !== currentSim) await call(client.PUT('/api/v1/robot/sim', { body: { sim } }))
-      // Read again rather than taken from when the page loaded, so cameras set up since are what is kept.
-      const kept = ((await savedWorkcell())?.cameras ?? placed.cameras) as CameraConfig[]
+      // Read again rather than taken from when the page loaded, so what was set up since is what is kept.
+      const now = await savedWorkcell()
+      const kept = (now?.cameras ?? placed.cameras) as CameraConfig[]
       const links = await call(
         client.GET('/api/v1/workcell/presets/{name}/camera-links', { params: { path: { name: preset.name } } })
       )
       // In the sim, a robot with no camera yet gets every one it carries, so it shows what a real one would.
       const cameras = sim && kept.length === 0 ? simCameras(links) : camerasFor(kept, links)
-      await call(client.PUT('/api/v1/workcell', { body: { ...placed, cameras } }))
+      await call(client.PUT('/api/v1/workcell', { body: { ...keptOver(placed, now), cameras } }))
       // A driver's options are its own: switching drivers starts the new one on its defaults.
       const patch =
         current?.control === control
@@ -230,6 +231,37 @@ export function camerasFor(cameras: CameraConfig[], links: string[]): CameraConf
     if (camera.link === null || links.includes(camera.link)) return [camera]
     return camera.device === '' ? [] : [{ ...camera, link: null }]
   })
+}
+
+/**
+ * `placed`, a preset with its arms placed, keeping what of `saved` still fits it, so a mode on the same robot changes
+ * nothing about it: each arm of the same name, role and build keeps its description, but for its gripper where it is
+ * made external or driven again; on arms of the same build on the same stand, each unit keeps its mount, the lift its
+ * height, and the robot its URDF; the keep-out boxes stay, as the table did.
+ */
+export function keptOver(placed: WorkcellWire, saved: WorkcellWire | null): WorkcellWire {
+  if (saved === null) return placed
+  const build = (arm: ArmWire) => `${arm.description.family}/v${arm.description.version}`
+  const arms = placed.robot.arms.map((arm) => {
+    const kept = saved.robot.arms.find(
+      (candidate) => candidate.name === arm.name && candidate.role === arm.role && build(candidate) === build(arm)
+    )
+    if (kept === undefined) return arm
+    const external = (one: ArmWire) => externalGripperOf(one) !== null
+    const gripper = external(kept) === external(arm) ? kept.description.gripper : arm.description.gripper
+    return { ...arm, description: { ...kept.description, gripper } }
+  })
+  const keepOut = saved.keep_out ?? placed.keep_out
+  const [placedArm, savedArm] = [placed.robot.arms[0], saved.robot.arms[0]]
+  // A mount is stated in its stand's frame, so another stand's are its own, not these carried over.
+  if (!placedArm || !savedArm || build(placedArm) !== build(savedArm) || saved.robot.stand !== placed.robot.stand) {
+    return { ...placed, keep_out: keepOut, robot: { ...placed.robot, arms } }
+  }
+  // A mount is the robot's unit standing somewhere, told apart by the prefix its links take.
+  const mountsOf = (wire: WorkcellWire) => wire.robot.mounts as { prefix: string }[]
+  const mounts = mountsOf(placed).map((mount) => mountsOf(saved).find((one) => one.prefix === mount.prefix) ?? mount)
+  const robot = { ...placed.robot, urdf: saved.robot.urdf, mounts, lift_raised_m: saved.robot.lift_raised_m, arms }
+  return { ...placed, keep_out: keepOut, robot }
 }
 
 /** What of an arm saving it changes, and checking it asks again for: its name, the bus it is declared on, whether

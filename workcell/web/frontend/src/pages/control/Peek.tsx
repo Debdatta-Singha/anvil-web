@@ -12,16 +12,8 @@ import { Spinner } from '@/components/ui/Spinner'
 import { EpisodeOutcome } from './EpisodeOutcome'
 import { annotationTime, useAnnotations } from './episodeAnnotations'
 import { EpisodeFrame, Scrubber } from './Inspect'
-import {
-  episodeLine,
-  inspectPath,
-  leadCamera,
-  minutes,
-  neighborsOf,
-  STEP_S,
-  useInspection,
-  usePlayback,
-} from './inspection'
+import { episodeLine, inspectPath, leadCamera, neighborsOf, STEP_S, useInspection, usePlayback } from './inspection'
+import { clockText } from './time'
 
 /**
  * Peek, an episode at a glance: its lead camera on the scrubber, how it went and the menu that relabels it, and the
@@ -93,6 +85,7 @@ function PeekBody({
   const duration = inspection.value?.duration_s ?? 0
   const playback = usePlayback(duration)
   const camera = leadCamera(saved, inspection.value?.cameras ?? [])
+  const interventions = inspection.value?.interventions ?? []
   const marks = (annotations.value ?? []).flatMap((annotation) => {
     const time = annotationTime(annotation)
     return time === null ? [] : [time]
@@ -102,14 +95,16 @@ function PeekBody({
     <>
       <div className="flex flex-wrap items-center gap-3">
         <EpisodeOutcome episode={episode} onChanged={onChanged} />
-        <span className="min-w-0 flex-1 truncate text-sm text-muted">{episodeLine(episode, duration)}</span>
+        <span className="min-w-0 flex-1 truncate text-sm text-muted">
+          {episodeLine(episode, duration, interventions.length)}
+        </span>
         <Link
           to={inspectPath(episode)}
-          aria-label={`Open episode ${episodeLabel(episode.index)} in Inspect`}
+          aria-label={`Inspect episode ${episodeLabel(episode.index)}`}
           className={buttonVariants({ variant: 'dark', size: 'sm' })}
         >
           <Maximize2 className="size-4" />
-          Open
+          Inspect
         </Link>
       </div>
       {inspection.error !== null && <ErrorNote error={inspection.error} />}
@@ -130,7 +125,7 @@ function PeekBody({
                 className="size-full object-contain"
               />
               <span className="absolute top-2.5 left-2.5 rounded-sm bg-ink/60 px-2 py-0.5 font-mono text-xs text-white">
-                {camera.toUpperCase()} · {minutes(playback.t_s)}
+                {camera.toUpperCase()} · {clockText(playback.t_s)}
               </span>
             </>
           ) : (
@@ -139,7 +134,7 @@ function PeekBody({
             </span>
           ))}
       </div>
-      <Scrubber playback={playback} duration_s={duration} marks={marks} />
+      <Scrubber playback={playback} duration_s={duration} marks={marks} interventions={interventions} />
     </>
   )
 }

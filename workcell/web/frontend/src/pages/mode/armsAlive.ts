@@ -59,7 +59,7 @@ export function armsAlive(wire: WorkcellWire, findings: Finding[]): ArmLife[] {
 export function lifeLine(wire: WorkcellWire, life: ArmLife): string {
   const label = armLabel(wire, life.arm)
   const total = life.motors.length
-  if (life.unplaced !== null) return `${label} is on no port: ${life.unplaced}.`
+  if (life.unplaced !== null) return `${label} is not on a CAN interface: ${life.unplaced}.`
   if (life.silent.length === 0) return `${label} · ${life.link} · ${total} of ${total} motors`
   if (life.silent.length === total) {
     return `${label}: no motors answered on ${life.link}. Check its CAN cable and that it is powered.`
@@ -76,7 +76,7 @@ export function lifeLine(wire: WorkcellWire, life: ArmLife): string {
 /** An arm's check in a few words, beside its port: whether all is well, and if not, what is missing. */
 export function lifeStatus(life: ArmLife): { ok: boolean; text: string } {
   const total = life.motors.length
-  if (life.unplaced !== null) return { ok: false, text: 'On no interface' }
+  if (life.unplaced !== null) return { ok: false, text: 'Not on an interface' }
   if (life.silent.length === 0) return { ok: true, text: `${total} of ${total} motors` }
   if (life.silent.length === total) return { ok: false, text: 'No motors answering' }
   const silent = life.motors.filter(({ joint }) => life.silent.includes(joint))

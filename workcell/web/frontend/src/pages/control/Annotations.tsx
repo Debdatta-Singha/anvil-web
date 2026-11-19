@@ -64,8 +64,9 @@ export function Annotations({
       <span className="text-sm font-semibold">Annotations</span>
       {shown.length === 0 ? (
         <span className="text-sm text-muted">
-          None yet. A key and a value, like <span className="font-mono">grasp: slipped</span>, pinned to the time on the
-          scrubber or on the whole episode, and written into its file.
+          None yet. A key and an optional value, like <span className="font-mono">contact: cup</span> or{' '}
+          <span className="font-mono">slipped</span>, pinned to the time on the scrubber or on the whole episode, and
+          written into its file.
         </span>
       ) : (
         <ul className="flex flex-col gap-1">
@@ -119,7 +120,7 @@ export function Annotations({
           className={cn(input, 'flex-1 basis-40')}
           value={value}
           onChange={(event) => setValue(event.target.value)}
-          placeholder="Value"
+          placeholder="Value (optional)"
           aria-label="Annotation value"
           autoComplete="off"
         />

@@ -112,7 +112,11 @@ class LeaderFollower:
 
     def status(self) -> dict[str, Any]:
         """By follower, how far its worst chain joint stands from its leader's, while `leader_follower` is ticking."""
-        snapshot = self._runtime.latest()
+        try:
+            snapshot = self._runtime.latest()
+        except anvil.control.HwFaultError:
+            # The robot's status reports the fault; a status that raised would take the page's stream down with it.
+            return {"followers": [{"name": name, "lag_rad": None} for name, _ in self._followers]}
         following = snapshot.active == self._controller.name and snapshot.trace is not None
         return {
             "followers": [

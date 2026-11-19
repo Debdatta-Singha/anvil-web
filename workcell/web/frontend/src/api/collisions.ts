@@ -13,16 +13,22 @@ export type CollisionAction = Schemas['CollisionAction']
 export const ACTIONS: { value: CollisionAction; label: string; help: string }[] = [
   {
     value: 'hold',
-    label: 'Hold',
+    label: 'Collision hold',
     help: 'Holds the arms short; control stays on, and driving back out is let through at once.',
   },
   {
     value: 'warn',
     label: 'Warn',
-    help: 'Holds nothing: says so on the page, and buzzes the Quest’s controllers when the Quest drives.',
+    help: 'Holds nothing: says so on the page, and buzzes the Quest’s controllers where Quest › Haptics turns that on.',
   },
   { value: 'off', label: 'Off', help: 'Nothing watches it.' },
 ]
+
+/** `rule` doing `action` instead, its margin moved to that action's default where it stood at its old action's. */
+export function withAction(rule: CollisionRule, action: CollisionAction, defaults: Collisions['default_margins_m']) {
+  const atDefault = rule.margin_m === defaults[rule.action]
+  return { ...rule, action, margin_m: atDefault ? (defaults[action] ?? rule.margin_m) : rule.margin_m }
+}
 
 export function actionLabel(action: CollisionAction): string {
   return ACTIONS.find((offered) => offered.value === action)?.label ?? action
@@ -43,6 +49,8 @@ export function useCollisions({ follow, read = true }: { follow: boolean; read?:
   const [collisions, setCollisions] = useState<Collisions | undefined>(undefined)
   const [error, setError] = useState<unknown>(null)
   const pending = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // The edit waiting on `pending`, sent at once rather than dropped when the page goes before its timer fires.
+  const queued = useRef<Collisions | null>(null)
 
   const reload = useCallback(() => {
     if (!read) return
@@ -66,16 +74,20 @@ export function useCollisions({ follow, read = true }: { follow: boolean; read?:
   )
   useEffect(
     () => () => {
-      if (pending.current !== null) clearTimeout(pending.current)
+      if (pending.current === null || queued.current === null) return
+      clearTimeout(pending.current)
+      void call(client.PUT('/api/v1/collisions', { body: queued.current })).catch(() => undefined)
     },
     []
   )
 
   const edit = useCallback((next: Collisions) => {
     setCollisions(next)
+    queued.current = next
     if (pending.current !== null) clearTimeout(pending.current)
     pending.current = setTimeout(() => {
       pending.current = null
+      queued.current = null
       call(client.PUT('/api/v1/collisions', { body: next })).then(
         () => setError(null),
         (refused: unknown) => setError(refused)
@@ -110,7 +122,7 @@ export function holdOf(near: NearCollision[] | undefined): NearCollision | null 
 
 /** What closes on what: `link_2 ↔ right_finger`, or the link and the keep-out box. */
 export function pairLabel(near: NearCollision): string {
-  if (near.link === null) return 'the collision stop'
+  if (near.link === null) return 'the arms'
   return `${near.link} ↔ ${near.keep_out === null ? near.other_link : `box ${near.keep_out}`}`
 }
 

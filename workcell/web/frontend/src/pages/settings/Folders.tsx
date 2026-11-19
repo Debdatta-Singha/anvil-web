@@ -28,7 +28,7 @@ export function Folders() {
         preference="episodes_root"
         saved={saved?.episodes_root}
         onSaved={preferences.reload}
-        about="Where each episode is recorded, a folder per session. Teleop and Data list what is in this folder: episodes already in the old one stay there."
+        about="Where each episode is recorded, a folder per session. Control and Data list what is in this folder: episodes already in the old one stay there."
       />
       {experimental.lerobot_export && (
         <Folder
@@ -37,7 +37,7 @@ export function Folders() {
           preference="lerobot_exports_root"
           saved={saved?.lerobot_exports_root}
           onSaved={preferences.reload}
-          about="Where the LeRobot datasets exported on the machine go, a folder each. Data lists what is in this folder."
+          about="Where the LeRobot datasets exported on the robot’s computer go, a folder each. Data lists what is in this folder."
         />
       )}
       <ErrorNote error={preferences.error} />

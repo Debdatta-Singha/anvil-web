@@ -144,17 +144,27 @@ function TryIt({ glance, controller }: { glance: Glance; controller: RemoteContr
 
 const round = (value: number) => Math.round(value * 1000) / 1000
 
-/** A command for `controller` that leaves the arms where they are: every arm held, or the joints where they stand. */
+/**
+ * A command for `controller` that leaves the arms where they are: every arm held, or the joints where they stand, and
+ * each gripper at the opening it has now.
+ */
 function example(glance: Glance, controller: RemoteController): unknown {
-  const arms = glance.saved?.robot.arms.filter((arm) => arm.role === 'follower') ?? []
+  // Each follower by its place among the workcell's arms, the order the robot's tool poses come in.
+  const followers = (glance.saved?.robot.arms ?? []).flatMap((arm, index) => (arm.role === 'follower' ? [index] : []))
+  const grip = (index: number) => round(glance.robot?.tcp[index]?.grip_m ?? 0.02)
   const q = (glance.state?.q ?? []).map(round)
-  const grips = arms.map(() => ({ opening_m: 0.02 }))
+  const grips = followers.map((index) => ({ opening_m: grip(index) }))
   if (controller === 'joint') return { controller, q_rad: q, grips }
   if (controller === 'joint_trajectory') {
     return { controller, points: [{ time_from_start_ns: 2_000_000_000, q_rad: q }] }
   }
   return {
     controller,
-    arms: arms.map(() => ({ position_m: [0, 0, 0], orientation: [0, 0, 0, 1], grip_m: 0.02, hold: true })),
+    arms: followers.map((index) => ({
+      position_m: [0, 0, 0],
+      orientation: [0, 0, 0, 1],
+      grip_m: grip(index),
+      hold: true,
+    })),
   }
 }

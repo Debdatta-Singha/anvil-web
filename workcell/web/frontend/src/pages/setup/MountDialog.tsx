@@ -235,7 +235,9 @@ export function MountDialog({
                     to both ends and back. Leave room beyond it too.
                   </li>
                   <li>Stay by it, and be careful while it moves.</li>
-                  {arms.length > 1 && <li>The arms go one at a time; clear both before starting.</li>}
+                  {arms.length > 1 && (
+                    <li>The arms go one at a time; clear {arms.length === 2 ? 'both' : 'them all'} before starting.</li>
+                  )}
                 </ol>
               </div>
             </div>

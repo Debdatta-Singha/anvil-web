@@ -1,5 +1,5 @@
-"""An episode read back for the page's Inspect: its measured joints, thinned to what a plot draws, and any camera's
-frame at a time into it.
+"""An episode read back for the page's Inspect: its measured joints, thinned to what a plot draws, where teleop took
+the arms from the policy, and any camera's frame at a time into it.
 
 Each channel's times are its own log times from its first message, since a log time is a stamp moved onto the wall
 clock, the loop's from CLOCK_MONOTONIC and a camera's from its driver's clock, the sim's own in a sim: two channels'
@@ -18,10 +18,11 @@ from mcap.exceptions import McapError
 from mcap.reader import make_reader
 from mcap_protobuf.decoder import DecoderFactory
 
-from .models import ApiError, EpisodeInspection, InspectionActuator
-from .recorder import ARMS_KEY, CAMERA_PREFIX, EPISODE_METADATA, IMAGE_SUFFIX, recorded_cameras
+from .models import ApiError, Driving, EpisodeInspection, InspectionActuator, Intervention
+from .recorder import ARMS_KEY, CAMERA_PREFIX, EPISODE_METADATA, IMAGE_SUFFIX, SOURCE, recorded_cameras
 
 STATE_TOPIC = "/robot/state"
+EVENTS_TOPIC = "/events"
 # Samples an inspection carries at most, evenly spread: a minute at 100 Hz is 6000, a plot 300 px wide draws far fewer.
 INSPECT_SAMPLES = 600
 # A compressed camera's schema, one H.264 access unit per message.
@@ -53,6 +54,8 @@ def _unfinished(path: Path, error: McapError) -> ApiError:
 def _inspect(path: Path, mtime_ns: int) -> EpisodeInspection:  # noqa: ARG001  the cache's key, a rewritten file read again
     t_ns: list[int] = []
     q_rad: list[list[float]] = []
+    # Each `driving` event the web app wrote: its log time, and who it handed the arms to.
+    driving: list[tuple[int, str]] = []
     with path.open("rb") as stream:
         reader = make_reader(stream, decoder_factories=[DecoderFactory()])
         metadata = {record.name: record.metadata for record in reader.iter_metadata()}
@@ -61,18 +64,42 @@ def _inspect(path: Path, mtime_ns: int) -> EpisodeInspection:  # noqa: ARG001  t
             raise ApiError(status_code=422, code="not_an_episode", message=message)
         summary = reader.get_summary()
         topics = [] if summary is None else [channel.topic for channel in summary.channels.values()]
-        for _schema, _channel, message, state in reader.iter_decoded_messages(topics=[STATE_TOPIC]):
-            t_ns.append(message.log_time)
-            q_rad.append(list(state.q))
+        for _schema, channel, message, decoded in reader.iter_decoded_messages(topics=[STATE_TOPIC, EVENTS_TOPIC]):
+            if channel.topic == STATE_TOPIC:
+                t_ns.append(message.log_time)
+                q_rad.append(list(decoded.q))
+            elif decoded.source == SOURCE and decoded.kind == "driving":
+                driving.append((message.log_time, {field.key: field.value for field in decoded.fields}.get("by", "")))
     step = max(1, len(t_ns) // INSPECT_SAMPLES)
     first_ns = t_ns[0] if t_ns else 0
+    duration_s = (t_ns[-1] - first_ns) / 1e9 if t_ns else 0.0
     return EpisodeInspection(
-        duration_s=(t_ns[-1] - first_ns) / 1e9 if t_ns else 0.0,
+        duration_s=duration_s,
         actuators=_actuators(arms=metadata[EPISODE_METADATA].get(ARMS_KEY), count=len(q_rad[0]) if q_rad else 0),
         t_s=[(stamp_ns - first_ns) / 1e9 for stamp_ns in t_ns[::step]],
         q_rad=q_rad[::step],
         cameras=recorded_cameras(topics=topics),
+        interventions=_interventions(driving=driving, first_ns=first_ns, duration_s=duration_s),
     )
+
+
+def _interventions(driving: list[tuple[int, str]], first_ns: int, duration_s: float) -> list[Intervention]:
+    """Each span teleop had the arms after taking them from the policy, from `driving`, the episode's `driving` events
+    as log times and who each handed the arms to; the first says who had them as it opened, so it starts none."""
+    interventions = []
+    taken_s = None
+    driving_by = None
+    for log_ns, by in driving:
+        t_s = min(max((log_ns - first_ns) / 1e9, 0.0), duration_s)
+        if by == Driving.TELEOP and driving_by == Driving.POLICY:
+            taken_s = t_s
+        elif by == Driving.POLICY and taken_s is not None:
+            interventions.append(Intervention(start_s=taken_s, end_s=t_s))
+            taken_s = None
+        driving_by = by
+    if taken_s is not None:
+        interventions.append(Intervention(start_s=taken_s, end_s=duration_s))
+    return interventions
 
 
 def first_tick_ns(path: Path) -> int | None:
@@ -111,7 +138,7 @@ def _frame(path: Path, camera: str, t_s: float) -> bytes:
         reader = make_reader(stream, decoder_factories=[DecoderFactory()])
         first = next(reader.iter_decoded_messages(topics=[topic]), None)
         if first is None:
-            message = f"the episode {path} recorded no {camera} camera; Inspect's cameras are the ones it recorded"
+            message = f"episode #{path.stem} recorded no {camera} camera; Inspect's cameras are the ones it recorded"
             raise ApiError(status_code=404, code="no_camera", message=message)
         start_ns = first[2].log_time + max(0, round(t_s * 1e9))
         found = next(reader.iter_decoded_messages(topics=[topic], start_time=start_ns), None)
@@ -144,7 +171,7 @@ def _decoded(units: list[bytes]) -> bytes:
     decoded = subprocess.run(command, input=b"".join(units), capture_output=True, check=False)  # noqa: S603
     if decoded.returncode == NICE_NOT_FOUND:
         message = (
-            "the episode is compressed, and ffmpeg is not on PATH to decode it: Settings, Compression sets it up, as"
+            "the episode is compressed, and ffmpeg is not on PATH to decode it: Settings › Compression sets it up, as"
             " does `anvil-robotics setup-ffmpeg`"
         )
         raise ApiError(status_code=503, code="no_ffmpeg", message=message)

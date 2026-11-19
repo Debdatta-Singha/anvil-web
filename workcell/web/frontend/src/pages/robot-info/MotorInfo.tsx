@@ -153,8 +153,8 @@ export function MotorInfo({
       {sim ? null : error !== null && error !== undefined ? (
         unavailable ? (
           <p className="text-[15px] text-ink-2">
-            The robot is active and has the bus. Deactivate it to read this motor; what is read is kept while the robot
-            runs.
+            The robot is active and holds the CAN interface. Deactivate it to read this motor; what is read is kept
+            while the robot runs.
           </p>
         ) : (
           <ErrorNote error={error} />

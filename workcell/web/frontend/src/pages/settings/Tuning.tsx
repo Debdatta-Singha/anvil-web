@@ -21,7 +21,7 @@ import {
   type TuningField,
   GRIPPER_FIELDS,
 } from '@/api/tuning'
-import type { WorkcellWire } from '@/api/workcell'
+import { updateWorkcell, type WorkcellWire } from '@/api/workcell'
 import { ErrorNote } from '@/components/ErrorNote'
 import { Button } from '@/components/ui/Button'
 import { Card, CardLabel } from '@/components/ui/Card'
@@ -31,6 +31,7 @@ import { useAction } from '@/lib/useAction'
 import { cn } from '@/lib/utils'
 
 import { armLabel } from '../robot-info/data'
+import { NoWorkcell } from './NoWorkcell'
 import { NumberField } from './NumberField'
 import { Profiles } from './Profiles'
 import { jointLabel } from '@/pages/control/glance'
@@ -42,7 +43,7 @@ function isLive(robot: RobotStatus | undefined): boolean {
 
 // What the IK rest posture is, said behind the info dot beside its column.
 const REST_HELP =
-  'The posture IK leans each arm toward once the gripper is placed. It matters on a 7-joint arm, whose elbow can swing; a 6-joint arm has no such freedom. While the clutch is held, the arm settles onto it within a second.'
+  "The posture IK leans each arm toward once the gripper is placed: where its elbow swings. While the clutch is held, the arm leans toward it within a second, as far as the gripper's pose allows."
 
 const JOINT_GROUPS: {
   label: string
@@ -175,7 +176,7 @@ export function Tuning({
   }
 
   if (saved === null) {
-    return <Empty title="No workcell chosen yet" line="Pick the robot and how you control it under Setup." />
+    return <NoWorkcell />
   }
 
   return (
@@ -227,10 +228,10 @@ export function Tuning({
                   saved &&
                   draft &&
                   action.run('save', async () => {
-                    await call(client.PUT('/api/v1/workcell', { body: savedWith(saved, controller, draft) }))
+                    await updateWorkcell((now) => savedWith(now, controller, draft))
                     setDraft(null)
                     setSavedNote(
-                      `Saved: the next Activate starts ${controllerLabel(controller).toLowerCase()} with these.`
+                      `Saved: the next Activate starts the ${controllerLabel(controller).toLowerCase()} controller with these.`
                     )
                     onSaved()
                   })
@@ -293,7 +294,7 @@ export function Tuning({
                       })
                     )
                     setSavedNote(
-                      `Saved: the next Activate starts ${controllerLabel(controller).toLowerCase()} with these.`
+                      `Saved: the next Activate starts the ${controllerLabel(controller).toLowerCase()} controller with these.`
                     )
                     onSaved()
                   })
@@ -322,6 +323,7 @@ export function Tuning({
       </Card>
       {controller !== null && (
         <Profiles
+          key={controller}
           controller={controller}
           live={live}
           blocked={
@@ -345,6 +347,7 @@ export function Tuning({
               key={armIndex}
               title={saved ? armLabel(saved, saved.robot.arms[armIndex]?.name ?? '') : `Arm ${armIndex + 1}`}
               arm={arm}
+              leader={saved?.robot.arms[armIndex]?.role === 'leader'}
               before={current?.[armIndex] ?? null}
               names={jointNames(saved, armIndex, arm.joints.length)}
               tops={topSpeeds(saved, armIndex, arm.joints.length)}
@@ -364,6 +367,7 @@ const MOTOR_GAINS = new Set(['kp', 'kd'])
 function ArmCard({
   title,
   arm,
+  leader,
   before,
   names,
   tops,
@@ -372,6 +376,8 @@ function ArmCard({
 }: {
   title: string
   arm: ArmTuning
+  /** A leader arm, whose handle is held by hand: no tool frame to speed, no gripper to tune. */
+  leader: boolean
   before: ArmTuning | null
   names: string[]
   tops: (number | undefined)[]
@@ -379,8 +385,10 @@ function ArmCard({
   onEdit: (field: TuningField, value: number) => void
 }) {
   const changed = (field: TuningField) => before !== null && readField(before, field) !== readField(arm, field)
-  // The IK group only where the controller solves IK.
-  const groups = JOINT_GROUPS.filter((group) => group.label !== 'IK' || arm.rest_deg !== undefined)
+  // The IK group only where the controller solves IK for an arm with a joint to spare, whose elbow can swing.
+  const groups = JOINT_GROUPS.filter(
+    (group) => group.label !== 'IK' || (arm.rest_deg !== undefined && arm.joints.length > 6)
+  )
   const columns = groups.flatMap((group) => group.columns)
   const gripperField = (entry: (typeof GRIPPER_FIELDS)[number]) => {
     const field: TuningField = { gripper: entry.key }
@@ -481,25 +489,27 @@ function ArmCard({
           ))}
         </tbody>
       </table>
-      <label className="flex items-center justify-between gap-3 border-t border-line pt-3">
-        <span className="flex flex-col gap-0.5">
-          <span className="text-[13px] font-semibold text-ink">
-            Tool frame max speed <span className="font-normal text-muted">m/s</span>
+      {!leader && (
+        <label className="flex items-center justify-between gap-3 border-t border-line pt-3">
+          <span className="flex flex-col gap-0.5">
+            <span className="text-[13px] font-semibold text-ink">
+              Tool frame max speed <span className="font-normal text-muted">m/s</span>
+            </span>
+            <span className="text-[11px] leading-4 text-subtle">
+              The fastest the gripper&rsquo;s tool frame moves, however the joints get it there.
+            </span>
           </span>
-          <span className="text-[11px] leading-4 text-subtle">
-            The fastest the gripper&rsquo;s tool frame moves, however the joints get it there.
-          </span>
-        </span>
-        <NumberField
-          label="Tool frame max speed"
-          className="w-28 shrink-0"
-          value={readField(arm, { speed: 'tcp_max_mps' })}
-          changed={changed({ speed: 'tcp_max_mps' })}
-          disabled={!editable}
-          onCommit={(value) => onEdit({ speed: 'tcp_max_mps' }, value)}
-        />
-      </label>
-      {arm.gripper !== null && (
+          <NumberField
+            label="Tool frame max speed"
+            className="w-28 shrink-0"
+            value={readField(arm, { speed: 'tcp_max_mps' })}
+            changed={changed({ speed: 'tcp_max_mps' })}
+            disabled={!editable}
+            onCommit={(value) => onEdit({ speed: 'tcp_max_mps' }, value)}
+          />
+        </label>
+      )}
+      {!leader && arm.gripper !== null && (
         <div className="flex flex-col gap-2 border-t border-line pt-3">
           <span className="text-[13px] font-semibold text-ink">Gripper</span>
           <div className="grid grid-cols-2 gap-x-3 gap-y-2.5 sm:grid-cols-4">
@@ -519,15 +529,6 @@ function ArmCard({
           </div>
         </div>
       )}
-    </Card>
-  )
-}
-
-export function Empty({ title, line }: { title: string; line: string }) {
-  return (
-    <Card className="items-center gap-2 py-10 text-center">
-      <span className="text-xl font-semibold">{title}</span>
-      <span className="max-w-110 text-[15px] text-muted">{line}</span>
     </Card>
   )
 }

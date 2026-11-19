@@ -8,7 +8,7 @@ import { cn } from '@/lib/utils'
 
 import { jointLabel, type Glance } from '../control/glance'
 import { armLabel, slaveIdOf } from './data'
-import { celsius, degrees, fixed, newtonMeters } from './format'
+import { celsius, degrees, fixed, millimeters, newtonMeters } from './format'
 import { HealthPill } from './HealthPill'
 import { MotorInfo } from './MotorInfo'
 
@@ -20,9 +20,15 @@ const DOTS: Record<Health, string> = {
   unreachable: 'bg-bad',
 }
 
+/** An actuator's position as an operator reads it: a gripper's jaw opening, any other joint's angle. */
+function position(state: StateData | undefined, actuator: number): string {
+  const grip_m = state?.grip_m[actuator]
+  return grip_m == null ? degrees(state?.q[actuator]) : millimeters(grip_m)
+}
+
 /**
- * The motors beside the robot view, by arm: each one's health, angle and, on the hardware, its rotor's temperature, as
- * the loop reads them. A tap selects it in the view and opens its details.
+ * The motors beside the robot view, by arm: each one's health, position and, on the hardware, its rotor's temperature,
+ * as the loop reads them. A tap selects it in the view and opens its details.
  */
 export function MotorList({
   glance,
@@ -30,22 +36,30 @@ export function MotorList({
   health,
   selected,
   onSelect,
+  replaying,
 }: {
   glance: Glance
   state: StateData | undefined
   health: Map<number, Health>
+  replaying: boolean
   selected: number | null
   onSelect: (actuator: number) => void
 }) {
   const { motors, saved, robot } = glance
   // The sim's motors have no temperature to read.
-  const temps = robot?.sim !== true
+  const temps = robot?.sim === false
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2 rounded-md border border-line px-3.5 py-3">
       <span className="flex items-baseline justify-between gap-2 text-xs font-semibold text-muted">
         Motors
         <span className="font-normal">
-          {state === undefined ? 'Read once the robot is active' : isLive(robot) ? 'Live' : 'Last reading'}
+          {state === undefined
+            ? 'Read once the robot is active'
+            : replaying
+              ? 'Replay'
+              : isLive(robot)
+                ? 'Live'
+                : 'Last reading'}
         </span>
       </span>
       <div className="-mx-1.5 flex min-h-0 flex-col gap-2.5 overflow-y-auto">
@@ -67,11 +81,13 @@ export function MotorList({
                   <span className={cn('size-2 shrink-0 rounded-full', DOTS[health.get(motor.actuator) ?? 'off'])} />
                   <span className="min-w-0 flex-1 truncate">{jointLabel(motor.joint)}</span>
                   <span className="w-16 text-right font-mono text-xs text-ink-2">
-                    {degrees(state?.q[motor.actuator])}
+                    {health.get(motor.actuator) === 'unreachable' ? '—' : position(state, motor.actuator)}
                   </span>
                   {temps && (
                     <span className="w-11 text-right font-mono text-xs text-muted">
-                      {celsius(state?.temp_rotor_c[motor.actuator])}
+                      {health.get(motor.actuator) === 'unreachable'
+                        ? '—'
+                        : celsius(state?.temp_rotor_c[motor.actuator])}
                     </span>
                   )}
                 </button>
@@ -129,6 +145,7 @@ function Reading({
 }) {
   const { actuator } = motor
   const slaveId = slaveIdOf(saved, motor.arm, motor.joint)
+  const gripper = motor.joint === 'gripper'
   return (
     <section className="flex flex-col gap-2">
       <div className="flex items-center justify-between gap-3">
@@ -139,7 +156,8 @@ function Reading({
         <Field label="CAN ID">
           {slaveId === undefined ? '—' : `0x${slaveId.toString(16).padStart(2, '0').toUpperCase()}`}
         </Field>
-        <Field label="Position">{degrees(state?.q[actuator])}</Field>
+        <Field label={gripper ? 'Opening' : 'Position'}>{position(state, actuator)}</Field>
+        {gripper && <Field label="Motor angle">{degrees(state?.q[actuator])}</Field>}
         <Field label="Velocity">
           {state === undefined ? '—' : `${fixed(state.qd[actuator], 0, 180 / Math.PI)} °/s`}
         </Field>

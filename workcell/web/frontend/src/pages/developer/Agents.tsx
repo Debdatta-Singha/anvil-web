@@ -146,7 +146,7 @@ function NewProject({ onCreated }: { onCreated: (path: string) => void }) {
   return (
     <div className="flex flex-col gap-2">
       <p className="text-sm text-muted">
-        Optionally, a new project on this machine: a uv project in{' '}
+        Optionally, a new project on the robot&apos;s computer: a uv project in{' '}
         <span className="font-mono break-all">{projectsRoot ?? 'the projects folder'}</span>{' '}
         <button
           type="button"
@@ -266,9 +266,9 @@ export function Agents() {
       <div className="flex flex-col gap-2">
         <h1 className="text-3xl font-bold tracking-[-0.03em]">Build with a coding agent</h1>
         <p className="max-w-3xl text-[15px] text-muted">
-          The <code className="font-mono text-ink">anvil</code> MCP server, served by this machine, gives an agent the
-          Python SDK&apos;s docs for the version installed here and the tools to drive this machine&apos;s robot. Set it
-          up once, then use it for either.
+          The <code className="font-mono text-ink">anvil</code> MCP server, served by the robot&apos;s computer, gives
+          an agent the Python SDK&apos;s docs for the version installed here and the tools to drive its robot. Set it up
+          once, then use it for either.
         </p>
       </div>
 
@@ -282,7 +282,7 @@ export function Agents() {
               {
                 id: 'box',
                 icon: <Monitor className="size-4.5 shrink-0" />,
-                name: 'This machine',
+                name: 'The robot’s computer',
                 detail: `localhost:${port}`,
               },
               {
@@ -291,7 +291,7 @@ export function Agents() {
                 name: 'Another computer',
                 detail:
                   network === null ? (
-                    'This machine is on no network'
+                    'The robot’s computer is on no network'
                   ) : (
                     <span className="flex items-center gap-1">
                       on{' '}
@@ -305,7 +305,7 @@ export function Agents() {
           />
           {away && (
             <p className="text-sm text-muted">
-              The computer has to be on the same network as this machine to reach it.
+              The computer has to be on the same network as the robot&apos;s computer to reach it.
             </p>
           )}
         </Step>
@@ -341,10 +341,10 @@ export function Agents() {
             <Path
               icon={<Code2 className="size-5" />}
               title="Write code"
-              about="It writes Python on the anvil SDK, reading the docs from this machine. The script brings the arms up itself, so deactivate them here first."
+              about="It writes Python on the anvil SDK, reading the docs from the robot’s computer. The script brings the arms up itself, so deactivate them here first."
               note={
                 away
-                  ? 'The SDK runs on this machine only: the agent writes the code there, and you run it here.'
+                  ? 'The SDK runs on the robot’s computer only: the agent writes the code there, and you run it here.'
                   : undefined
               }
               start={`${project === null ? '' : `cd ${project} && `}${agent.prompt} "${CODE_PROMPT}"`}

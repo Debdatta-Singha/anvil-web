@@ -12,7 +12,7 @@ import { cn } from '@/lib/utils'
 import { useLoaded } from '../robot-info/data'
 import { FramePicker } from '../robot-info/FramePicker'
 import { frustumCameras, OVERLAYS, type Overlay } from '../robot-info/layers'
-import { TINT_LABELS, type Tint } from '../robot-info/tint'
+import { TINT_LABELS, tintsOffered, type Tint } from '../robot-info/tint'
 
 const loadPreferences = () => call(client.GET('/api/v1/preferences'))
 
@@ -46,7 +46,8 @@ export function View3d() {
   const action = useAction()
   const tint = preferences.value?.view_tint ?? 'off'
   const frustums = preferences.value?.view_frustums ?? {}
-  const cameras = frustumCameras(useHealth().glance.saved)
+  const { glance } = useHealth()
+  const cameras = frustumCameras(glance.saved)
   const replay = preferences.value?.view_episode_replay_3d ?? true
   const { reload } = preferences
   const set = useCallback(
@@ -79,7 +80,7 @@ export function View3d() {
         </div>
         <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
           <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Tint links by">
-            {(Object.keys(TINT_LABELS) as Tint[]).map((option) => (
+            {tintsOffered(glance.robot?.sim === true, tint).map((option) => (
               <button
                 key={option}
                 type="button"

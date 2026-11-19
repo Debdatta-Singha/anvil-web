@@ -2,6 +2,10 @@ extend = "../../../ruff.toml"
 # The package is first-party to its tests.
 src = ["."]
 
+[lint]
+# A message naming a place on the page does it as the page's breadcrumbs do: `Settings › Safety`.
+allowed-confusables = ["›"]
+
 [lint.per-file-ignores]
 # A test's expected value is the test; naming each one would say it twice.
 "tests/*" = ["S101", "PLR2004", "INP001"]

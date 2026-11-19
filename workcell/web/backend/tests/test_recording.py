@@ -8,6 +8,7 @@ from pathlib import Path
 
 import anvil
 import anvil.apps
+import anvil.recorder
 import anvil.workcell
 import pytest
 from anvil.camera import Mode
@@ -83,7 +84,7 @@ def test_a_camera_that_will_not_open_is_left_out(client: TestClient) -> None:
     ]
     workcell.save(path=config.WORKCELL_PATH)
     errors = {camera["name"]: camera["error"] for camera in _opened(client=client, names=CAMERA_LINKS[:1])}
-    assert errors["no_such_cam"].startswith("did not open: "), errors
+    assert errors["no_such_cam"].startswith("the workcell's no_such_cam camera did not open: "), errors
     assert client.post(ROBOT).status_code == 200
 
     # The robot the sim stood for its cameras is the one that came up and went down, so they watched it throughout.
@@ -291,7 +292,7 @@ def _check_listed(client: TestClient, episode: Path, messages_written: int) -> N
     assert listed[0]["message_count"] == messages_written, "the file's own count is what the recorder said it wrote"
     assert listed[0]["cameras"] == sorted(CAMERA_LINKS)
     assert listed[0]["topic_count"] > len(CAMERA_LINKS), listed
-    assert (listed[0]["outcome"], listed[0]["note"]) == ("failure", NOTE)
+    assert (listed[0]["outcome"], listed[0]["note"], listed[0]["relabeled"]) == ("failure", NOTE, False)
     assert listed[0]["duration_s"] > RECORD_S / 2, listed
     recorded_s = datetime.fromisoformat(listed[0]["recorded_at"]).timestamp()
     assert 0 < time.time() - recorded_s < HOMING_TIMEOUT_S, "recorded at, by the wall clock, a moment ago"
@@ -335,7 +336,7 @@ def _check_annotated(client: TestClient, episode_url: str) -> list[dict]:
     assert relabeled.status_code == 200, relabeled.text
     assert (relabeled.json()["outcome"], relabeled.json()["note"]) == ("success", None)
     [listed] = client.get("/api/v1/episodes").json()
-    assert (listed["outcome"], listed["note"]) == ("success", None)
+    assert (listed["outcome"], listed["note"], listed["relabeled"]) == ("success", None, True)
     return said
 
 
@@ -409,11 +410,12 @@ def _frame_header(camera_socket: WebSocketTestSession) -> dict:
 @pytest.mark.usefixtures("client")
 def test_a_driver_request_that_raises_leaves_the_requests_served(monkeypatch: pytest.MonkeyPatch) -> None:
     """A headset's record_stop that `anvil` refuses, or that fails some other way, is said, and the next request is
-    still served."""
-    asked: list[bool] = []
+    still served, each stopping the episode with the outcome its button carries."""
+    asked: list[anvil.recorder.Outcome] = []
 
-    def refuse(discard: bool) -> None:
-        asked.append(discard)
+    def refuse(discard: bool, outcome: anvil.recorder.Outcome) -> None:
+        assert not discard
+        asked.append(outcome)
         if len(asked) == 1:
             message = "the disk is full"
             raise OSError(message)
@@ -422,11 +424,12 @@ def test_a_driver_request_that_raises_leaves_the_requests_served(monkeypatch: py
 
     monkeypatch.setattr(app.recording, "stop", refuse)
     app.robot.requests.put("record_stop")
-    app.robot.requests.put("record_stop")
+    app.robot.requests.put("record_stop:success")
     deadline_s = time.monotonic() + HOMING_TIMEOUT_S
     while len(asked) < 2:
         assert time.monotonic() < deadline_s, f"{len(asked)} of the 2 requests were served"
         time.sleep(POLL_S)
+    assert asked == [anvil.recorder.Outcome.UNLABELED, anvil.recorder.Outcome.SUCCESS]
 
 
 def test_an_episodes_frames_good_is_its_worst_cameras_and_a_link_never_sent_is_unknown() -> None:

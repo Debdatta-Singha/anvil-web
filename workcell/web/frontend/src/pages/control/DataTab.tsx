@@ -1,14 +1,23 @@
-import { Download, Eye, Maximize2 } from 'lucide-react'
+import { Download, Eye, Maximize2, Search } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 
 import { call, client, type Schemas } from '@/api/client'
-import { episodeLabel, episodeMcapPath, episodeOfPath, episodesText, savedEpisodes, sizeText } from '@/api/teleop'
+import {
+  episodeLabel,
+  episodeMcapPath,
+  episodeOfPath,
+  episodesText,
+  NO_SESSIONS,
+  savedEpisodes,
+  sizeText,
+} from '@/api/teleop'
 import traceUrl from '@/assets/animations/openyam-trace-3d.json?url'
 import { Animation } from '@/components/Animation'
 import { ErrorNote } from '@/components/ErrorNote'
 import { Button, buttonVariants } from '@/components/ui/Button'
 import { Dialog } from '@/components/ui/Dialog'
+import { Select } from '@/components/ui/Select'
 import { FullscreenToggle } from '@/components/Fullscreen'
 import { cn } from '@/lib/utils'
 
@@ -17,27 +26,47 @@ import { CompressEpisode } from './CompressEpisode'
 import { DeleteEpisode } from './DeleteEpisode'
 import { DownloadEpisodes } from './DownloadEpisodes'
 import { EpisodeOutcome } from './EpisodeOutcome'
+import { shownEpisodes, type EpisodeSort, type OutcomeFilter } from './episodeOrder'
 import { EpisodeSummary } from './EpisodeSummary'
 import { ExportLeRobot } from './ExportLeRobot'
 import type { Glance } from './glance'
 import { inspectPath } from './inspection'
 import { Peek } from './Peek'
 import { OwnData } from './OwnData'
-import { modifiedText } from './time'
+import { DeleteSession, RenameSession } from './SessionActions'
+import { whenText } from './time'
 
 const loadPreferences = () => call(client.GET('/api/v1/preferences'))
 const loadDisk = () => call(client.GET('/api/v1/episodes/disk'))
 
+const SORTS: { value: EpisodeSort; label: string }[] = [
+  { value: 'newest', label: 'Newest first' },
+  { value: 'oldest', label: 'Oldest first' },
+  { value: 'longest', label: 'Longest first' },
+  { value: 'shortest', label: 'Shortest first' },
+  { value: 'outcome', label: 'By outcome' },
+]
+const OUTCOME_FILTERS: { value: OutcomeFilter; label: string }[] = [
+  { value: 'all', label: 'All' },
+  { value: 'success', label: 'Success' },
+  { value: 'failure', label: 'Failure' },
+  { value: 'unlabeled', label: 'Unlabeled' },
+]
+
 /**
- * Data: every session on the box, and the chosen one's episodes, newest first, each with what its file holds, where
- * its camera video stands, how it went, and its Peek, Inspect, Download, Compress and Delete; whether auto-compress is on;
- * a Download, and with its experimental feature on an export to LeRobot, of any pick of sessions and episodes; and how a
- * program logs its own data into every episode. The session is in the address, the pinned one when it names none.
+ * Data: every session on the box, renamed or deleted from its header, and the chosen one's episodes, newest first or as
+ * sorted and filtered, each with what its file holds, where its camera video stands, how it went, and its Peek,
+ * Inspect, Download, Compress and Delete; whether auto-compress is on; a Download, and with its experimental feature on
+ * an export to LeRobot, of any pick of sessions and episodes; and how a program logs its own data into every episode.
+ * The session is in the address, the pinned one when it names none.
  */
 export function DataTab({ glance }: { glance: Glance }) {
   const { sessions, recording } = glance
   const [params, setParams] = useSearchParams()
   const [chosenEpisode, setPeeked] = useState<Schemas['Episode'] | null>(null)
+  const [sort, setSort] = useState<EpisodeSort>('newest')
+  const [outcome, setOutcome] = useState<OutcomeFilter>('all')
+  const [text, setText] = useState('')
   // As the list last read it, so a relabel made in Peek shows there.
   const peeked =
     chosenEpisode &&
@@ -56,9 +85,10 @@ export function DataTab({ glance }: { glance: Glance }) {
     recording?.recording === true && recording.session === chosen?.name ? episodeOfPath(recording.path) : null
   // Every episode but the one being recorded, which is not finished, for what is picked from them.
   const pickable = savedEpisodes(sessions.episodes, recording)
-  const episodes = sessions.episodes
-    .filter((episode) => episode.session === chosen?.name && episode.index !== recordingIndex)
-    .sort((a, b) => b.index - a.index)
+  const saved = sessions.episodes.filter(
+    (episode) => episode.session === chosen?.name && episode.index !== recordingIndex
+  )
+  const episodes = shownEpisodes(saved, sort, outcome, text)
 
   return (
     <section className="flex min-h-[560px] min-w-0 flex-1 flex-col overflow-hidden rounded-lg bg-card md:flex-row lg:min-h-0">
@@ -81,7 +111,7 @@ export function DataTab({ glance }: { glance: Glance }) {
             aria-current={session.name === chosen?.name ? 'true' : undefined}
             onClick={() => setParams({ session: session.name }, { replace: true })}
             className={cn(
-              'flex min-h-11 cursor-pointer flex-col items-start gap-0.5 rounded-[10px] px-3 py-2 text-left',
+              'flex min-h-11 shrink-0 cursor-pointer flex-col items-start gap-0.5 rounded-[10px] px-3 py-2 text-left',
               session.name === chosen?.name ? 'bg-ink text-white' : 'hover:bg-surface'
             )}
           >
@@ -90,38 +120,74 @@ export function DataTab({ glance }: { glance: Glance }) {
               {session.pinned && <PinnedBadge />}
             </span>
             <span className={cn('text-xs', session.name === chosen?.name ? 'text-white/70' : 'text-muted')}>
-              {episodesText(session.episodes)} · {modifiedText(session.modified_at)}
+              {episodesText(session.episodes)} · {whenText(session.modified_at)}
             </span>
           </button>
         ))}
         {sessions.sessions !== null && listed.length === 0 && (
-          <span className="px-1 text-sm text-muted">No sessions yet: recording makes one.</span>
+          <span className="px-1 text-sm text-muted">{NO_SESSIONS}</span>
         )}
-        <div className="mt-auto flex flex-col items-start gap-3 pt-3">
+        <div className="mt-auto flex shrink-0 flex-col items-start gap-3 pt-3">
           <OwnData />
           {disk.value && <DiskSpace disk={disk.value} />}
         </div>
       </nav>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {chosen && (
-          <div className="flex shrink-0 flex-col gap-1 border-b border-line px-4 py-3">
-            <span className="flex items-center gap-2">
-              <span className="truncate text-lg font-semibold">{chosen.name}</span>
-              {chosen.pinned && <PinnedBadge />}
-            </span>
-            <span className="flex flex-wrap gap-x-4 gap-y-0.5 text-sm">
-              <Said label="Task" value={chosen.task} />
-              <Said label="Operator" value={chosen.operator} />
-              <Said label="Episodes" value={String(chosen.episodes)} />
-              {preferences.value && (
-                <span className="flex gap-1.5">
-                  <span className="text-muted">Auto-compress</span>
-                  <span>{preferences.value.auto_compress ? 'on' : 'off'}</span>
-                  <Link to="/settings?tab=compression" className="font-medium text-muted underline">
-                    Change
-                  </Link>
-                </span>
-              )}
+          <div className="flex shrink-0 items-center gap-3 border-b border-line px-4 py-3">
+            <div className="flex min-w-0 flex-1 flex-col gap-1">
+              <span className="flex items-center gap-2">
+                <span className="truncate text-lg font-semibold">{chosen.name}</span>
+                {chosen.pinned && <PinnedBadge />}
+              </span>
+              <span className="flex flex-wrap gap-x-4 gap-y-0.5 text-sm">
+                <Said label="Task" value={chosen.task} />
+                <Said label="Operator" value={chosen.operator} />
+                <Said label="Episodes" value={String(chosen.episodes)} />
+                {preferences.value && (
+                  <span className="flex gap-1.5">
+                    <span className="text-muted">Auto-compress</span>
+                    <span>{preferences.value.auto_compress ? 'on' : 'off'}</span>
+                    <Link to="/settings?tab=compression" className="font-medium text-muted underline">
+                      Change
+                    </Link>
+                  </span>
+                )}
+              </span>
+            </div>
+            <RenameSession session={chosen} onRenamed={(name) => setParams({ session: name }, { replace: true })} />
+            <DeleteSession
+              session={chosen}
+              recording={recordingIndex !== null}
+              onDeleted={() => setParams({}, { replace: true })}
+            />
+          </div>
+        )}
+        {chosen && saved.length > 0 && (
+          <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-3 py-2">
+            <Select value={sort} options={SORTS} onChange={setSort} label="Sort" size="sm" className="w-44" />
+            <Select
+              value={outcome}
+              options={OUTCOME_FILTERS}
+              onChange={setOutcome}
+              label="Outcome"
+              prefix="Outcome"
+              size="sm"
+              className="w-44"
+            />
+            <label className="flex h-9 min-w-40 flex-1 items-center gap-2 rounded-sm border border-line-strong bg-card px-3 text-sm focus-within:border-ink">
+              <Search className="size-4 shrink-0 text-muted" />
+              <input
+                type="search"
+                value={text}
+                onChange={(event) => setText(event.target.value)}
+                placeholder="Search notes and annotations"
+                aria-label="Search notes and annotations"
+                className="min-w-0 flex-1 bg-transparent outline-none"
+              />
+            </label>
+            <span className="text-xs text-muted">
+              {episodes.length === saved.length ? episodesText(saved.length) : `${episodes.length} of ${saved.length}`}
             </span>
           </div>
         )}
@@ -142,7 +208,12 @@ export function DataTab({ glance }: { glance: Glance }) {
               onChanged={sessions.reload}
             />
           ))}
-          {chosen && episodes.length === 0 && recordingIndex === null && (
+          {chosen && saved.length > 0 && episodes.length === 0 && (
+            <li className="flex flex-1 items-center justify-center text-sm text-muted">
+              No episode of {chosen.name} matches.
+            </li>
+          )}
+          {chosen && saved.length === 0 && recordingIndex === null && (
             <li className="flex flex-1 flex-col items-center justify-center gap-1 text-sm text-muted">
               {/* An OpenYAM drawing a figure eight in the air, waiting on the first episode. */}
               <Animation src={traceUrl} loops={3} className="h-32 w-40" />
@@ -219,13 +290,7 @@ function EpisodeItem({
 }) {
   const label = episodeLabel(episode.index)
   // A file cut off before its summary says no recording time; when it was last written is the nearest there is.
-  const recordedAt = new Date(episode.recorded_at ?? episode.modified_at).toLocaleString([], {
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  })
+  const recordedAt = whenText(episode.recorded_at ?? episode.modified_at)
   const held = [
     episode.message_count === null ? null : `${episode.message_count.toLocaleString()} messages`,
     episode.topic_count === null ? null : `${episode.topic_count} topics`,

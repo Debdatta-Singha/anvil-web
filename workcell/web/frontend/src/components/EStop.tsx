@@ -4,6 +4,8 @@ import { useState } from 'react'
 import { call, client } from '@/api/client'
 import { useRobot } from '@/api/robot'
 import { stream } from '@/api/stream'
+import { Button } from '@/components/ui/Button'
+import { Dialog, DialogClose, DialogContent } from '@/components/ui/Dialog'
 import { Spinner } from '@/components/ui/Spinner'
 import { notify } from '@/health/notifications'
 import { cn } from '@/lib/utils'
@@ -39,24 +41,7 @@ export function EStop({ className }: { className?: string }) {
       setPending(false)
     }
   }
-  if (frozen) {
-    return (
-      <button
-        type="button"
-        onClick={() => void press()}
-        disabled={pending}
-        title={error ?? 'Hands the robot back holding where the arms stopped; then Return to home pose or Deactivate'}
-        data-estop
-        className={cn(
-          'pointer-events-auto relative z-60 flex h-11 w-30 shrink-0 cursor-pointer items-center justify-center gap-2 rounded-sm border-2 border-bad bg-card px-3.5 text-sm font-bold text-bad-ink hover:bg-bad-bg disabled:opacity-50',
-          className
-        )}
-      >
-        {pending ? <Spinner className="size-4" /> : <Play className="size-4" />}
-        Release
-      </button>
-    )
-  }
+  if (frozen) return <Release pending={pending} error={error} release={press} className={className} />
   return (
     <button
       type="button"
@@ -76,5 +61,63 @@ export function EStop({ className }: { className?: string }) {
       {pending ? <Spinner className="size-4" /> : <OctagonX className="size-4.5" />}
       E-stop
     </button>
+  )
+}
+
+/**
+ * Release, in the e-stop's place, which asks first in the middle of the screen: a second press of the E-stop lands
+ * here and releases nothing. Its own component, so a question left open goes with it once the robot is not frozen.
+ */
+function Release({
+  pending,
+  error,
+  release,
+  className,
+}: {
+  pending: boolean
+  error: string | null
+  release: () => Promise<void>
+  className?: string
+}) {
+  const [confirming, setConfirming] = useState(false)
+  return (
+    <Dialog open={confirming} onOpenChange={setConfirming}>
+      <button
+        type="button"
+        onClick={() => setConfirming(true)}
+        disabled={pending}
+        title={error ?? 'Hands the robot back holding where the arms stopped, once confirmed'}
+        data-estop
+        className={cn(
+          'pointer-events-auto relative z-60 flex h-11 w-30 shrink-0 cursor-pointer items-center justify-center gap-2 rounded-sm border-2 border-bad bg-card px-3.5 text-sm font-bold text-bad-ink hover:bg-bad-bg disabled:opacity-50',
+          className
+        )}
+      >
+        {pending ? <Spinner className="size-4" /> : <Play className="size-4" />}
+        Release
+      </button>
+      <DialogContent
+        title="Release the e-stop?"
+        description="The robot goes active again holding where the arms stopped, with no driver attached; then Return to home pose or Deactivate as usual."
+        className="max-w-110"
+      >
+        <div className="flex justify-end gap-2.5">
+          <DialogClose asChild>
+            <Button>Keep stopped</Button>
+          </DialogClose>
+          <Button
+            variant="dark"
+            disabled={pending}
+            onClick={async () => {
+              await release()
+              setConfirming(false)
+            }}
+          >
+            {pending ? <Spinner className="size-4" /> : <Play className="size-4" />}
+            Release
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
   )
 }

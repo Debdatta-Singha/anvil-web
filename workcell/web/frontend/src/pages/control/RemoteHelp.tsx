@@ -1,9 +1,5 @@
-import { CircleHelp } from 'lucide-react'
-
 import type { Schemas } from '@/api/client'
 import { REMOTE_CONTROLLERS, type RemoteController } from '@/api/workcell'
-import { Button } from '@/components/ui/Button'
-import { Dialog, DialogContent, DialogTrigger } from '@/components/ui/Dialog'
 
 /** The command's shape for each controller, one entry per arm (and per joint) in the workcell's order. */
 const SHAPES: Record<RemoteController, string> = {
@@ -46,51 +42,35 @@ urllib.request.urlopen(request).close()`
 
 URL = "${url}"
 
-while True:  # 10 Hz or faster: a command older than 100 ms holds the arms
+while True:  # 10 Hz or faster: a command that arrives older than 100 ms is ignored
     command = my_policy()  # a dict shaped as above
     request = urllib.request.Request(URL, data=json.dumps(command).encode(),
                                      headers={"Content-Type": "application/json"})
     try:
         urllib.request.urlopen(request).close()
     except urllib.error.HTTPError as refused:
-        if refused.code != 409:  # 409: teleop has taken over for now
+        if refused.code != 409:  # 409: teleop, or nothing, has the arms for now
             raise
     time.sleep(0.02)`
 }
 
-/** How a policy sends its commands to the box, and how many have arrived. */
-export function RemoteHelp({ status }: { status: Schemas['PolicyState'] | null }) {
+/** Which controller a policy commands and how many of its commands have arrived; how to send them is under the view. */
+export function PolicyStatus({ status }: { status: Schemas['PolicyState'] | null }) {
   const controller = (status?.controller ?? 'ee_pose') as RemoteController
   const label = REMOTE_CONTROLLERS.find((one) => one.id === controller)?.label ?? controller
   return (
-    <Dialog>
-      <div className="flex items-center justify-between gap-2 px-1 text-[13px] text-muted">
-        <span>
-          Policy · {label} ·{' '}
-          {status === null
-            ? 'activate to take commands'
-            : `${status.commands} command${status.commands === 1 ? '' : 's'} received`}
-        </span>
-        <DialogTrigger asChild>
-          <Button variant="quiet" size="sm">
-            <CircleHelp className="size-4" />
-            How to send
-          </Button>
-        </DialogTrigger>
-      </div>
-      <DialogContent title="Sending commands" description={SENDING} className="max-w-150">
-        <RemoteInstructions controller={controller} />
-        <span className="text-[14px] text-muted">
-          Each command names its controller; send another&apos;s to switch.
-        </span>
-      </DialogContent>
-    </Dialog>
+    <span className="px-1 text-[13px] text-muted">
+      Policy · {label} ·{' '}
+      {status === null
+        ? 'activate to take commands'
+        : `${status.commands} command${status.commands === 1 ? '' : 's'} received`}
+    </span>
   )
 }
 
 /** What a policy is, said wherever how to send its commands is. */
 export const SENDING =
-  'Your program, a policy say, sends commands to the web app over HTTP, from this machine or another.'
+  'Your program, a policy say, sends commands to the web app over HTTP, from the robot’s computer or another.'
 
 /** Where `controller`'s commands go, their shape, and a Python program that sends them. */
 export function RemoteInstructions({ controller }: { controller: RemoteController }) {
@@ -108,7 +88,8 @@ export function RemoteInstructions({ controller }: { controller: RemoteControlle
         {controller === 'joint_trajectory'
           ? 'The arms hold the last waypoint.'
           : 'Stop sending and the arms hold where they are.'}{' '}
-        While teleop has taken over, each command is refused with 409 <code>teleop_driving</code>.
+        While teleop has taken over, each command is refused with 409 <code>teleop_driving</code>, and while nothing
+        drives the arms, after the e-stop&apos;s Release say, with 409 <code>nothing_driving</code>.
       </span>
       <AbsoluteOrDelta controller={controller} />
     </div>

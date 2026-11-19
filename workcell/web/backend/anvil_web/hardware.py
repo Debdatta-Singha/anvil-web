@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 def report(robot: Robot, configure_buses: bool) -> HardwareReport:
     """Live while the robot is up; a probe while it is down, holding it down until the probe is done."""
     if robot.runtime is None:
-        with robot.held_down(doing="the CAN buses are being read"):
+        with robot.held_down(doing="the CAN interfaces are being read"):
             return _probe(configure_buses=configure_buses)
     return HardwareReport(
         source="sim" if robot.sim else "live",
@@ -39,7 +39,7 @@ def report(robot: Robot, configure_buses: bool) -> HardwareReport:
 
 def check(robot: Robot, workcell: anvil.workcell.WorkcellConfig) -> anvil.hw.Report:
     """Whether the machine is `workcell`, and fit to run, without saving it: the check bringing the robot up runs."""
-    with robot.held_down(doing="a workcell is being checked against the CAN buses"):
+    with robot.held_down(doing="a workcell is being checked against the CAN interfaces"):
         preferences = config.load_preferences()
         return anvil.hw.check_readiness(
             workcell=workcell,

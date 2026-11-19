@@ -101,11 +101,11 @@ export function ExportLeRobot({
       {open && (
         <DialogContent
           title="Export to LeRobot"
-          description="Turns the episodes picked into one LeRobot dataset on the machine, to download and open with LeRobot. Encoding the video takes minutes, so it runs only while the robot is idle, and stops, keeping nothing, the moment you record, drive or move it."
+          description="Turns the episodes picked into one LeRobot dataset on the robot’s computer, to download and open with LeRobot. Encoding the video takes minutes, so it runs only while the robot is idle, and stops, keeping nothing, the moment you record, drive or move it."
           className="max-w-2xl"
         >
           <section className="flex flex-col gap-1.5" data-testid="lerobot-datasets">
-            <span className="text-sm font-semibold">Datasets on this machine</span>
+            <span className="text-sm font-semibold">Datasets on the robot&apos;s computer</span>
             {datasets?.length === 0 && <span className="text-sm text-muted">None yet.</span>}
             {datasets?.map((dataset) => (
               <DatasetItem key={dataset.name} dataset={dataset} action={action} />

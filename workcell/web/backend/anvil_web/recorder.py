@@ -101,7 +101,7 @@ class Recording:
     def finished(self, path: Path) -> Path:
         """`path`, refused while it is the episode being recorded, which is not a finished file until it stops."""
         if path == self.path:
-            message = f"{path} is being recorded; stop the recording first (DELETE /recording)"
+            message = f"{episode_named(path=path)} is being recorded; stop the recording first"
             raise ApiError(status_code=409, code="already_recording", message=message)
         return path
 
@@ -122,13 +122,14 @@ class Recording:
         if free_bytes < MIN_FREE_BYTES:
             message = (
                 f"only {free_bytes / 1e9:.1f} GB is free on the disk {root} is on, and recording needs "
-                f"{MIN_FREE_BYTES / 1e9:.0f} GB; delete or compress episodes in Data, or free space on the box"
+                f"{MIN_FREE_BYTES / 1e9:.0f} GB; delete or compress episodes in Data, or free space on the robot's "
+                "computer"
             )
             raise ApiError(status_code=507, code="disk_full", message=message)
         self._take()
         if self.recording:
             self._lock.release()
-            message = f"already recording {self.recorder.path}; DELETE /recording first"
+            message = f"{episode_named(path=self.recorder.path)} is being recorded; stop it first"
             raise ApiError(status_code=409, code="already_recording", message=message)
         self.starting, self.error = True, None
         threading.Thread(
@@ -151,7 +152,7 @@ class Recording:
         self, discard: bool, outcome: anvil.recorder.Outcome = anvil.recorder.Outcome.UNLABELED, note: str | None = None
     ) -> anvil.recorder.RecorderStats:
         """Finishes the episode with how it went, `outcome` and the `note` saying why, and hands back what it counted;
-        `discard` deletes its file after."""
+        `discard` deletes its file and layout after."""
         self._take()
         try:
             recorder = self.recorder
@@ -168,6 +169,7 @@ class Recording:
                 self._cameras.release_episode()
             if discard and path is not None:
                 path.unlink()
+                anvil.recorder.layout_path(episode=path).unlink(missing_ok=True)
             self.last = None if discard else path
             self._hub.event(kind="recording", message=f"{path} {'discarded' if discard else 'recorded'}")
         finally:
@@ -182,7 +184,7 @@ class Recording:
             raise ApiError(status_code=409, code="not_recording", message=message)
         recorder.annotate(key=key, value=value)
         elapsed_s = int(time.monotonic() - started_s)
-        return f"episode {recorder.path.stem} at {elapsed_s // 60}:{elapsed_s % 60:02d}"
+        return f"{episode_named(path=recorder.path)} at {elapsed_s // 60}:{elapsed_s % 60:02d}"
 
     def status(self) -> RecordingStatus:
         recorder, session = self.recorder, self.session
@@ -267,7 +269,7 @@ class Recording:
                 continue
             message = (
                 f"the episode was stopped with only {free_bytes / 1e9:.1f} GB free on the disk {root} is on, before "
-                "it filled; delete or compress episodes in Data, or free space on the box"
+                "it filled; delete or compress episodes in Data, or free space on the robot's computer"
             )
             try:
                 self.stop(discard=False, note=message)
@@ -287,7 +289,7 @@ class Recording:
         try:
             session = self.session
             if self.recording and session is not None and session.name == name:
-                message = f"an episode of {name} is being recorded; DELETE /recording with discard to drop it"
+                message = f"the newest episode of {name} is being recorded; stop the recording first"
                 raise ApiError(status_code=409, code="already_recording", message=message)
             discarded = session_named(root=root, name=name).discard_last_episode()
             if discarded is not None:
@@ -296,14 +298,38 @@ class Recording:
             self._lock.release()
         return discarded
 
-    def remove_session(self, root: Path, name: str) -> None:
-        """Deletes the session `name` under `root`, which holds no episode, never while a recording starts into it."""
+    def rename_session(self, root: Path, name: str, new_name: str) -> None:
+        """Renames the session `name` under `root` to `new_name`; refused while an episode is being recorded into it,
+        whose file would move under the recorder."""
         self._take()
         try:
-            session_named(root=root, name=name).remove()
+            self._refuse_recording_into(name=name, doing="renaming it")
+            session = session_named(root=root, name=name)
+            session.rename(name=new_name)
+            if self.last is not None and self.last.parent == root / name:
+                self.last = session.path / self.last.name
         finally:
             self._lock.release()
-        self._hub.event(kind="recording", message=f"the session {name} was deleted")
+        self._hub.event(kind="recording", message=f"the session {name} was renamed {new_name}")
+
+    def remove_session(self, root: Path, name: str) -> None:
+        """Deletes the session `name` under `root` and every episode in it; refused while one is being recorded into
+        it."""
+        self._take()
+        try:
+            self._refuse_recording_into(name=name, doing="deleting it")
+            session_named(root=root, name=name).remove()
+            if self.last is not None and self.last.parent == root / name:
+                self.last = None
+        finally:
+            self._lock.release()
+        self._hub.event(kind="recording", message=f"the session {name} and its episodes were deleted")
+
+    def _refuse_recording_into(self, name: str, doing: str) -> None:
+        session = self.session
+        if self.recording and session is not None and session.name == name:
+            message = f"an episode of {name} is being recorded; stop the recording before {doing}"
+            raise ApiError(status_code=409, code="already_recording", message=message)
 
     def event(self, kind: str, fields: Mapping[str, str] | None = None) -> None:
         """Writes an event of the web app's into the episode being recorded, if one is: something the loop cannot know,
@@ -384,6 +410,8 @@ def episodes(root: Path, compressing: Path | None, queued: Collection[Path]) -> 
                 cameras=list(read.cameras),
                 outcome=read.outcome,
                 note=read.note,
+                annotations=list(read.annotations),
+                relabeled=read.relabeled,
                 compressed=read.compressed,
                 finished=read.finished,
                 compressing=path == compressing,
@@ -450,6 +478,9 @@ class _Summary(NamedTuple):
     cameras: tuple[str, ...]
     outcome: anvil.recorder.Outcome | None
     note: str | None
+    annotations: tuple[str, ...]
+    # Whether a label was appended after the one stopping it wrote: a relabel.
+    relabeled: bool
     compressed: bool
     # Whether a camera's frames are still the JPEGs recorded, which compressing would shrink.
     jpegs: bool
@@ -463,9 +494,9 @@ _summaries: dict[Path, tuple[int, _Summary]] = {}
 
 
 def _summary(path: Path, mtime_ns: int) -> _Summary:
-    """An episode's length, its counts, what it recorded, whether it is compressed and whether a camera's JPEGs are in
-    it, read off its summary once per version of the file; nothing for one not finished, as the episode being recorded
-    is, or one whose recording was killed."""
+    """An episode's length, its counts, what it recorded, what was said about it, whether it is compressed and whether a
+    camera's JPEGs are in it, read off its summary once per version of the file; nothing for one not finished, as the
+    episode being recorded is, or one whose recording was killed."""
     kept = _summaries.get(path)
     if kept is not None and kept[0] == mtime_ns:
         return kept[1]
@@ -479,7 +510,8 @@ def _read_summary(path: Path) -> _Summary:
         with path.open("rb") as stream:
             reader = make_reader(stream)
             summary = reader.get_summary()
-            metadata = {record.name: record.metadata for record in reader.iter_metadata()}
+            records = list(reader.iter_metadata())
+            metadata = {record.name: record.metadata for record in records}
     except (McapError, OSError):
         return _Summary(
             recorded_at=None,
@@ -490,6 +522,8 @@ def _read_summary(path: Path) -> _Summary:
             cameras=(),
             outcome=None,
             note=None,
+            annotations=(),
+            relabeled=False,
             compressed=False,
             jpegs=False,
             finished=False,
@@ -511,6 +545,8 @@ def _read_summary(path: Path) -> _Summary:
         # One a newer release names, which this one does not know, is listed as unlabeled.
         outcome=anvil.recorder.Outcome(outcome) if outcome in anvil.recorder.Outcome else None,
         note=said.get("note"),
+        annotations=tuple(f"{said.key}: {said.value}" for said in anvil.recorder.annotations(episode=path)),
+        relabeled=sum(record.name == OUTCOME_METADATA for record in records) > 1,
         compressed=COMPRESSION_METADATA in metadata,
         jpegs=statistics is not None
         and any(
@@ -531,11 +567,16 @@ def recorded_cameras(topics: Iterable[str]) -> list[str]:
     )
 
 
+def episode_named(path: Path) -> str:
+    """The episode at `path` as the page names it: `episode #0001 of fatherly-sawfly`."""
+    return f"episode #{path.stem} of {path.parent.name}"
+
+
 def episode_path(root: Path, session: str, index: int) -> Path:
     """The file of episode `index` of `session` under `root`, refused unless it is one there."""
     path = root / session / f"{index:04d}.mcap"
     if path.parent.parent != root or session in {".", ".."} or not path.is_file():
-        message = f"no episode {index} in the session {session!r} under {root}; GET /episodes lists them"
+        message = f"no episode #{index:04d} in the session {session!r} under {root}; Data lists the ones there are"
         raise ApiError(status_code=404, code="no_episode", message=message)
     return path
 
@@ -554,7 +595,7 @@ def picked(root: Path, sessions: Collection[str], episodes: Collection[str], rec
             raise ApiError(status_code=422, code="no_episode", message=message)
         path = episode_path(root=root, session=session, index=int(index))
         if path == recording:
-            message = f"episode {named} is being recorded; download it once it stops"
+            message = f"episode #{path.stem} of {session} is being recorded; download it once it stops"
             raise ApiError(status_code=409, code="already_recording", message=message)
         paths.add(path)
     if not paths:

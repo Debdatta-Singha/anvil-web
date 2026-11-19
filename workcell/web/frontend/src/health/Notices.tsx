@@ -95,6 +95,7 @@ export function NoticeBell() {
     <DropdownMenu.Root onOpenChange={(opened) => !opened && markAllRead()}>
       <DropdownMenu.Trigger
         aria-label={unread > 0 ? `Notifications, ${unread} unread` : 'Notifications'}
+        title={unread > 0 ? `Notifications, ${unread} unread` : 'Notifications'}
         className="relative flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-sm hover:bg-surface"
       >
         <Bell className="size-5" />

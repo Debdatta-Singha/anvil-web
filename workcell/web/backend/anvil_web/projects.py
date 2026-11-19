@@ -39,7 +39,10 @@ def create(name: str, instructions: Path) -> Project:
 
     projects_root.mkdir(parents=True, exist_ok=True)
     try:
-        _uv(args=["init", "--app", "--name", name, "--python", sys.executable, str(root)], cwd=projects_root)
+        _uv(
+            args=["init", "--app", "--no-package", "--name", name, "--python", sys.executable, str(root)],
+            cwd=projects_root,
+        )
         sdk = f"anvil-robotics[sim]=={service.installed(service.SDK)}"
         _uv(args=["add", "--python", sys.executable, sdk], cwd=root)
     except ApiError:

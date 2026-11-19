@@ -36,8 +36,8 @@ function toView([x, y, z]: Vec3, heading_rad: number): Vec3 {
 /** Whether a key went to something the operator is typing into, or to a dialog over the page. */
 function elsewhere(event: KeyboardEvent): boolean {
   const target = event.target as HTMLElement | null
-  if (target?.closest('input, textarea, select, [contenteditable="true"], [role="dialog"]')) return true
-  return document.querySelector('[role="dialog"]') !== null
+  if (target?.closest('input, textarea, select, [contenteditable="true"], [role="dialog"], [role="menu"]')) return true
+  return document.querySelector('[role="dialog"], [role="menu"]') !== null
 }
 
 /**

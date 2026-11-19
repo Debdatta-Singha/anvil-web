@@ -44,15 +44,16 @@ const HEADSET_RETRIES = 'Fix what the failed check says; the headset’s checks 
 // What to do about an arm, by how much of it answered: its link not there or not opening, which also covers the CAN
 // adapter itself missing, then no motor answering on it, then some motors not answering, which the chips name.
 const NO_CAN = 'No CAN detected'
-const plugIn = (label: string) => `Plug the ${label.toLowerCase()}’s CAN in, power the machine off, then on again.`
+const plugIn = (label: string) =>
+  `Plug the ${label.toLowerCase()}’s CAN in, power the robot’s computer off, then on again.`
 const NO_MOTORS = 'No motor answered'
 const POWER_ON =
   'Check the arm is powered on and its CAN cable is in at both ends, then re-run the checks. If it still fails, power ' +
-  'the machine off, then on again.'
+  'the robot’s computer off, then on again.'
 const GRIPPER = 'Check the gripper’s cable and that it is seated, then re-run the checks. The arm runs without it.'
 const RESEAT =
   'Turn the robot off at its red switch, reseat the CAN cable at each motor named above and the arm’s cable at the ' +
-  'Devbox, turn the robot back on, then re-run the checks.'
+  'robot’s computer, turn the robot back on, then re-run the checks.'
 
 // A warning does not hold a run up, so it leaves nothing for the operator to do: only a problem is shown.
 function worst(findings: Finding[]): CheckState {
@@ -63,7 +64,7 @@ function worst(findings: Finding[]): CheckState {
 export function canRows(hardware: HardwareReport, wire: WorkcellWire | null): CheckRow[] {
   const report = hardware.report
   if (!report || !wire) {
-    const result = 'No workcell saved: choose one in Your system'
+    const result = 'No workcell saved: choose the robot and its control first, in Robot & control'
     return [{ id: 'workcell', kind: 'arm', label: 'Arms', call: 'check_readiness', state: 'warn', result, lines: [] }]
   }
   const claimed = new Set<Finding>()
@@ -148,6 +149,8 @@ export function summaryOf(rows: CheckRow[]): { done: boolean; text: string; anyW
   if (running > 0) {
     return { done: false, text: `Checking ${counted.length - running + 1} of ${counted.length}…`, anyWarn: warned > 0 }
   }
-  if (warned === 0) return { done: true, text: `All ${counted.length} passed`, anyWarn: false }
+  if (warned === 0) {
+    return { done: true, text: counted.length === 1 ? 'Passed' : `All ${counted.length} passed`, anyWarn: false }
+  }
   return { done: true, text: `${warned} ${warned === 1 ? 'reminder' : 'reminders'}`, anyWarn: true }
 }

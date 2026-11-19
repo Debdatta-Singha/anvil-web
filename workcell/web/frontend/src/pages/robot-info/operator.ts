@@ -145,7 +145,8 @@ function logo(bulge: number | null): THREE.Group {
   const group = new THREE.Group()
   const material = new THREE.MeshBasicMaterial({ color: ACCENT, side: THREE.DoubleSide })
   const scale = LOGO_M / 100
-  for (const path of new SVGLoader().parse(logoSvg).paths) {
+  // The SVG's currentColor is no color three.js reads; the material colors it anyway.
+  for (const path of new SVGLoader().parse(logoSvg.replaceAll('currentColor', '#000')).paths) {
     for (const shape of path.toShapes()) {
       // The SVG is 100 units square with y down: centered, scaled to size and turned to face -z.
       const geometry = new THREE.ShapeGeometry(shape, 6).translate(-50, -50, 0).scale(-scale, -scale, scale)

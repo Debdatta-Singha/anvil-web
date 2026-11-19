@@ -43,7 +43,7 @@ export function RobotOptions({
   detected?: string | null
   detectedSim?: boolean | null
 }) {
-  const { robots, chosenRobot, setRobot, control, sim, setSim, presetOf } = choice
+  const { robots, chosenRobot, setRobot, control, drives, sim, setSim, presetOf } = choice
   const chosen = robots.find((robot) => robot.robot === chosenRobot)
   const found = robots.find((robot) => robot.robot === detected)
   return (
@@ -112,8 +112,8 @@ export function RobotOptions({
                     )}
                   </span>
                   <span className="text-[13px] text-muted">
-                    {(presetOf(shown.robot, control) ?? presetOf(shown.robot, 'quest'))?.mode.robotDescription ??
-                      shown.robotDescription}
+                    {(presetOf(shown.robot, drives === 'policy' ? null : control) ?? presetOf(shown.robot, 'quest'))
+                      ?.mode.robotDescription ?? shown.robotDescription}
                   </span>
                 </span>
                 {(versions.length > 1 || arrangements.length > 1) && (
@@ -205,19 +205,20 @@ function GripperOptions({ choice }: { choice: ModeChoice }) {
 /** The sim's scene, in the Sim card: choosing one chooses the sim too. */
 function SceneSelect({ choice }: { choice: ModeChoice }) {
   const { scenes, scene, setScene, setSim } = choice
+  const stand = Boolean(choice.preset?.wire.robot.stand)
   return (
     <span className="relative mt-1.5 flex flex-col gap-1">
       <Select
         label="Scene"
         prefix="Scene"
         value={scene ?? STAND}
-        options={[null, ...sceneOrder(scenes)].map((name) => ({ value: name ?? STAND, ...sceneCopy(name) }))}
+        options={[null, ...sceneOrder(scenes)].map((name) => ({ value: name ?? STAND, ...sceneCopy(name, stand) }))}
         onChange={(next) => {
           setSim(true)
           setScene(next === STAND ? null : next)
         }}
       />
-      <span className="pointer-events-none text-[13px] text-muted">{sceneCopy(scene).description}</span>
+      <span className="pointer-events-none text-[13px] text-muted">{sceneCopy(scene, stand).description}</span>
     </span>
   )
 }
@@ -372,7 +373,7 @@ function PolicyHelp() {
         </section>
         <RemoteInstructions controller={remote} />
         <span className="text-[14px] text-muted">
-          Once the robot is active, there is more guidance in the Command Center, under the record button.
+          The Control tab shows the same under the view once this mode is saved, with a box to send one command by hand.
         </span>
       </DialogContent>
     </Dialog>

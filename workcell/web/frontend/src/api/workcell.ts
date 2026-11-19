@@ -94,7 +94,7 @@ export type Drives = Schemas['Drives']
 export const POLICY = {
   id: 'policy',
   label: 'Deploy a policy',
-  description: 'Your program drives the arms, from this machine or another',
+  description: 'Your program drives the arms, from the robot’s computer or another',
 } as const
 
 /** Each teleop control as Change mode offers it. */
@@ -110,7 +110,7 @@ export const CONTROLS: { id: Control; label: string; description: string }[] = [
 
 /** What Activate brings the robot up on, as Change mode offers it: the drives on the CAN ports, or the sim. */
 export const SOURCES: { sim: boolean; label: string; description: string }[] = [
-  { sim: false, label: 'Hardware', description: 'The arms on this machine’s CAN interfaces' },
+  { sim: false, label: 'Hardware', description: 'The arms on the CAN interfaces of the robot’s computer' },
   { sim: true, label: 'Sim', description: 'The robot in a simulated world; nothing real moves' },
 ]
 
@@ -285,6 +285,15 @@ export async function savedWorkcell(): Promise<WorkcellWire | null> {
     if (error instanceof ApiError && error.code === 'no_workcell') return null
     throw error
   }
+}
+
+/**
+ * Saves what `change` makes of the workcell saved now, read again rather than taken from a copy read earlier, so a save
+ * from one page keeps what another saved since.
+ */
+export async function updateWorkcell(change: (saved: WorkcellWire) => WorkcellWire): Promise<void> {
+  const saved = (await call(client.GET('/api/v1/workcell'))) as WorkcellWire
+  await call(client.PUT('/api/v1/workcell', { body: change(saved) }))
 }
 
 /** One preset, by its name, with the shape the SDK builds it from and the mode it is. */

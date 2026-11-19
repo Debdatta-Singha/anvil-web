@@ -22,6 +22,7 @@ import { armLabel, useArmLabels } from '../robot-info/data'
 import type { PlaceMode } from '../robot-info/placementScene'
 import { Homing } from './Homing'
 import { NumberField } from './NumberField'
+import { NoWorkcell } from './NoWorkcell'
 
 // three.js and the URDF loader are most of the page's weight; only the editor needs them here.
 const RobotScene = lazy(() => import('../robot-info/RobotScene'))
@@ -29,7 +30,8 @@ const RobotScene = lazy(() => import('../robot-info/RobotScene'))
 // The editor draws the robot alone: none of the robot view's overlays, boxes or cameras.
 const NO_OVERLAYS = { tint: 'off', clampFlash: false, targetGhost: false, gripperTrails: false } as const
 const NO_BOXES = { boxes: [], tones: new Map<string, Tone>() }
-const SELECT = 'h-9 rounded-sm border border-line-strong bg-card px-2 text-sm'
+const SELECT =
+  'h-9 rounded-sm border border-line-strong bg-card px-2 text-sm disabled:cursor-not-allowed disabled:bg-surface disabled:text-muted'
 // The ways a unit is commonly bolted down, as its roll and pitch in degrees: on a wall is the wall behind it, and the
 // heading turns it to any other.
 const STANDS = [
@@ -55,12 +57,7 @@ export function ConfigureWorkcell() {
   const up = glance.robot !== undefined && glance.robot.phase !== 'down' && glance.robot.phase !== 'failed'
 
   if (glance.saved === null) {
-    return (
-      <Card className="items-center gap-2 py-10 text-center">
-        <span className="text-xl font-semibold">No workcell chosen yet</span>
-        <span className="max-w-110 text-[15px] text-muted">Pick the robot and how you control it under Setup.</span>
-      </Card>
-    )
+    return <NoWorkcell />
   }
   if (placement === undefined) {
     return error === null ? <p className="px-1 text-muted">Reading the placement…</p> : <ErrorNote error={error} />
@@ -69,7 +66,10 @@ export function ConfigureWorkcell() {
   const selected =
     picked === undefined && placement.mounts.length === 1 ? placement.mounts[0]!.prefix : (picked ?? null)
 
-  const fingers = (
+  // A leader's handle has no fingers to choose.
+  const leaders = new Set(glance.saved?.robot.arms.filter((arm) => arm.role === 'leader').map((arm) => arm.name))
+  const grippers = placement.fingers.filter((held) => !leaders.has(held.arm))
+  const fingers = grippers.length > 0 && (
     <div className="flex flex-col gap-2 border-t border-line pt-3">
       <div className="flex flex-col gap-0.5">
         <span className="text-sm font-semibold">Fingers</span>
@@ -77,7 +77,7 @@ export function ConfigureWorkcell() {
           The printed fingers each gripper carries: they set the tool point and what the collision checks see.
         </span>
       </div>
-      {placement.fingers.map((held) => (
+      {grippers.map((held) => (
         <div key={held.arm} className="flex flex-wrap items-center gap-3">
           <span className="w-36 text-sm font-semibold">{armLabel(glance.saved, held.arm)}</span>
           <span className="w-36 text-[13px] text-muted">{gripperLabel(held.gripper)}</span>
@@ -119,10 +119,13 @@ export function ConfigureWorkcell() {
             </a>
           </Button>
         </div>
-        {up && <p className="text-sm font-medium text-warn">Stop the robot to move its units or swap their fingers.</p>}
+        {up && (
+          <p className="text-sm font-medium text-warn">Deactivate the robot to move its units or swap their fingers.</p>
+        )}
         {placement.mounts.length === 0 ? (
           <p className="text-sm text-muted">
-            This workcell was saved before units could be placed. Choose the robot again under Setup to place them.
+            This workcell was saved before units could be placed. Choose the robot again in Robot & control to place
+            them.
           </p>
         ) : (
           <MountEditor
@@ -237,8 +240,8 @@ function MountEditor({
           {selected === null || disabled
             ? 'Click a unit in the view to place it.'
             : mode === 'translate'
-              ? `Drag an arrow to slide ${mountLabel(selected, glance.saved)}, or the square to move it across the floor.`
-              : `Drag a ring to turn ${mountLabel(selected, glance.saved)}, in 5° steps.`}
+              ? `Drag an arrow to slide the ${mountLabel(selected, glance.saved).toLowerCase()}, or the square to move it across the floor.`
+              : `Drag a ring to turn the ${mountLabel(selected, glance.saved).toLowerCase()}, in 5° steps.`}
         </span>
       </div>
       <details className="group">

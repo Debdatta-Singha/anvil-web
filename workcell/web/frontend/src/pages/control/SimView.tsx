@@ -404,7 +404,7 @@ export function SimView({ glance, fullscreen = false }: { glance: Glance; fullsc
     pointers.current.delete(event.pointerId)
     const pressed = press.current
     press.current = null
-    if (event.type !== 'pointerup' || pressed === null || pressed.dragged || box.current === null) return
+    if (event.type !== 'pointerup' || pressed === null || pressed.dragged || box.current === null || !drive.live) return
     const bounds = box.current.getBoundingClientRect()
     const x = event.clientX - bounds.left
     const y = event.clientY - bounds.top
@@ -442,7 +442,7 @@ export function SimView({ glance, fullscreen = false }: { glance: Glance; fullsc
       <div
         ref={box}
         role="img"
-        aria-label="The sim's world: click to send the gripper there, drag to orbit, right-drag or shift-drag to pan, scroll or pinch to zoom"
+        aria-label={`The sim's world: ${drive.live ? 'click to send the gripper there, ' : ''}drag to orbit, right-drag or shift-drag to pan, scroll or pinch to zoom`}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
@@ -450,7 +450,7 @@ export function SimView({ glance, fullscreen = false }: { glance: Glance; fullsc
         onContextMenu={(event) => event.preventDefault()}
         className="absolute inset-0 cursor-grab touch-none active:cursor-grabbing"
       >
-        <canvas ref={canvas} className="size-full" />
+        <canvas ref={canvas} className="size-full object-contain" />
         {ring !== null && (
           <span
             key={ring.at}
@@ -518,7 +518,7 @@ export function SimView({ glance, fullscreen = false }: { glance: Glance; fullsc
         </>
       )}
       {(error !== null || nativeWindow.error !== null) && (
-        <div className="absolute inset-x-3 top-14 z-40 flex flex-col gap-2">
+        <div className={cn('absolute inset-x-3 z-40 flex flex-col gap-2', fullscreen ? 'top-30' : 'top-14')}>
           {error !== null && <ErrorNote error={new Error(error)} />}
           <ErrorNote error={nativeWindow.error} />
         </div>
@@ -535,7 +535,7 @@ function NativeWindow({ action }: { action: ReturnType<typeof useAction> }) {
       size="sm"
       className="pointer-events-auto bg-card/90 font-sans"
       disabled={action.pending !== null}
-      title="Opens MuJoCo's own window on the sim's world, on this machine: drag to orbit, scroll to zoom"
+      title="Opens MuJoCo's own window on the sim's world, on the robot's computer: drag to orbit, scroll to zoom"
       onClick={() => action.run('window', () => call(client.POST('/api/v1/robot/sim/window')))}
     >
       {action.pending !== null ? <Spinner /> : <AppWindow />}

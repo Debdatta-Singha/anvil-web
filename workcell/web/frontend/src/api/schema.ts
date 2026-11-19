@@ -1064,8 +1064,9 @@ export interface paths {
      * Post Policy Command
      * @description One command from the policy, for the controller it names, made active when it is not. Stream `ee_pose` and
      *     `joint` at 10 Hz or faster, since one older than 100 ms holds the arms; a `joint_trajectory` is sent once. Refused
-     *     as `teleop_driving` while teleop has the arms, and as `no_policy` before the policy is first handed them. A command
-     *     with `relative_to_t_ns` moves by deltas from the recent `state` the stream sent with that `t_ns`.
+     *     as `teleop_driving` while teleop has the arms, as `nothing_driving` while nothing does, after the e-stop's Release
+     *     say, and as `no_policy` before the policy is first handed them. A command with `relative_to_t_ns` moves by deltas
+     *     from the recent `state` the stream sent with that `t_ns`.
      */
     post: operations['post_policy_command_api_v1_policy_command_post']
     delete?: never
@@ -1179,7 +1180,12 @@ export interface paths {
     get: operations['get_quest_config_api_v1_quest_config_get']
     put?: never
     post?: never
-    delete?: never
+    /**
+     * Delete Quest Config
+     * @description Puts the configuration back to the one shipped for the saved workcell's arm family, at once on an attached Quest
+     *     driver and for the family's next attach; where the headset is listened for stays, as no page sets it.
+     */
+    delete: operations['delete_quest_config_api_v1_quest_config_delete']
     options?: never
     head?: never
     /**
@@ -1809,6 +1815,27 @@ export interface paths {
     patch?: never
     trace?: never
   }
+  '/api/v1/sessions/{name}/rename': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    /**
+     * Post Session Rename
+     * @description Renames the session, its directory with it, stopping a compression in it first; one pinned stays pinned under
+     *     its new name. Refused while an episode is being recorded into it, and for a name another session has.
+     */
+    post: operations['post_session_rename_api_v1_sessions__name__rename_post']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
   '/api/v1/sessions/{name}': {
     parameters: {
       query?: never
@@ -1821,8 +1848,8 @@ export interface paths {
     post?: never
     /**
      * Delete Session
-     * @description Deletes the session, which holds no episode; refused while it holds one. One pinned is unpinned, so a recording
-     *     that names no session goes into a new one.
+     * @description Deletes the session and every episode in it, stopping a compression in it first; refused while one is being
+     *     recorded into it. One pinned is unpinned, so a recording that names no session goes into a new one.
      */
     delete: operations['delete_session_api_v1_sessions__name__delete']
     options?: never
@@ -2054,11 +2081,32 @@ export interface paths {
     get: operations['get_annotation_presets_api_v1_annotation_presets_get']
     /**
      * Put Annotation Presets
-     * @description Replaces the annotations a Quest button pins with `body`: one with an `id` keeps it, one without is numbered
-     *     anew, and one left out is gone, a button bound to it refused when pressed.
+     * @description Replaces the annotations an operator pins with `body`: one with an `id` keeps it, one without is numbered anew,
+     *     and one left out is gone, a button bound to it refused when pressed. Two of the same key and value are refused,
+     *     since neither pins anything the other does not.
      */
     put: operations['put_annotation_presets_api_v1_annotation_presets_put']
     post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/annotation-presets/{preset_id}/pin': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    /**
+     * Post Annotation Pin
+     * @description Pins the annotation numbered `preset_id` to now in the episode being recorded, as its Quest button would.
+     */
+    post: operations['post_annotation_pin_api_v1_annotation_presets__preset_id__pin_post']
     delete?: never
     options?: never
     head?: never
@@ -2549,6 +2597,29 @@ export interface paths {
     patch?: never
     trace?: never
   }
+  '/api/v1/system/restart': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    /**
+     * Post System Restart
+     * @description Restarts the web app, which drops this page's connection for a few seconds. Where it runs as a service, a stop as
+     *     systemctl's, and systemd starts it again; run by hand, a stop as Ctrl-C's, and it runs its own command again.
+     *     Refused while the robot is up, a recording runs, an arm is zeroing or an update installs, which the restart would
+     *     drop.
+     */
+    post: operations['post_system_restart_api_v1_system_restart_post']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
   '/api/v1/system/setup': {
     parameters: {
       query?: never
@@ -2691,8 +2762,8 @@ export interface components {
     }
     /**
      * AnnotationPreset
-     * @description An annotation defined ahead of recording, `key` and `value`, e.g. `phase` and `grasp`, which a Quest button bound
-     *     to `annotate:<id>` pins to the moment it is pressed in the episode being recorded.
+     * @description An annotation defined ahead of recording, `key` and `value`, e.g. `contact` and `cup`, which a Quest button bound
+     *     to `annotate:<id>`, or the page, pins to the moment it is pressed in the episode being recorded.
      */
     AnnotationPreset: {
       /** Id */
@@ -2773,15 +2844,17 @@ export interface components {
     }
     /**
      * ArmKindGains
-     * @description One controller's tuning of every arm of one kind, a variant (`family/vN`) in a role: its joints' gains and
-     *     speeds, chain order, and the fastest it moves the tool frame, meters per second, `None` leaving the controller's as
-     *     it runs.
+     * @description One controller's tuning of every arm of one kind, a variant (`family/vN`) in a role, or of the one arm of that
+     *     kind named `arm`, which it holds over the kind's: its joints' gains and speeds, chain order, and the fastest it
+     *     moves the tool frame, meters per second, `None` leaving the controller's as it runs.
      */
     ArmKindGains: {
       /** Variant */
       variant: string
       /** Role */
       role: string
+      /** Arm */
+      arm?: string | null
       /** Joints */
       joints: components['schemas']['Gains'][]
       /** Tcp Max Mps */
@@ -2817,8 +2890,9 @@ export interface components {
     }
     /**
      * ArmPreset
-     * @description A named setting of one controller's arm gains and speeds, for each kind of arm the robot had when it was saved,
-     *     shared by every profile that names it. Gravity corrections are calibration, not tuning, so a preset carries none.
+     * @description A named setting of one controller's arm gains and speeds, for each kind of arm the robot had when it was saved
+     *     and for each arm tuned apart from the first of its kind, shared by every profile that names it. Gravity corrections
+     *     are calibration, not tuning, so a preset carries none.
      */
     ArmPreset: {
       /** Id */
@@ -3171,17 +3245,14 @@ export interface components {
     }
     /**
      * CollisionRule
-     * @description What happens as the arms close on one keep-out box, or on themselves: `action`, once nearer than `margin_m`.
-     *     A box is drawn in `color` and listed under `group`, none for the empty string; the robot's own rule uses
-     *     neither.
+     * @description What happens as the arms close on one keep-out box, or on themselves: `action`, once nearer than `margin_m`,
+     *     which is the action's default unless stated. A box is drawn in `color` and listed under `group`, none for the empty
+     *     string; the robot's own rule uses neither.
      */
     CollisionRule: {
       /** @default hold */
       action: components['schemas']['CollisionAction']
-      /**
-       * Margin M
-       * @default 0.002
-       */
+      /** Margin M */
       margin_m: number
       /**
        * Color
@@ -3205,13 +3276,25 @@ export interface components {
      * Collisions
      * @description What happens as a link of one arm closes on one of another arm or of the torso, `self_collision`, as two links
      *     of one arm close, `within_arm_collision`, and as the arms close on every keep-out box of the workcell, each with its
-     *     own rule, in the workcell's order. Box names are unique: a rule is kept by its box's name.
+     *     own rule, in the workcell's order. Box names are unique: a rule is kept by its box's name. `default_margins_m` is
+     *     the margin a rule doing each action holds unless it states its own, which a request's is passed over for.
      */
     Collisions: {
       self_collision: components['schemas']['CollisionRule']
       within_arm_collision: components['schemas']['CollisionRule']
       /** Boxes */
       boxes: components['schemas']['CollisionBox'][]
+      /**
+       * Default Margins M
+       * @default {
+       *       "hold": 0.002,
+       *       "warn": 0.02,
+       *       "off": 0.002
+       *     }
+       */
+      default_margins_m: {
+        [key: string]: number
+      }
     }
     /**
      * ControlKind
@@ -3435,10 +3518,11 @@ export interface components {
      *     its worst camera's frames the recorder got. Each `None` for a file not finished, or one older than the count.
      *     `message_count` and `topic_count` are what the file holds, `None` for one not finished; `cameras` the cameras it
      *     recorded, by name; `outcome` how whoever stopped it, or relabeled it since, said it went, `None` for one never
-     *     stopped, and `note` why, where they said. `compressed` once
-     *     its cameras are H.264 rather than the JPEGs recorded, `compressing` while that is being done, and `queued` while it
-     *     waits to be, for a Compress or for auto-compress. `finished` once its file is whole: not while it is being
-     *     recorded, and never for one cut off by a crash or a power cut, which can be downloaded or deleted and nothing more.
+     *     stopped, `note` why, where they said, and `relabeled` whether it was relabeled after it was stopped; `annotations`
+     *     each thing said about it since, as `key: value`. `compressed` once its cameras are H.264 rather than the JPEGs
+     *     recorded, `compressing` while that is being done, and `queued` while it waits to be, for a Compress or for
+     *     auto-compress. `finished` once its file is whole: not while it is being recorded, and never for one cut off by a
+     *     crash or a power cut, which can be downloaded or deleted and nothing more.
      */
     Episode: {
       /** Session */
@@ -3469,6 +3553,10 @@ export interface components {
       outcome: components['schemas']['Outcome'] | null
       /** Note */
       note: string | null
+      /** Annotations */
+      annotations: string[]
+      /** Relabeled */
+      relabeled: boolean
       /** Compressed */
       compressed: boolean
       /** Finished */
@@ -3497,7 +3585,8 @@ export interface components {
      * @description `GET /episodes/{session}/{index}/inspect`: what the page's Inspect draws of an episode. `t_s` is each
      *     `/robot/state` sample's log time from the first, as an annotation's `t_s` counts too, and `q_rad` that sample's
      *     position per actuator, at most 600 of them, evenly spread. `cameras` are the cameras recorded, each frame fetched
-     *     by its own time from its first with `GET .../inspect/frame`.
+     *     by its own time from its first with `GET .../inspect/frame`. `interventions` are read from the episode's `driving`
+     *     events, in order.
      */
     EpisodeInspection: {
       /** Duration S */
@@ -3510,6 +3599,8 @@ export interface components {
       q_rad: number[][]
       /** Cameras */
       cameras: string[]
+      /** Interventions */
+      interventions: components['schemas']['Intervention'][]
     }
     /**
      * EpisodeOutcome
@@ -3523,7 +3614,8 @@ export interface components {
     /**
      * Event
      * @description What happened: `kind` one of phase, fault, driver, settings, recording, lerobot, refused, and headset for what a
-     *     headset button did to an episode; `t_ns` on the backend host's CLOCK_MONOTONIC and `at` on its wall clock.
+     *     headset button did, to an episode or to how the headset drives; `t_ns` on the backend host's CLOCK_MONOTONIC and
+     *     `at` on its wall clock.
      */
     Event: {
       /** Kind */
@@ -3777,15 +3869,10 @@ export interface components {
     /**
      * GripperPreset
      * @description A named setting of one gripper's gains and grip assist, shared by every profile that names it and applied to
-     *     every arm carrying that gripper, `family/vN`.
+     *     every arm carrying that gripper, `family/vN`, but those in `arms`: each arm tuned apart from the first carrying it,
+     *     by name, with its own.
      */
     GripperPreset: {
-      /** Id */
-      id: number
-      /** Name */
-      name: string
-      /** Gripper */
-      gripper: string
       /** Kp */
       kp: number
       /** Kd */
@@ -3793,6 +3880,19 @@ export interface components {
       /** Assist */
       assist: {
         [key: string]: number
+      }
+      /** Id */
+      id: number
+      /** Name */
+      name: string
+      /** Gripper */
+      gripper: string
+      /**
+       * Arms
+       * @default {}
+       */
+      arms: {
+        [key: string]: components['schemas']['GripperSettings']
       }
     }
     /**
@@ -3824,12 +3924,6 @@ export interface components {
      *     the profiles made with it, by number.
      */
     GripperPresetView: {
-      /** Id */
-      id: number
-      /** Name */
-      name: string
-      /** Gripper */
-      gripper: string
       /** Kp */
       kp: number
       /** Kd */
@@ -3838,10 +3932,37 @@ export interface components {
       assist: {
         [key: string]: number
       }
+      /** Id */
+      id: number
+      /** Name */
+      name: string
+      /** Gripper */
+      gripper: string
+      /**
+       * Arms
+       * @default {}
+       */
+      arms: {
+        [key: string]: components['schemas']['GripperSettings']
+      }
       /** Fits */
       fits: boolean
       /** Profiles */
       profiles: number[]
+    }
+    /**
+     * GripperSettings
+     * @description One gripper's gains and grip assist, as a preset holds them.
+     */
+    GripperSettings: {
+      /** Kp */
+      kp: number
+      /** Kd */
+      kd: number
+      /** Assist */
+      assist: {
+        [key: string]: number
+      }
     }
     /** HTTPValidationError */
     HTTPValidationError: {
@@ -3988,6 +4109,17 @@ export interface components {
       joint: string
       /** Gripper */
       gripper: boolean
+    }
+    /**
+     * Intervention
+     * @description A span of an episode teleop drove after taking the arms from the policy, DAgger's correction: from `start_s`
+     *     until it handed them back, or the episode ended, at `end_s`, both counted as `EpisodeInspection.t_s` is.
+     */
+    Intervention: {
+      /** Start S */
+      start_s: number
+      /** End S */
+      end_s: number
     }
     /**
      * JointFault
@@ -4550,8 +4682,8 @@ export interface components {
      *     robot is warned of, held, parked or disabled, whether the robot comes up only when every check passes and every
      *     camera opens, or with as much of it as answers, whether every controller holds the arms to their joint limits, what
      *     happens as the arms close on themselves and on each keep-out box, and how near the arms are let come to themselves
-     *     before they are held, how long a retuned gain takes to get where it was sent, the tuning profiles, the annotations a
-     *     Quest button pins, whether every finished episode is compressed while the robot is idle, whether the robot is served
+     *     before they are held, how long a retuned gain takes to get where it was sent, the tuning profiles, the annotations
+     *     an operator pins, whether every finished episode is compressed while the robot is idle, whether the robot is served
      *     live to Foxglove while it is up, whether Activate brings the robot up in the sim rather than on the drives, which
      *     only `PUT /robot/sim` changes, and the scene the sim stands it in, the port the web app serves on, which only `PUT
      *     /system/port` changes, which experimental features the page shows, each on its own: the Quest's operator in the
@@ -4886,8 +5018,10 @@ export interface components {
      * QuestConfigView
      * @description `GET /quest/config`: the Quest's configuration as the attached Quest driver runs it, else as the next attach
      *     will, for the saved workcell's arm family; every button its `bindings` may bind and every action it may bind one
-     *     to, `scale:<factor>`, `set_scale:<scale>`, `recenter:<left|right>`, `switch_profile:<number>`, `annotate:<number>`
-     *     and `toggle_axis_lock:<left|right|both>` taking an argument.
+     *     to, `scale:<factor>`, `set_scale:<scale>`, `recenter:<left|right>`, `set_motion_frame:<gripper|world>`,
+     *     `switch_profile:<number>`, `annotate:<number>`, the controller switches' `<left|right>` and the axis lock switches'
+     *     `<left|right|both>` taking an argument, and `record_stop` and `toggle_recording` an optional
+     *     `<unlabeled|success|failure>`, the outcome the episode is stopped with.
      */
     QuestConfigView: {
       /** Family */
@@ -5295,6 +5429,14 @@ export interface components {
       modified_at: string
       /** Pinned */
       pinned: boolean
+    }
+    /**
+     * SessionRename
+     * @description `POST /sessions/{name}/rename`: the session's new name, its directory's under the episodes root.
+     */
+    SessionRename: {
+      /** Name */
+      name: string
     }
     /**
      * SetupGuide
@@ -7781,6 +7923,26 @@ export interface operations {
       }
     }
   }
+  delete_quest_config_api_v1_quest_config_delete: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['QuestConfigView']
+        }
+      }
+    }
+  }
   patch_quest_config_api_v1_quest_config_patch: {
     parameters: {
       query?: never
@@ -8919,6 +9081,41 @@ export interface operations {
       }
     }
   }
+  post_session_rename_api_v1_sessions__name__rename_post: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        name: string
+      }
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['SessionRename']
+      }
+    }
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['SessionInfo']
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+    }
+  }
   delete_session_api_v1_sessions__name__delete: {
     parameters: {
       query?: never
@@ -9357,6 +9554,35 @@ export interface operations {
         content: {
           'application/json': components['schemas']['AnnotationPreset'][]
         }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+    }
+  }
+  post_annotation_pin_api_v1_annotation_presets__preset_id__pin_post: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        preset_id: number
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
       }
       /** @description Validation Error */
       422: {
@@ -10122,6 +10348,26 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+    }
+  }
+  post_system_restart_api_v1_system_restart_post: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Successful Response */
+      202: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': unknown
         }
       }
     }

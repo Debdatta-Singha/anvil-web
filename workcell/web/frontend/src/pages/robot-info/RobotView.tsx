@@ -20,7 +20,7 @@ import { jointLabel, problemsOf, type Glance } from '../control/glance'
 import type { FrustumCamera } from './cameraFrustums'
 import { CollisionsCard } from './Collisions'
 import { armLabel, useArmLabels, useHardware, useLoaded } from './data'
-import { KeepOutCard } from './KeepOut'
+import { KeepOutRows } from './KeepOut'
 import { MotorDialog, MotorList } from './MotorList'
 import { clipLengthS, useFaultReplay } from './useFaultReplay'
 import { useKeepOut } from './useKeepOut'
@@ -100,7 +100,7 @@ export function RobotView({
                   : 'LAST POSE BEFORE THE FAULT'}
           </span>
           <div className="absolute top-2.5 right-2.5 z-10 flex flex-col items-end gap-2">
-            <ViewLayers preferences={preferences} cameras={frustumCameras(saved)} />
+            <ViewLayers preferences={preferences} cameras={frustumCameras(saved)} sim={robot?.sim === true} />
             {operator && (
               <span className="flex items-center gap-1.5 rounded-sm bg-card/85 px-2 py-1 text-xs text-muted">
                 Operator, drawn while the headset is worn <ExperimentalBadge />
@@ -150,10 +150,10 @@ export function RobotView({
         <div className="flex shrink-0 flex-col gap-1.5 rounded-md bg-surface px-4 py-2.5">
           <span className="font-semibold">Tap a joint for details</span>
           <span className="text-[13px] leading-[18px] text-muted">
-            The model follows the robot's live pose while it is active. A joint turns red when its motor reports a fault
-            or stops replying: check that joint's cable first. Replay the fault plays back the seconds before the latest
-            one. Drag to turn the view, or tap an axis at its bottom left to look along it. Layers, at its top right,
-            turns each thing it draws over the robot on or off, the coordinate frames among them.
+            A joint turns red when its motor reports a fault or stops replying: check that joint's cable first.{' '}
+            {replay.clip && 'Replay the fault plays back the seconds before the latest one. '}Drag to turn the view, or
+            tap an axis at its bottom left to look along it. Layers, at its top right, turns each thing it draws over
+            the robot on or off, the coordinate frames among them.
           </span>
         </div>
       </div>
@@ -167,8 +167,15 @@ export function RobotView({
       />
       <div className="flex w-full shrink-0 flex-col gap-3 md:w-72">
         <Trouble glance={glance} />
-        <MotorList glance={glance} state={state} health={health} selected={shown} onSelect={onSelect} />
-        {robot?.sim !== true && <Connections robot={robot} hardware={hardware} saved={saved} />}
+        <MotorList
+          glance={glance}
+          state={state}
+          health={health}
+          selected={shown}
+          onSelect={onSelect}
+          replaying={replayed !== undefined}
+        />
+        {robot?.sim === false && <Connections robot={robot} hardware={hardware} saved={saved} />}
         {saved && experimental.collision_avoidance && (
           <CollisionsCard
             collisions={robot?.collisions ?? []}
@@ -176,14 +183,16 @@ export function RobotView({
             urdf={urdf.value}
             joints={joints}
             saved={saved}
-          />
-        )}
-        {saved && collisions && experimental.collision_avoidance && (
-          <KeepOutCard
-            boxes={collisions.boxes}
-            tones={keepOut.keepOut.tones}
-            gaps={keepOut.gaps}
-            live={isLive(robot)}
+            keepOut={
+              collisions && (
+                <KeepOutRows
+                  boxes={collisions.boxes}
+                  tones={keepOut.keepOut.tones}
+                  gaps={keepOut.gaps}
+                  live={isLive(robot)}
+                />
+              )
+            }
           />
         )}
       </div>
@@ -200,14 +209,9 @@ function Trouble({ glance }: { glance: Glance }) {
 
   let title: string
   let line: string
-  if (robot === undefined) return null
-  if (robot.phase === 'estopped') {
-    title = 'E-stopped'
-    line = 'The arms are frozen where they were, torque on. Release to go on from there.'
-  } else if (fault !== null) {
-    title = 'Stopped on a fault'
-    line = 'The drives hold their last command. The error log says how to recover.'
-  } else if (bad > 0) {
+  // The banner over every tab already says an e-stop or a fault.
+  if (robot === undefined || robot.phase === 'estopped' || fault !== null) return null
+  if (bad > 0) {
     title = `${bad} ${bad === 1 ? 'motor needs' : 'motors need'} attention`
     line = robot.faults
       .map((joint) => `${armLabel(saved, joint.arm)} ${jointLabel(joint.joint)}: ${joint.status}`)
@@ -224,7 +228,7 @@ function Trouble({ glance }: { glance: Glance }) {
       <span className="size-3.5 shrink-0 animate-pulse rounded-full bg-bad" />
       <span className="flex min-w-0 flex-col gap-0.5">
         <span className="font-semibold">{title}</span>
-        <span className="truncate text-[13px] text-ink-2" title={line}>
+        <span className="line-clamp-3 text-[13px] text-ink-2" title={line}>
           {line}
         </span>
       </span>
@@ -289,7 +293,7 @@ function Connections({
             title="Probes every CAN interface for motors and runs the saved workcell's readiness check; holds the robot down meanwhile"
           >
             {hardware.scanning ? <Spinner className="size-3.5" /> : <ScanSearch className="size-3.5" />}
-            Scan buses
+            Scan CAN interfaces
           </Button>
         )}
       </span>
@@ -325,9 +329,14 @@ function Connections({
           </span>
         </Row>
       ))}
+      {report?.interfaces?.length === 0 && !hardware.live && (
+        <span className="text-[13px] leading-[18px] text-muted">
+          No CAN interface is up on the robot&apos;s computer. Check the CAN interface is plugged in.
+        </span>
+      )}
       {report === undefined && !hardware.live && (
         <span className="text-[13px] leading-[18px] text-muted">
-          The robot is inactive. Scan buses to see what answers on each CAN interface.
+          The robot is inactive. Scan CAN interfaces to see what answers on each CAN interface.
         </span>
       )}
       {report?.report && !report.report.ok && (

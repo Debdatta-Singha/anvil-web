@@ -32,7 +32,7 @@ export function ProtectionNotice({ robot }: { robot: RobotStatus | undefined }) 
         </span>
         <span>
           {stopped
-            ? `${DONE[action]} Nothing new can drive the arms until the motor is back under the level; the levels are under Settings, Safety.`
+            ? `${DONE[action]} Nothing new can drive the arms until the motor is back under the level; the levels are under Settings › Safety.`
             : 'Take the load off it or let it rest: past its limit a drive lets go of its joint.'}
         </span>
       </div>

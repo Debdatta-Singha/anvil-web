@@ -234,6 +234,18 @@ def test_a_scene_chosen_while_up_is_the_one_the_next_activate_stands_the_robot_i
         config.SIM_WORLD.world(robot=robot.load_workcell().robot).place(body="apple", position_m=[0.48, 0.0, 0.5])
 
 
+@pytest.mark.usefixtures("client")
+def test_a_world_whose_server_stopped_is_set_up_again_rather_than_handed_back() -> None:
+    """A sim server that stops takes its world with it; the next ask sets up another, so Activate, the cameras and the
+    sim view come back without restarting the app."""
+    robot_config = robot.load_workcell().robot
+    lost = config.SIM_WORLD.world(robot=robot_config)
+    server = lost._server._process  # noqa: SLF001
+    server.kill()
+    server.wait()
+    assert config.SIM_WORLD.world(robot=robot_config) is not lost
+
+
 def test_the_estop_freezes_a_homing_run_where_it_is_and_release_goes_on_from_there(client: TestClient) -> None:
     """Mid-run, the e-stop leaves the arms where the run had them, not where it was going, and nothing moves until
     released; the run's worker gives the robot back at once rather than at its timeout."""

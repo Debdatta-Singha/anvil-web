@@ -44,12 +44,14 @@ export function UpdateBanner() {
         <span className="font-semibold text-ink">
           {updating
             ? `Updating to ${newer}: the page reloads when it is done`
-            : `${newer} is available; this computer runs anvil-web ${status.installed}`}
+            : `${newer} is available; the robot’s computer runs anvil-web ${status.installed}`}
         </span>
         <span className="text-ink-2">
           {action.error !== null
             ? errorText(action.error)
-            : 'Updating restarts the web app, so bring the robot down and stop any recording first.'}
+            : updating
+              ? null
+              : 'Updating restarts the web app, so bring the robot down and stop any recording first.'}
         </span>
       </div>
       {updating ? (
@@ -68,7 +70,7 @@ export function UpdateBanner() {
       <PasswordDialog
         open={asking}
         title="Update"
-        description="This runs as root, so it takes your password on this computer. It is handed to sudo and kept nowhere."
+        description="This runs as root, so it takes your password on the robot’s computer. It is handed to sudo and kept nowhere."
         confirm="Update"
         onSubmit={update}
         onClose={() => setAsking(false)}

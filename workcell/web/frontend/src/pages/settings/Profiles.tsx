@@ -29,6 +29,9 @@ import { cn } from '@/lib/utils'
 
 import { useLoaded } from '../robot-info/data'
 
+// The longest name the backend takes for a profile or a preset.
+const NAME_MAX = 64
+
 const selectClass =
   'h-9 min-w-0 flex-1 cursor-pointer truncate rounded-sm border border-line-strong bg-card px-2 text-sm font-semibold outline-none focus-visible:border-ink disabled:cursor-not-allowed disabled:opacity-40'
 const inputClass =
@@ -160,8 +163,10 @@ export function Profiles({
       <ErrorNote error={action.error ?? loaded.error} />
       {profiles.length === 0 ? (
         <p className="rounded-md bg-surface px-4 py-3 text-sm text-muted">
-          No {controllerLabel(controller).toLowerCase()} profiles yet. Tune the arms and Apply, save what runs as a
-          preset below, then make a profile of it.
+          No {controllerLabel(controller).toLowerCase()} profiles yet.{' '}
+          {live
+            ? 'Tune the arms and Apply, save what runs as a preset below, then make a profile of it.'
+            : 'Tune the arms and Save to workcell, then Activate: save what runs as a preset below, then make a profile of it.'}
         </p>
       ) : (
         <ul className="flex flex-col gap-2">
@@ -398,7 +403,7 @@ function SaveRunning({
 }) {
   const [name, setName] = useState('')
   const save = async () => {
-    if ((await onSave(name.trim())) !== undefined) setName('')
+    if ((await onSave(name.trim())) === true) setName('')
   }
   return (
     <form
@@ -411,6 +416,7 @@ function SaveRunning({
       <input
         aria-label={`Name for ${label.toLowerCase()}`}
         value={name}
+        maxLength={NAME_MAX}
         placeholder={placeholder}
         disabled={why !== null}
         title={why ?? undefined}
@@ -506,15 +512,21 @@ function PresetRow({
   )
 }
 
-/** Every joint's gains and speed an arm preset holds, a table per kind of arm. */
+/** Every joint's gains and speed an arm preset holds, a table per kind of arm and per arm tuned apart from its kind. */
 function ArmDetail({ preset }: { preset: ArmPreset }) {
+  const apartOf = (kind: ArmPreset['arms'][number]) =>
+    preset.arms.filter((arm) => arm.arm && arm.variant === kind.variant && arm.role === kind.role).map((arm) => arm.arm)
   return (
     <div className="flex flex-col gap-3 pt-1">
       {preset.arms.map((arm) => (
-        <table key={`${arm.role} ${arm.variant}`} className="w-full max-w-md font-mono text-xs">
+        <table key={`${arm.role} ${arm.variant} ${arm.arm ?? ''}`} className="w-full max-w-md font-mono text-xs">
           <caption className="pb-1 text-left font-sans text-[11px] font-semibold text-muted">
             {arm.role} {variantLabel(arm.variant)}
-            {arm.tcp_max_mps !== null && arm.tcp_max_mps !== undefined && ` · tool ≤ ${gainText(arm.tcp_max_mps)} m/s`}
+            {arm.arm ? ` · ${arm.arm} arm` : apartOf(arm).length > 0 && ` · every arm but ${apartOf(arm).join(', ')}`}
+            {arm.role !== 'leader' &&
+              arm.tcp_max_mps !== null &&
+              arm.tcp_max_mps !== undefined &&
+              ` · tool ≤ ${gainText(arm.tcp_max_mps)} m/s`}
           </caption>
           <thead>
             <tr className="text-muted">
@@ -542,22 +554,36 @@ function ArmDetail({ preset }: { preset: ArmPreset }) {
   )
 }
 
-/** Every setting a gripper preset holds, each with its unit. */
+/** Every setting a gripper preset holds, each with its unit, and those of each arm it holds apart. */
 function GripperDetail({ preset }: { preset: GripperPreset }) {
-  const values: Record<string, number | undefined> = { kp: preset.kp, kd: preset.kd, ...preset.assist }
+  const apart = Object.keys(preset.arms)
+  const groups = [
+    { caption: apart.length > 0 ? `every arm but ${apart.join(', ')}` : null, settings: preset },
+    ...Object.entries(preset.arms).map(([arm, settings]) => ({ caption: `${arm} arm`, settings })),
+  ]
   return (
-    <dl className="grid max-w-md grid-cols-[auto_1fr] gap-x-4 gap-y-0.5 pt-1 text-xs">
-      {GRIPPER_FIELDS.map(({ key, label, unit }) =>
-        values[key] === undefined ? null : (
-          <div key={key} className="contents">
-            <dt className="text-muted">{label}</dt>
-            <dd className="font-mono">
-              {gainText(values[key])} {unit}
-            </dd>
+    <div className="flex flex-col gap-3 pt-1">
+      {groups.map(({ caption, settings }) => {
+        const values: Record<string, number | undefined> = { kp: settings.kp, kd: settings.kd, ...settings.assist }
+        return (
+          <div key={caption ?? ''} className="flex flex-col gap-1">
+            {caption && <span className="text-[11px] font-semibold text-muted">{caption}</span>}
+            <dl className="grid max-w-md grid-cols-[auto_1fr] gap-x-4 gap-y-0.5 text-xs">
+              {GRIPPER_FIELDS.map(({ key, label, unit }) =>
+                values[key] === undefined ? null : (
+                  <div key={key} className="contents">
+                    <dt className="text-muted">{label}</dt>
+                    <dd className="font-mono">
+                      {gainText(values[key])} {unit}
+                    </dd>
+                  </div>
+                )
+              )}
+            </dl>
           </div>
         )
-      )}
-    </dl>
+      })}
+    </div>
   )
 }
 
@@ -591,6 +617,7 @@ function Name({ name, disabled, onRename }: { name: string; disabled: boolean; o
       autoFocus
       aria-label={`New name for ${name}`}
       value={typed}
+      maxLength={NAME_MAX}
       onChange={(event) => setTyped(event.target.value)}
       onBlur={commit}
       onKeyDown={(event) => {
@@ -702,6 +729,7 @@ function NewProfile({
           autoFocus
           value={name}
           placeholder="e.g. stiff-arm-firm-grip"
+          maxLength={NAME_MAX}
           onChange={(event) => setName(event.target.value)}
           className="h-11 rounded-sm border border-line-strong bg-card px-3 text-sm font-normal outline-none focus-visible:border-ink"
         />

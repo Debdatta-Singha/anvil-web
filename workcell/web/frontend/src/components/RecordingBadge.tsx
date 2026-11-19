@@ -17,7 +17,7 @@ export function RecordingBadge({ className }: { className?: string }) {
   return (
     <Link
       to="/"
-      title={`Recording into ${recording.session ?? 'a session'}: the record button on Control stops it`}
+      title={`Recording into ${recording.session ?? 'a session'}: Success or Failure on Control stops it`}
       data-testid="recording"
       className={cn(
         'flex h-9 shrink-0 items-center gap-2 rounded-sm bg-ink px-3 text-sm font-bold text-white hover:text-white',

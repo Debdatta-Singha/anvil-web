@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { call, client, errorText } from '@/api/client'
 import { CameraView } from '@/components/CameraView'
 import { Spinner } from '@/components/ui/Spinner'
+import { useHealth } from '@/health/context'
 import { cn } from '@/lib/utils'
 
 // Frames a second asked of the camera while focusing: enough to follow a hand on the lens.
@@ -48,6 +49,7 @@ function useOpenCameras(): Opened {
 export function CameraFocus() {
   const opened = useOpenCameras()
   const [picked, setPicked] = useState<string | null>(null)
+  const inSim = useHealth().glance.sim === true
 
   if (opened.state === 'opening') {
     return (
@@ -70,13 +72,15 @@ export function CameraFocus() {
   const camera = picked !== null && opened.names.includes(picked) ? picked : opened.names[0]!
   return (
     <div className="flex flex-col gap-4">
-      <p
-        className="flex items-center gap-3 rounded-md border-2 border-accent bg-accent/10 px-4 py-3 text-base font-semibold"
-        data-testid="focus-note"
-      >
-        <RotateCw className="size-5 shrink-0 text-accent" />
-        Twist the lens by hand to focus: screw it in or out until the image is sharp.
-      </p>
+      {!inSim && (
+        <p
+          className="flex items-center gap-3 rounded-md border-2 border-accent bg-accent/10 px-4 py-3 text-base font-semibold"
+          data-testid="focus-note"
+        >
+          <RotateCw className="size-5 shrink-0 text-accent" />
+          Twist the lens by hand to focus: screw it in or out until the image is sharp.
+        </p>
+      )}
       {opened.names.length > 1 && (
         <div role="group" aria-label="Camera" className="flex flex-wrap gap-1 self-start rounded-md bg-surface p-1">
           {opened.names.map((name) => (

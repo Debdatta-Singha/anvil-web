@@ -342,7 +342,7 @@ async function main() {
       for (const route of routes) failures += await visit(browser, base, route, 'up')
       // A dialog over the page, which takes every click outside it but the e-stop's, and stays open through one.
       failures += await visit(browser, base, '/', 'dialog', async (page) => {
-        await page.getByRole('button', { name: /^Mode: / }).click({ timeout: ROUTE_TIMEOUT_MS })
+        await page.getByRole('button', { name: /^Change robot & control/ }).click({ timeout: ROUTE_TIMEOUT_MS })
         await page.getByRole('dialog').waitFor({ timeout: ROUTE_TIMEOUT_MS })
         const covered = await eStopCovered(page)
         if (covered !== null) throw new Error(`over a dialog, ${covered}`)
@@ -352,7 +352,12 @@ async function main() {
         await estop.filter({ hasText: 'Release' }).waitFor({ timeout: ROUTE_TIMEOUT_MS })
         if (!(await page.getByRole('dialog').isVisible())) throw new Error('pressing the e-stop closed the dialog')
         await estop.click()
+        await page
+          .getByRole('dialog', { name: 'Release the e-stop?' })
+          .getByRole('button', { name: 'Release', exact: true })
+          .click({ timeout: ROUTE_TIMEOUT_MS })
         await estop.filter({ hasText: 'E-stop' }).waitFor({ timeout: ROUTE_TIMEOUT_MS })
+        if (!(await page.getByRole('dialog').isVisible())) throw new Error('releasing the e-stop closed the dialog')
       })
       for (const route of ['/', '/settings']) failures += await narrow(browser, base, route)
       for (const route of ['/', '/cameras', '/info'])
@@ -381,7 +386,7 @@ async function main() {
       await api(base, 'PATCH', '/preferences', { auto_compress: false })
       await api(base, 'DELETE', '/recording', { discard: false })
       failures += await visit(browser, base, '/', 'inspect', async (page) => {
-        const row = page.getByRole('button', { name: /^Open episode #\d+$/ }).first()
+        const row = page.getByRole('button', { name: /^Peek at episode #\d+$/ }).first()
         // Its row holds its shares and its length side by side, none drawn over another.
         const overflowing = await row.evaluate(
           (button) =>
@@ -401,7 +406,7 @@ async function main() {
           await sleep(SETTLE_MS)
           await page.screenshot({ path: join(args.screenshots, 'peek-home.png') })
         }
-        await peek.getByRole('link', { name: /^Open episode #\d+ in Inspect$/ }).click({ timeout: ROUTE_TIMEOUT_MS })
+        await peek.getByRole('link', { name: /^Inspect episode #\d+$/ }).click({ timeout: ROUTE_TIMEOUT_MS })
         await page
           .getByRole('img', { name: /joint angles/ })
           .first()
@@ -463,7 +468,7 @@ async function main() {
       })
       // Deleted from the Teleop list in two clicks, as from Data: its trash, then the confirmation.
       failures += await visit(browser, base, '/', 'deleted', async (page) => {
-        const rows = page.getByTestId('episodes').getByRole('button', { name: /^Open episode #\d+$/ })
+        const rows = page.getByTestId('episodes').getByRole('button', { name: /^Peek at episode #\d+$/ })
         await rows.first().waitFor({ timeout: ROUTE_TIMEOUT_MS })
         const before = await rows.count()
         await page

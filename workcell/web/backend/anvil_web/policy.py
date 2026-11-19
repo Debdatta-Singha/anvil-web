@@ -1,10 +1,10 @@
 """The policy: a client off the box, a trained model say, sends commands to `POST /policy/command`, which move the arms
 only once teleop has handed it them, with `PUT /driving` or a headset button; until then each is refused, saying so.
 
-Each command names its controller, which the policy makes active when it changes, the arms holding where they are as
-it does. Nothing runs here between commands. `ee_pose` and `joint` are streamed: one older than the controllers'
-staleness bound, 100 ms, has the arms hold where they are, so a client sends at 10 Hz or faster. A `joint_trajectory`
-is sent once and played through, ending at rest.
+Each command names its controller, which the policy makes active when it changes, the arms holding where they are as it
+does. Nothing runs here between commands. `ee_pose` and `joint` are streamed: the arms go to the last one's target and
+hold there, and one that arrives older than the controllers' staleness bound, 100 ms, is ignored, so a client sends
+small steps at 10 Hz or faster. A `joint_trajectory` is sent once and played through, ending at rest.
 
 A command's positions are absolute, or deltas from the `state` the stream sent that its `relative_to_t_ns` names, which
 the backend applies them to before the loop sees them: joint positions are added to that state's, and an `ee_pose`
@@ -172,17 +172,23 @@ class Policy:
         with self._lock:
             self._driving = False
 
-    def send(self, target: "JointTarget | EePoseTarget | TrajectoryTarget") -> None:
-        """Hands `target` to the loop, its controller made active first when it is not already; refused while
-        teleop drives or while paused."""
+    def send(self, target: "JointTarget | EePoseTarget | TrajectoryTarget", driver: str | None) -> None:
+        """Hands `target` to the loop, its controller made active first when it is not already; refused while the
+        teleop driver attached, `driver` by name, drives, while nothing does, and while paused."""
         ctrl_cmd = _command(target=target)
         with self._lock:
             self._last_sent_at = time.monotonic()
             if not self._driving or self._paused:
                 self._blocked += 1
-            if not self._driving:
-                message = "teleop drives the arms; send again once GET /policy says the policy drives"
+            if not self._driving and driver is not None:
+                message = f"the {driver} driver drives the arms; send again once they are handed back to the policy"
                 raise ApiError(status_code=409, code="teleop_driving", message=message)
+            if not self._driving:
+                message = (
+                    "nothing drives the arms, which hold where they are, as after the e-stop's Release or a hold; "
+                    'PUT /driving {"by": "policy"} hands them to the policy'
+                )
+                raise ApiError(status_code=409, code="nothing_driving", message=message)
             if self._paused:
                 raise ApiError(
                     status_code=409, code="paused", message="the robot is moving on its own; send again after"

@@ -33,7 +33,7 @@ export function useChecks(
 const RUNNING_CAN: CheckRow = {
   id: 'can',
   kind: 'can',
-  label: 'CAN buses',
+  label: 'CAN interfaces',
   call: 'GET /hardware',
   state: 'running',
   result: 'Checking…',
@@ -62,14 +62,14 @@ function useHardwareRows(run: number, robot: RobotStatus | undefined, saved: Wor
       stale = true
     }
   }, [run, down, sim, saved])
-  if (robot !== undefined && !down) {
-    const result = 'The robot is active and holds the buses'
-    const help = 'Deactivate it on the command center, then re-run the checks.'
+  if (sim) {
+    const result = 'Not checked: the sim is chosen, which has no CAN interfaces'
+    const help = 'Choose Hardware in Robot & control to check the arms.'
     return [{ ...RUNNING_CAN, state: 'skipped', result, help }]
   }
-  if (sim) {
-    const result = 'Not checked: the sim is chosen, which has no CAN buses'
-    const help = 'Choose Hardware in Your system to check the arms.'
+  if (robot !== undefined && !down) {
+    const result = 'The robot is active and holds the CAN interfaces'
+    const help = 'Deactivate it on the Command Center, then re-run the checks.'
     return [{ ...RUNNING_CAN, state: 'skipped', result, help }]
   }
   return answered?.run === run ? answered.rows : [RUNNING_CAN]
@@ -81,14 +81,18 @@ const CAMERAS_ROW = { id: 'cameras', kind: 'cameras' as const, label: 'Cameras',
 function useCameraRow(run: number, saved: WorkcellWire | null): CheckRow {
   const [answered, setAnswered] = useState<{ run: number; row: CheckRow } | null>(null)
   useEffect(() => {
-    const wanted = (saved?.cameras ?? []) as CameraWire[]
     let stale = false
     const show = (next: CheckRow) => {
       if (!stale) setAnswered({ run, row: next })
     }
+    if (saved === null) {
+      show({ ...CAMERAS_ROW, state: 'skipped', result: 'Not checked: no workcell saved', lines: [] })
+      return
+    }
+    const wanted = (saved.cameras ?? []) as CameraWire[]
     void (async () => {
       const devices = await call(client.GET('/api/v1/cameras/devices')).catch(() => [])
-      const devicesLine = `Video devices on this machine: ${devices.map((device) => device.name || device.device).join(', ') || 'none'}`
+      const devicesLine = `Video devices on the robot’s computer: ${devices.map((device) => device.name || device.device).join(', ') || 'none'}`
       if (wanted.length === 0) {
         const help = 'The workcell names no camera, so teleop shows and records none.'
         show({ ...CAMERAS_ROW, state: 'pass', result: 'None in the workcell', lines: [devicesLine], help })
@@ -115,7 +119,7 @@ function useCameraRow(run: number, saved: WorkcellWire | null): CheckRow {
         if (status.error !== null) return { label: camera.name, detail: status.error, state: 'warn' }
         return {
           label: camera.name,
-          detail: `${status.role} · ${status.width_px}×${status.height_px} @ ${status.fps}`,
+          detail: `${status.role} · ${status.width_px}×${status.height_px} @ ${status.fps} fps`,
           state: 'pass',
         }
       })

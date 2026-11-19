@@ -39,7 +39,7 @@ export function YourSystem({
     >
       {({ lead, body, save }) => (
         <StepLayout
-          title="What are you setting up?"
+          title="Robot & control"
           lead={lead || undefined}
           onBack={onBack}
           actions={

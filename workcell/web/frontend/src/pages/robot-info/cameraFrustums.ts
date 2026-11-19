@@ -65,17 +65,20 @@ export class CameraFrustums {
     }
   }
 
-  /** Puts `image` on `name`'s far plane, closing the one it replaces; one for a camera not drawn is closed at once. */
-  image(name: string, image: ImageBitmap): void {
+  /**
+   * Puts `image` on `name`'s far plane, or leaves it empty for `null`, closing the one it replaces; one for a camera
+   * not drawn is closed at once.
+   */
+  image(name: string, image: ImageBitmap | null): void {
     const drawn = this.drawn.get(name)
     if (drawn === undefined) {
-      image.close()
+      image?.close()
       return
     }
     const shown = drawn.texture.image as ImageBitmap | null
     drawn.texture.image = image
-    drawn.texture.needsUpdate = true
-    drawn.plane.material.visible = true
+    if (image !== null) drawn.texture.needsUpdate = true
+    drawn.plane.material.visible = image !== null
     // The GPU holds its own copy of the one replaced, or it was never shown.
     shown?.close()
   }

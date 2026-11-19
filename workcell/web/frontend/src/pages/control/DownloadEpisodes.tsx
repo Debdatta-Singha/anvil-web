@@ -44,12 +44,12 @@ export function DownloadEpisodes({
         }}
       >
         <Download className="size-4" />
-        Download…
+        Download
       </Button>
       {open && (
         <DialogContent
           title="Download episodes"
-          description="Pick whole sessions or single episodes. They download as one .tar, laid out by session as the machine keeps them."
+          description="Pick whole sessions or single episodes. They download as one .tar, laid out by session as the robot’s computer keeps them."
           className="max-w-2xl"
         >
           <EpisodePick

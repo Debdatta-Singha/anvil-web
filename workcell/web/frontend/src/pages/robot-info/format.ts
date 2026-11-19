@@ -10,6 +10,11 @@ export function degrees(rad: number | undefined): string {
   return rad === undefined ? '—' : `${fixed(rad, 1, 180 / Math.PI)}°`
 }
 
+/** A length in meters as millimeters. */
+export function millimeters(length_m: number): string {
+  return `${fixed(length_m, 1, 1000)} mm`
+}
+
 export function newtonMeters(tau: number | undefined): string {
   return tau === undefined ? '—' : `${fixed(tau, 2)} N·m`
 }

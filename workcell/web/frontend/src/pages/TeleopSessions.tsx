@@ -4,7 +4,7 @@ import { useState } from 'react'
 
 import { call, client } from '@/api/client'
 import type { Sessions } from '@/api/sessions'
-import { episodesText } from '@/api/teleop'
+import { episodesText, NO_SESSIONS } from '@/api/teleop'
 import { ErrorNote } from '@/components/ErrorNote'
 import { Button } from '@/components/ui/Button'
 import { Dialog, DialogClose, DialogContent } from '@/components/ui/Dialog'
@@ -12,7 +12,7 @@ import { Spinner } from '@/components/ui/Spinner'
 import { useAction } from '@/lib/useAction'
 import { cn } from '@/lib/utils'
 
-import { modifiedText } from './control/time'
+import { whenText } from './control/time'
 
 /**
  * The session recording goes into, the pinned one, for the page and the headset alike: picking one in the menu pins
@@ -38,7 +38,7 @@ export function SessionMenu({
             type="button"
             data-testid="session-menu"
             title={recording ? 'Stop recording to change the session' : 'Where recording goes'}
-            className="flex h-11 w-full cursor-pointer items-center gap-2 rounded-sm border border-line-strong bg-card pr-3 pl-3.5 text-[15px] hover:bg-surface disabled:cursor-not-allowed disabled:opacity-40 data-[state=open]:border-ink"
+            className="flex h-11 w-full shrink-0 cursor-pointer items-center gap-2 rounded-sm border border-line-strong bg-card pr-3 pl-3.5 text-[15px] hover:bg-surface disabled:cursor-not-allowed disabled:opacity-40 data-[state=open]:border-ink"
           >
             <span className="text-muted">Session</span>
             <b className="flex-1 truncate text-left font-semibold">{sessions.pinned?.name ?? 'none yet'}</b>
@@ -52,11 +52,11 @@ export function SessionMenu({
             className="z-50 flex max-h-[min(480px,var(--radix-dropdown-menu-content-available-height))] w-90 flex-col overflow-y-auto rounded-lg border border-line bg-card p-2 shadow-xl"
           >
             <DropdownMenu.Label className="px-3 pt-1.5 pb-1 text-xs font-semibold text-muted">
-              Sessions on this machine · recording goes into the checked one
+              Sessions on the robot&apos;s computer · recording goes into the checked one
             </DropdownMenu.Label>
             {sessions.sessions === null && <p className="px-3 py-2 text-sm text-muted">Reading…</p>}
             {sessions.sessions !== null && listed.length === 0 && (
-              <p className="px-3 py-2 text-sm text-muted">None yet: Start recording makes one.</p>
+              <p className="px-3 py-2 text-sm text-muted">{NO_SESSIONS}</p>
             )}
             <DropdownMenu.RadioGroup
               value={sessions.pinned?.name ?? ''}
@@ -75,7 +75,7 @@ export function SessionMenu({
                   <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                     <span className="truncate font-semibold">{session.name}</span>
                     <span className="truncate text-[13px] text-muted">
-                      {episodesText(session.episodes)} · {modifiedText(session.modified_at)}
+                      {episodesText(session.episodes)} · {whenText(session.modified_at)}
                       {session.task ? ` · ${session.task}` : ''}
                     </span>
                   </span>
@@ -129,61 +129,70 @@ function NewSession({ onCreated }: { onCreated: () => void }) {
 
   return (
     <DialogContent title="New session" className="max-w-130">
-      <label className={field}>
-        Session name
-        <input
-          className={input}
-          value={name}
-          onChange={(event) => setName(event.target.value)}
-          placeholder="e.g. cup-stacking"
-          autoComplete="off"
-        />
-        <span className="text-xs font-normal text-muted">
-          The folder its episodes go in, under the machine&apos;s episodes root. Lowercase and dashes work best; left
-          empty, the machine picks a name. A name that exists already is that session again.
-        </span>
-      </label>
-      <label className={field}>
-        Task description
-        <textarea
-          className={cn(input, 'resize-none')}
-          rows={3}
-          value={task}
-          onChange={(event) => setTask(event.target.value)}
-          placeholder="What should the robot do in each episode?"
-        />
-      </label>
-      <label className={field}>
-        Operator
-        <input
-          className={input}
-          value={operator}
-          onChange={(event) => setOperator(event.target.value)}
-          placeholder="Your name"
-        />
-      </label>
-      <label className="flex min-h-11 cursor-pointer items-center gap-3 text-[15px]">
-        <input
-          type="checkbox"
-          className="size-5 accent-ink"
-          checked={pin}
-          onChange={(event) => setPin(event.target.checked)}
-        />
-        <span>
-          Record into it from now on{' '}
-          <span className="text-muted">(this page and the headset&apos;s record buttons)</span>
-        </span>
-      </label>
-      <ErrorNote error={save.error} />
-      <div className="-mx-6 -mb-6 flex items-center justify-end gap-2.5 border-t border-line px-5 py-4">
-        <DialogClose asChild>
-          <Button variant="quiet">Cancel</Button>
-        </DialogClose>
-        <Button variant="dark" disabled={save.pending !== null} onClick={create}>
-          {save.pending ? <Spinner /> : null}
-          Save new session
-        </Button>
-      </div>
+      <form
+        className="contents"
+        onSubmit={(event) => {
+          event.preventDefault()
+          if (save.pending === null) void create()
+        }}
+      >
+        <label className={field}>
+          Session name
+          <input
+            className={input}
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            placeholder="e.g. cup-stacking"
+            autoComplete="off"
+          />
+          <span className="text-xs font-normal text-muted">
+            The folder its episodes go in, under the episodes root on the robot&apos;s computer. Lowercase and dashes
+            work best; left empty, the robot&apos;s computer picks a name. A name that exists already is that session
+            again.
+          </span>
+        </label>
+        <label className={field}>
+          Task description
+          <textarea
+            className={cn(input, 'resize-none')}
+            rows={3}
+            value={task}
+            onChange={(event) => setTask(event.target.value)}
+            placeholder="What should the robot do in each episode?"
+          />
+        </label>
+        <label className={field}>
+          Operator
+          <input
+            className={input}
+            value={operator}
+            onChange={(event) => setOperator(event.target.value)}
+            placeholder="Your name"
+          />
+        </label>
+        <label className="flex min-h-11 cursor-pointer items-center gap-3 text-[15px]">
+          <input
+            type="checkbox"
+            className="size-5 accent-ink"
+            checked={pin}
+            onChange={(event) => setPin(event.target.checked)}
+          />
+          <span>
+            Record into it from now on{' '}
+            <span className="text-muted">(this page and the headset&apos;s record buttons)</span>
+          </span>
+        </label>
+        <ErrorNote error={save.error} />
+        <div className="-mx-6 -mb-6 flex items-center justify-end gap-2.5 border-t border-line px-5 py-4">
+          <DialogClose asChild>
+            <Button variant="quiet">Cancel</Button>
+          </DialogClose>
+          <Button type="submit" variant="dark" disabled={save.pending !== null}>
+            {save.pending ? <Spinner /> : null}
+            Save new session
+          </Button>
+        </div>
+      </form>
     </DialogContent>
   )
 }

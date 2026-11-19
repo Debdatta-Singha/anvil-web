@@ -36,8 +36,9 @@ export function Startup() {
               {strict ? 'On: the robot starts only when all of it is there' : 'Off: the robot starts with what answers'}
             </span>
             <p className="max-w-150 text-sm leading-5 text-muted">
-              On, Activate stops if a motor, CAN link or camera does not answer. Off, the robot comes up without it, and
-              the Control tile says what is missing.{' '}
+              On, Activate stops if a motor, CAN interface or camera does not answer. Off, the robot comes up without
+              it, and the header's tiles say what is missing. The sim has no CAN interfaces or devices to wait on, so
+              strict start holds nothing up there.{' '}
               <InfoTip>
                 Either way, Activate refuses a robot that is not the one configured, such as a motor of the wrong model.
               </InfoTip>

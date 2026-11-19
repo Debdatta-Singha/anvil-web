@@ -38,6 +38,7 @@ export function PasswordDialog({
   const close = () => {
     setEntered('')
     setRefusal(null)
+    setPending(false)
     onClose()
   }
   const submit = (event: FormEvent) => {

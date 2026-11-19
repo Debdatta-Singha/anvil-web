@@ -21,7 +21,9 @@ EVENT_TIMEOUT_S = 5.0
 def test_state_arrives_at_the_rate_asked_and_events_as_they_happen(client: TestClient) -> None:
     """One second of `state` at 10 Hz is about ten messages of the robot's actuators; a homing says so on `events`."""
     assert client.post(ROBOT).status_code == 200
-    num_actuators = anvil.workcell.WorkcellConfig.presets()[PRESET].robot.num_actuators
+    robot = anvil.workcell.WorkcellConfig.presets()[PRESET].robot
+    num_actuators = robot.num_actuators
+    grippers = {arm.gripper_actuator for arm in robot.arms}
     with client.websocket_connect("/api/v1/stream") as socket:
         socket.send_text(json.dumps({"subscribe": {"state": STATE_HZ, "events": True}}))
         start_s = time.monotonic()
@@ -34,6 +36,8 @@ def test_state_arrives_at_the_rate_asked_and_events_as_they_happen(client: TestC
         assert all(len(envelope["data"]["q"]) == num_actuators for envelope in states)
         assert all(envelope["data"]["active"] == "joint" for envelope in states)
         assert all(0.0 <= envelope["data"]["gain_ramp"] <= 1.0 for envelope in states)
+        grip_m = states[-1]["data"]["grip_m"]
+        assert {actuator for actuator, opening_m in enumerate(grip_m) if opening_m is not None} == grippers, grip_m
 
         assert client.post(f"{ROBOT}/home").status_code == 202
         deadline_s = time.monotonic() + EVENT_TIMEOUT_S

@@ -98,7 +98,7 @@ export function ProofOfLife({
       )}
       {wrong && guideLink && (
         <div className="flex items-center justify-between gap-3 pt-1">
-          <span className="text-sm">The setup guide walks through connecting what this mode needs.</span>
+          <span className="text-sm">The setup guide walks through connecting what this robot needs.</span>
           <Button variant="quiet" size="sm" asChild>
             <Link to="/setup">Open setup guide</Link>
           </Button>

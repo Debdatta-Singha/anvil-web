@@ -13,7 +13,7 @@ import { cn } from '@/lib/utils'
 import { FramePicker } from './FramePicker'
 import { framesDrawn, NO_FRAMES } from './frames'
 import { OVERLAYS, TINT_BLURBS, TINT_SHORT } from './layers'
-import type { Tint } from './tint'
+import { tintsOffered } from './tint'
 
 const patch = (body: Partial<Schemas['Preferences']>) => call(client.PATCH('/api/v1/preferences', { body }))
 
@@ -26,9 +26,12 @@ const patch = (body: Partial<Schemas['Preferences']>) => call(client.PATCH('/api
 export function ViewLayers({
   preferences,
   cameras,
+  sim,
 }: {
   preferences: Schemas['Preferences'] | undefined
   cameras: string[]
+  /** Whether the robot is the sim's, which reports no temperatures to tint by. */
+  sim: boolean
 }) {
   const action = useAction()
   const tint = preferences?.view_tint ?? 'off'
@@ -115,9 +118,9 @@ export function ViewLayers({
                       <div
                         role="radiogroup"
                         aria-label="Tint links by"
-                        className="grid grid-cols-4 rounded-md bg-surface p-0.5"
+                        className="grid auto-cols-fr grid-flow-col rounded-md bg-surface p-0.5"
                       >
-                        {(Object.keys(TINT_SHORT) as Tint[]).map((option) => (
+                        {tintsOffered(sim, tint).map((option) => (
                           <button
                             key={option}
                             type="button"

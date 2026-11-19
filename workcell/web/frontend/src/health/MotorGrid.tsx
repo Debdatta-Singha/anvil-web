@@ -31,7 +31,7 @@ function armState(driver: DriverStatus | null, program: boolean, arm: string): s
 
 /** Every motor, one row per arm: its temperature, red on a fault, tapped to its joint on Robot info. */
 export function MotorGrid({ glance, onJoint }: { glance: Glance; onJoint: (actuator: number) => void }) {
-  const { motors, health, state, robot, saved, driver } = glance
+  const { motors, health, state, robot, saved, driver, sim } = glance
   if (motors.length === 0) return null
   const slow = loopSlow(robot)
   const rate = state === undefined ? '—' : `${Math.round(state.achieved_hz)} Hz`
@@ -73,9 +73,9 @@ export function MotorGrid({ glance, onJoint }: { glance: Glance; onJoint: (actua
                     <span className="font-mono">
                       {motorHealth === 'fault'
                         ? '!'
-                        : motorHealth === 'unreachable' || temp === undefined
+                        : motorHealth === 'unreachable' || temp === undefined || sim === true
                           ? '—'
-                          : `${Math.round(temp)}°`}
+                          : `${Math.round(temp)}°C`}
                     </span>
                   </button>
                 )

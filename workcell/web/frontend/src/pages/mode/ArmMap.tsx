@@ -112,8 +112,8 @@ export function ArmMap({
       </p>
       {ports.length === 0 && (
         <p className="rounded-md border border-warn bg-warn-bg px-4 py-2.5 text-sm text-warn">
-          No CAN interface has motors answering yet. Plug in and power the arms, then read the ports again, or carry on
-          and do it later.
+          No CAN interface has motors answering yet. Plug in and power the arms, then read the interfaces again, or
+          carry on and do it later.
         </p>
       )}
       <div className="flex flex-col divide-y divide-line rounded-md border border-line">

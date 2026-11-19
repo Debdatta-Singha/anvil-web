@@ -98,6 +98,7 @@ export function Homing() {
                 variant="ghost"
                 size="icon"
                 aria-label={`Remove waypoint ${index}`}
+                title={`Remove waypoint ${index}`}
                 disabled={busy}
                 onClick={() => void taught(`remove ${index}`, () => removeRow(index))}
               >

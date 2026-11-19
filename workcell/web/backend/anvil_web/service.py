@@ -162,7 +162,7 @@ def sudo(args: list[str], password: str | None, doing: str, timeout_s: float = C
     """Runs `args` as root through sudo, `password` the user's; refused with the reason when sudo or the command is."""
     found = shutil.which("sudo")
     if found is None:
-        raise ApiError(status_code=409, code="no_sudo", message=f"this machine has no sudo to {doing} with")
+        raise ApiError(status_code=409, code="no_sudo", message=f"the robot's computer has no sudo to {doing} with")
     done = subprocess.run(  # noqa: S603
         [found, "--stdin", "--prompt=", "--", *AS_ROOT_ENV, *args],
         input=None if password is None else f"{password}\n",
@@ -238,7 +238,7 @@ def setup(user: str, force: bool) -> None:
     # A restart drops whatever the web app is driving, so it waits for an idle robot unless told otherwise.
     if (busy := held_links()) and not force:
         sys.exit(
-            "a robot is up, so the web app cannot restart; nothing was set up. Held CAN links:\n  "
+            "a robot is up, so the web app cannot restart; nothing was set up. Held CAN interfaces:\n  "
             + "\n  ".join(busy)
             + "\nbring the robot down and run this again, or pass --force"
         )
@@ -283,7 +283,7 @@ def update(version: str | None, user: str, uv_path: str, force: bool, betas: boo
         )
         if (busy := held_links()) and not force:
             sys.exit(
-                "a robot is up, so the web app cannot restart; nothing was updated. Held CAN links:\n  "
+                "a robot is up, so the web app cannot restart; nothing was updated. Held CAN interfaces:\n  "
                 + "\n  ".join(busy)
                 + "\nbring the robot down and run this again, or pass --force"
             )

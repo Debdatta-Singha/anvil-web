@@ -72,6 +72,7 @@ def test_a_profile_is_made_of_presets_switched_to_and_kept_for_the_next_robot_up
         {
             "variant": "openyam/v1",
             "role": "follower",
+            "arm": None,
             "joints": [
                 {"kp": joint["kp"], "kd": joint["kd"], "max_dps": max_dps}
                 for joint, max_dps in zip(
@@ -148,13 +149,25 @@ def test_a_profile_is_judged_against_the_robots_arms(client: TestClient) -> None
     assert refused.status_code == 422, refused.text
     assert refused.json()["code"] == "profile_doesnt_fit"
 
-    # Two arms of a kind tuned apart cannot be one arm preset, which holds one tuning for both.
-    apart = client.get(SETTINGS).json()
+    # Two arms tuned apart are presets holding the second's own, and each is switched back to its own.
+    at_up = client.get(SETTINGS).json()
+    apart = copy.deepcopy(at_up)
     apart["tuning"][1]["joints"][0]["kp"] = apart["tuning"][1]["joints"][0]["kp"] / 2
+    apart["tuning"][1]["gripper"]["assist"]["max_torque_nm"] = 0.5
     assert client.patch(SETTINGS, json=apart).status_code == 200
-    refused = client.post(ARM_PRESETS, json={"name": "lopsided", "controller": "joint"})
-    assert refused.status_code == 422, refused.text
-    assert "left and right are both follower openarm/v2 arms" in refused.json()["message"]
+    assert client.post(ARM_PRESETS, json={"name": "lopsided", "controller": "joint"}).status_code == 200
+    saved = client.post(PRESETS, json={"name": "lopsided", "controller": "joint"})
+    assert saved.status_code == 200, saved.text
+    [lopsided] = [one for one in saved.json()["arm_presets"] if one["name"] == "lopsided"]
+    assert [(gains["role"], gains["arm"]) for gains in lopsided["arms"]] == [("follower", None), ("follower", "right")]
+    [lopsided_grip] = [one for one in saved.json()["gripper_presets"] if one["name"] == "lopsided"]
+    assert list(lopsided_grip["arms"]) == ["right"]
+    parts = {"arm_preset": lopsided["id"], "gripper_preset": lopsided_grip["id"]}
+    made = client.post(PROFILES, json={"name": "lopsided", "controller": "joint", **parts})
+    assert made.status_code == 200, made.text
+    [lopsided_profile] = [one for one in made.json()["profiles"] if one["name"] == "lopsided"]
+    assert client.post(f"{SETTINGS}/reset").json() == at_up
+    assert client.post(f"{PROFILES}/{lopsided_profile['id']}/apply").json() == apart
 
 
 def test_a_headset_button_switches_profiles_on_the_requests_path(client: TestClient) -> None:

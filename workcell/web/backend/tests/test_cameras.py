@@ -43,7 +43,7 @@ class _Opened(dict):
     def __init__(self, workcell: anvil.workcell.WorkcellConfig, world: object) -> None:  # noqa: ARG002  the real one's signature
         [camera] = workcell.cameras
         if camera.name in _Opened.unplugged:
-            message = f"cannot open {camera.device}"
+            message = f"the workcell's {camera.name} camera did not open: cannot open {camera.device}"
             raise RuntimeError(message)
         super().__init__({camera.name: _Camera()})
         self.closed = False
@@ -67,7 +67,7 @@ def test_a_camera_that_died_or_was_missing_is_opened_again_when_asked(
     opened = cameras.open()
     assert [(status.name, status.error) for status in opened] == [
         ("head", None),
-        ("wrist", "did not open: cannot open /dev/wrist"),
+        ("wrist", "the workcell's wrist camera did not open: cannot open /dev/wrist"),
     ]
     cameras.open()
     warned = [record for record in caplog.records if record.levelno >= logging.WARNING]

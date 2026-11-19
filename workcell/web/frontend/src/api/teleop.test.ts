@@ -20,6 +20,8 @@ const episode = (session: string, index: number) => ({
   cameras: [],
   outcome: null,
   note: null,
+  annotations: [],
+  relabeled: false,
 })
 
 describe('episodes', () => {

@@ -34,6 +34,7 @@ REQUESTED = (
     "rehome",
     "record_start",
     "record_stop",
+    "toggle_recording",
     "mark_success",
     "mark_failure",
     "annotate",
@@ -41,12 +42,14 @@ REQUESTED = (
     "controller_on",
     "controller_off",
     "toggle_controller",
+    "take_arms",
+    "hand_back",
     "take_over",
 )
-# The requests that carry what the binding table writes after the colon: a number, or a controller.
-WITH_ARGUMENT = {"switch_profile", "annotate", "controller_on", "controller_off", "toggle_controller"}
 # Where an episode keeps the headset's raw input, each frame as the app read it.
 INPUT_TOPIC = "/quest/input"
+# The modes the app's own buttons switch, as the configuration's wire names them, each said on the page as it changes.
+MODES = ("motion_frame", "position_scale", "velocity_ff", "rigid", "axis_locks")
 
 logger = logging.getLogger(__name__)
 
@@ -114,6 +117,8 @@ class Quest:
             raise
         for hand, enabled in _enabled.items():
             self._app.set_enabled(hand=hand, enabled=enabled)
+        # The modes as last said, so a button's change is told from the configuration rather than from its name.
+        self._modes = _modes(quest_config=self._app.config)
         self.kind = CONTROLLER
         runtime.activate(controller=runtime.controller(kind=CONTROLLER))
         self._arm_names = [arm.name for arm in robot_config.arms]
@@ -199,8 +204,19 @@ class Quest:
         """Takes `quest_config`, called holding the lock. A frame newly world is recentered on the next poll."""
         was = self._app.config.motion_frame
         self._app.config = quest_config
+        self._modes = _modes(quest_config=self._app.config)
         if quest_config.motion_frame != was:
             self._recentered = False
+
+    def _say_changes(self, fired: list[anvil.apps.QuestFired]) -> None:
+        """Asks the backend to say each mode the buttons just `fired` changed, as the configuration reads, whichever
+        actions they were bound to."""
+        if not fired:
+            return
+        modes = _modes(quest_config=self._app.config)
+        for message in _changes(before=self._modes, after=modes, arm_names=self._arm_names):
+            self._requests.put(f"say:{message}")
+        self._modes = modes
 
     def _run(self) -> None:
         """Polls at the command rate. The deadline advances by the period, not from now, so a late pass is caught up
@@ -254,13 +270,13 @@ class Quest:
                     "the operator pressed the headset's %s button, which was refused: %s", fired.action, fired.refused
                 )
             elif fired.action.name in REQUESTED:
-                request = fired.action.name
-                # Which profile, annotation or controller, as the binding table writes it: switch_profile:<number>.
-                if request in WITH_ARGUMENT:
-                    request = f"{request}:{fired.action.argument}"
-                self._requests.put(request)
+                # With what it carries as the binding table writes it, a profile's number or an outcome:
+                # switch_profile:3, record_stop:success.
+                bound = isinstance(fired.action, anvil.apps.QuestBoundAction)
+                self._requests.put(f"{fired.action.name}:{fired.action.argument}" if bound else fired.action.name)
             else:
                 logger.info("the operator pressed the headset's %s button", fired.action)
+        self._say_changes(fired=app_output.fired)
         if self._headset.take_reset():
             self._app.reset()
 
@@ -280,8 +296,9 @@ def set_enabled(hand: anvil.apps.QuestHand, enabled: bool, driver: Quest | None)
 
 def configured(family: str) -> anvil.apps.QuestConfig:
     """The configuration the driver attaches with to an arm of `family`: the one last edited for it, else the shipped
-    one. One kept from a build that no longer reads it is read again with the shipped haptics, which change shape most
-    often, and failing that passed over for the shipped one, saying why."""
+    one. A binding kept by a build whose action this one does not know leaves its button unbound. One kept from a build
+    that no longer reads it is read again with the shipped haptics, which change shape most often, and failing that
+    passed over for the shipped one, saying why."""
     kept = config.load_preferences().quest_configs.get(family)
     if kept is None:
         return anvil.apps.QuestConfig.shipped(family=family)
@@ -289,21 +306,39 @@ def configured(family: str) -> anvil.apps.QuestConfig:
     unhaptic = {name: value for name, value in kept.items() if name != "haptics"}
     for wire in ({**shipped, **kept}, {**shipped, **unhaptic}):
         try:
-            return anvil.apps.QuestConfig.from_json(wire=json.dumps(wire))
+            return anvil.apps.QuestConfig.from_saved(wire=json.dumps(wire))
         except (ValueError, TypeError) as error:
             logger.warning("the %s Quest configuration kept in the preferences does not read (%s)", family, error)
     return anvil.apps.QuestConfig.shipped(family=family)
 
 
 def keep(family: str, quest_config: anvil.apps.QuestConfig) -> None:
-    """Keeps `quest_config` in the preferences as the one the driver attaches with to an arm of `family`."""
+    """Keeps `quest_config` in the preferences as the one the driver attaches with to an arm of `family`. A binding kept
+    by a build whose action this one does not know stays kept for that build, unless `quest_config` binds its button."""
     shipped = json.loads(anvil.apps.QuestConfig.shipped(family=family).to_json())
-    kept = config.differences(shipped=shipped, kept=json.loads(quest_config.to_json()))
-    config.update_preferences(
-        change=lambda preferences: preferences.model_copy(
-            update={"quest_configs": {**preferences.quest_configs, family: kept}}
-        )
-    )
+    written = json.loads(quest_config.to_json())
+
+    def change(preferences: config.Preferences) -> config.Preferences:
+        unread = _unread(shipped=shipped, kept=preferences.quest_configs.get(family, {}))
+        wire = written | {table: names | written[table] for table, names in unread.items()}
+        kept = config.differences(shipped=shipped, kept=wire)
+        return preferences.model_copy(update={"quest_configs": {**preferences.quest_configs, family: kept}})
+
+    config.update_preferences(change=change)
+
+
+def _unread(shipped: dict[str, Any], kept: dict[str, Any]) -> dict[str, dict[str, str]]:
+    """Of the binding tables `kept` holds, the bindings this release cannot read, which `configured` leaves unbound."""
+    tables = {table: kept[table] for table in ("bindings", "holds") if table in kept}
+    try:
+        read = json.loads(anvil.apps.QuestConfig.from_saved(wire=json.dumps(shipped | tables)).to_json())
+    except (ValueError, TypeError):
+        # None of it reads, which `configured` has said; there is no telling the bindings apart.
+        return {}
+    return {
+        table: {button: name for button, name in names.items() if button not in read[table]}
+        for table, names in tables.items()
+    }
 
 
 def attach(  # noqa: PLR0913, PLR0917  every driver is attached with the same parts
@@ -322,6 +357,28 @@ def attach(  # noqa: PLR0913, PLR0917  every driver is attached with the same pa
         headset=headset,
         recording=recording,
     )
+
+
+def _modes(quest_config: anvil.apps.QuestConfig) -> dict[str, Any]:
+    wire = json.loads(quest_config.to_json())
+    return {name: wire[name] for name in MODES}
+
+
+def _changes(before: dict[str, Any], after: dict[str, Any], arm_names: list[str]) -> list[str]:
+    """What changed between two reads of the modes, a line each, as the page says it."""
+    said = []
+    if after["motion_frame"] != before["motion_frame"]:
+        said.append(f"the motion frame is now {after['motion_frame']}")
+    if after["position_scale"] != before["position_scale"]:
+        said.append(f"the reach scale is now {after['position_scale']:g}")
+    if after["velocity_ff"] != before["velocity_ff"]:
+        said.append(f"velocity feed-forward is now {'on' if after['velocity_ff'] else 'off'}")
+    if after["rigid"] != before["rigid"]:
+        said.append("the arms are now rigid" if after["rigid"] else "the arms are no longer rigid")
+    for arm, was, lock in zip(arm_names, before["axis_locks"], after["axis_locks"], strict=False):
+        if lock != was:
+            said.append(f"axis lock is now {'off' if lock is None else 'on'} for the {arm} arm")
+    return said
 
 
 def _operator(app_output: anvil.apps.QuestAppOutput) -> dict[str, Any] | None:

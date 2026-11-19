@@ -86,7 +86,10 @@ def newest_beta() -> BetaRelease:
         latest = newest(versions=_released(package=WEB), prereleases=True)
         sdk_latest = newest(versions=_released(package=SDK), specifier=_sdk_range(), prereleases=True)
     except (OSError, ValueError, KeyError) as error:
-        message = f"could not ask PyPI for the newest releases: {error}; check this computer's internet and try again"
+        message = (
+            f"could not ask PyPI for the newest releases: {error}; check the internet connection of the robot's "
+            "computer and try again"
+        )
         raise ApiError(status_code=502, code="pypi_unreachable", message=message) from error
     return BetaRelease(
         latest=latest, sdk_latest=sdk_latest, update_available=_newer(latest=latest, sdk_latest=sdk_latest)

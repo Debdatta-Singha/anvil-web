@@ -8,6 +8,8 @@ import { armLabel } from '@/pages/robot-info/data'
 import { sentence } from '@/lib/utils'
 
 export type CategoryId = 'control' | 'can' | 'motors' | 'quest' | 'cameras' | 'episode'
+/** What a details dialog opens on: a category, or the leader arms, which the motors' category covers. */
+export type DetailsId = CategoryId | 'leaders'
 export type HealthTone = 'good' | 'warn' | 'bad' | 'neutral'
 
 /**
@@ -106,7 +108,7 @@ function control({ glance, disconnected }: HealthInput): Category {
     problems.push({
       key: 'control:disconnected',
       tone: 'bad',
-      text: 'Lost the connection to the machine',
+      text: 'Lost the connection to the robot’s computer',
       urgent: true,
     })
   }
@@ -197,8 +199,8 @@ function can({ glance, canDrops, canDropsRising }: HealthInput): Category {
   })
   for (const [kind, alike] of grouped(off, (link) => link.kind)) {
     const where = alike.map((link) => link.where)
-    const adapters = (count: number) =>
-      count === links.length ? every(count, 'CAN adapters') : `${count} CAN adapters`
+    const interfaces = (count: number) =>
+      count === links.length ? every(count, 'CAN interfaces') : `${count} CAN interfaces`
     const key = `can:${kind}`
     if (kind === 'unplugged') {
       const plug = 'Plug it back in, then Deactivate and Activate.'
@@ -206,8 +208,8 @@ function can({ glance, canDrops, canDropsRising }: HealthInput): Category {
         together(
           { key, tone: 'bad', urgent: true },
           where,
-          (one) => `${one}: CAN adapter unplugged`,
-          (count) => `${adapters(count)} unplugged`,
+          (one) => `${one}: CAN interface unplugged`,
+          (count) => `${interfaces(count)} unplugged`,
           where.length === 1 ? plug : `${named(where)}. ${plug.replace('it', 'them')}`
         )
       )
@@ -216,8 +218,8 @@ function can({ glance, canDrops, canDropsRising }: HealthInput): Category {
         together(
           { key, tone: 'bad', urgent: true },
           where,
-          (one) => `${one}: CAN adapter replugged`,
-          (count) => `${adapters(count)} replugged`,
+          (one) => `${one}: CAN interface replugged`,
+          (count) => `${interfaces(count)} replugged`,
           `${where.length === 1 ? '' : `${named(where)}. `}Unplugged and plugged back in; Deactivate and Activate to drive again.`
         )
       )
@@ -226,8 +228,8 @@ function can({ glance, canDrops, canDropsRising }: HealthInput): Category {
         together(
           { key, tone: 'bad', urgent: true },
           where,
-          (one) => `${one}: CAN link ${kind}`,
-          (count) => `${count} CAN links ${kind}`
+          (one) => `${one}: CAN interface ${kind}`,
+          (count) => `${count} CAN interfaces ${kind}`
         )
       )
     } else {
@@ -235,8 +237,8 @@ function can({ glance, canDrops, canDropsRising }: HealthInput): Category {
         together(
           { key, tone: 'warn' },
           where,
-          (one) => `${one}: CAN link erroring`,
-          (count) => `${count} CAN links erroring`
+          (one) => `${one}: CAN interface erroring`,
+          (count) => `${count} CAN interfaces erroring`
         )
       )
     }
@@ -350,10 +352,15 @@ function quest({ glance }: HealthInput): Category | null {
   const standIn = driver === null || driver.kind === 'episode_replay' || driver.kind === 'float'
   const headsetDrives = standIn ? mode?.control === 'quest' : driver.kind === 'quest'
   if (!headsetDrives) return null
-  // Waiting on the headset is nothing wrong with the robot: said calmly, and in full where teleop waits on it.
+  // Waiting on the headset is nothing wrong with the robot: said calmly, and in full where teleop waits on it. A driver
+  // that stopped has let go of the arms under the operator, and is a fault.
   const problem = questProblemOf(driver)
   const problems: Problem[] =
-    problem === null ? [] : [{ key: 'quest:not-ready', tone: 'warn', text: 'Quest not ready', detail: problem }]
+    problem === null
+      ? []
+      : problem.stopped
+        ? [{ key: 'quest:stopped', tone: 'bad', text: 'Quest teleop stopped', detail: problem.text, urgent: true }]
+        : [{ key: 'quest:not-ready', tone: 'warn', text: 'Quest not ready', detail: problem.text }]
   if (driver?.kind !== 'quest') {
     return { id: 'quest', label: 'Quest', value: live(glance) ? 'Not attached' : '—', tone: 'neutral', problems }
   }
@@ -373,7 +380,9 @@ function quest({ glance }: HealthInput): Category | null {
   const installing = status.headset.some((check) => check.outcome === 'in_progress')
   const value =
     problem !== null
-      ? 'Not ready'
+      ? problem.stopped
+        ? 'Stopped'
+        : 'Not ready'
       : status.connected
         ? 'Tracking'
         : status.ready
@@ -386,7 +395,7 @@ function quest({ glance }: HealthInput): Category | null {
 
 function cameras({ glance, cameraDropsRising }: HealthInput): Category {
   const wanted = (glance.saved?.cameras ?? []) as CameraConfig[]
-  if (wanted.length === 0) return { id: 'cameras', label: 'Cameras', value: 'None', tone: 'neutral', problems: [] }
+  if (wanted.length === 0) return { id: 'cameras', label: 'Cameras', value: '—', tone: 'neutral', problems: [] }
   // The cameras open with the robot down as well as up, whenever a page shows them, so they are judged either way.
   const open = glance.cameras
   // Closed while no page watches them and no episode records them, which is nothing wrong: watching one opens them.

@@ -1,7 +1,12 @@
 import { useState } from 'react'
 
-import { call, client } from '@/api/client'
-import { externalGripperOf, type ArmWire, type ExternalGripper, type WorkcellWire } from '@/api/workcell'
+import {
+  externalGripperOf,
+  updateWorkcell,
+  type ArmWire,
+  type ExternalGripper,
+  type WorkcellWire,
+} from '@/api/workcell'
 import { ErrorNote } from '@/components/ErrorNote'
 import { Button } from '@/components/ui/Button'
 import { Card, CardLabel } from '@/components/ui/Card'
@@ -25,7 +30,8 @@ function draftOf(gripper: ExternalGripper): Draft {
 function parseIds(typed: string): number[] | string {
   const ids: number[] = []
   for (const token of typed.split(/[\s,]+/).filter(Boolean)) {
-    const id = Number(token)
+    // Hex or decimal digits only: Number() would also take 1e2 or 0b11.
+    const id = /^(0x[0-9a-f]+|\d+)$/i.test(token) ? Number(token) : Number.NaN
     if (!Number.isInteger(id) || id < 0) return `“${token}” is not a CAN ID; write each in hex, like 0x30, or decimal`
     ids.push(id)
   }
@@ -61,20 +67,21 @@ export function Grippers({ saved, onSaved }: { saved: WorkcellWire; onSaved: () 
   })
 
   async function run() {
-    const arms = saved.robot.arms.map((arm) => {
-      const gripper = arm.role === 'follower' ? externalGripperOf(arm) : null
-      if (gripper === null) return arm
-      const draft = draftFor(arm, gripper)
-      const changed: ExternalGripper = {
-        can_ids: parseIds(draft.ids) as number[],
-        inertial: { ...gripper.inertial, mass_kg: draft.massKg },
-      }
-      return { ...arm, description: { ...arm.description, gripper: { external: changed } } }
-    })
+    const withDrafts = (now: WorkcellWire) => {
+      const arms = now.robot.arms.map((arm) => {
+        const gripper = arm.role === 'follower' ? externalGripperOf(arm) : null
+        const draft = drafts[arm.name]
+        if (gripper === null || draft === undefined) return arm
+        const changed: ExternalGripper = {
+          can_ids: parseIds(draft.ids) as number[],
+          inertial: { ...gripper.inertial, mass_kg: draft.massKg },
+        }
+        return { ...arm, description: { ...arm.description, gripper: { external: changed } } }
+      })
+      return { ...now, robot: { ...now.robot, arms } }
+    }
     // The drafts stay until the saved workcell is read again, so the card shows what was saved meanwhile.
-    const done = await save.run('save', () =>
-      call(client.PUT('/api/v1/workcell', { body: { ...saved, robot: { ...saved.robot, arms } } }))
-    )
+    const done = await save.run('save', () => updateWorkcell(withDrafts))
     if (done) onSaved()
   }
 
@@ -83,7 +90,8 @@ export function Grippers({ saved, onSaved }: { saved: WorkcellWire; onSaved: () 
       <div className="flex flex-col gap-1">
         <CardLabel>External gripper</CardLabel>
         <p className="max-w-150 text-sm leading-5 text-muted">
-          Your own end effector, driven by your code. Give its weight, and its CAN IDs if it shares the arm&apos;s bus.
+          Your own end effector, driven by your code. Give its weight, and its CAN IDs if it shares the arm&apos;s CAN
+          interface.
         </p>
       </div>
       <div className="flex flex-col divide-y divide-line">

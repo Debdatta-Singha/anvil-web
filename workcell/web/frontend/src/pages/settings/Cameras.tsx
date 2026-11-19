@@ -25,7 +25,7 @@ import {
   type CameraLocation,
   type CameraPick,
 } from './cameraPicks'
-import { Empty } from './Tuning'
+import { NoWorkcell } from './NoWorkcell'
 
 type Mode = Schemas['Mode']
 
@@ -39,7 +39,7 @@ const BIG_RATE_HZ = 15
 /** Settings › Cameras: which cameras and their focus, once a workcell is saved. */
 export function Cameras({ saved, onSaved }: { saved: WorkcellWire | null | undefined; onSaved: () => unknown }) {
   if (saved === null) {
-    return <Empty title="No workcell chosen yet" line="Pick the robot and how you control it under Setup." />
+    return <NoWorkcell />
   }
   if (saved === undefined) return <p className="px-1 text-muted">Reading the saved workcell…</p>
   return (
@@ -117,7 +117,7 @@ export function CameraEditor({ saved, onSaved }: { saved: WorkcellWire; onSaved:
 
   const save = () =>
     action.run('save', async () => {
-      await saveCameras(saved, picks)
+      await saveCameras(picks)
       setEdits(null)
       await onSaved()
       setSavedNote(true)
@@ -127,7 +127,8 @@ export function CameraEditor({ saved, onSaved }: { saved: WorkcellWire; onSaved:
     <section className="flex flex-col gap-3" data-testid="camera-editor">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="max-w-160 text-[13px] leading-[18px] text-muted">
-          Your workcell&apos;s cameras, then the others on this machine. Add or remove them, and Save to apply.
+          Your workcell&apos;s cameras, then the others on the robot&apos;s computer. Add or remove them, and Save to
+          apply.
         </p>
         <Button variant="ghost" size="sm" onClick={lookForDevices} disabled={devices === null}>
           <RefreshCw className="size-4" />
@@ -158,11 +159,11 @@ export function CameraEditor({ saved, onSaved }: { saved: WorkcellWire; onSaved:
               ))}
             </div>
           )}
-          <h4 className="mt-2 text-[13px] font-semibold text-muted">Other cameras on this machine</h4>
+          <h4 className="mt-2 text-[13px] font-semibold text-muted">Other cameras on the robot&apos;s computer</h4>
           {detected.length === 0 ? (
             <p className="text-sm text-muted">
               {picks.length === 0
-                ? 'No camera on this machine: plug one in and look again.'
+                ? 'No camera on the robot’s computer: plug one in and look again.'
                 : 'None: every camera is in.'}
             </p>
           ) : (
@@ -257,7 +258,12 @@ function PickRow({
         />
         <LocationPicker
           label={`Where ${pick.name} is`}
-          locations={cameraLocations(links)}
+          // A sim camera is rendered from its link, so it stays there, as in the setup guide.
+          locations={
+            pick.device === ''
+              ? cameraLocations(links).filter((location) => location.link === pick.link)
+              : cameraLocations(links)
+          }
           value={locationKeyOf(pick)}
           onChange={(location) => onChange(location === null ? { included: false } : location)}
         />
@@ -286,6 +292,7 @@ function PickRow({
           variant="ghost"
           size="sm"
           aria-label={`Take ${pick.name} out of the workcell`}
+          title={`Take ${pick.name} out of the workcell`}
           onClick={() => onChange({ included: false })}
         >
           <X className="size-4" />

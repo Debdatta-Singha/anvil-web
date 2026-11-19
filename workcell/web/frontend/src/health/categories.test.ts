@@ -26,6 +26,8 @@ const episode = (index: number) => ({
   cameras: [],
   outcome: null,
   note: null,
+  annotations: [],
+  relabeled: false,
 })
 const camera = (
   achieved_fps: number | null,
@@ -145,7 +147,7 @@ describe('the health categories', () => {
 
   it('turn CAN red on a PCIe CAN card off the bus, robot up or down, its details in the backend’s own words', () => {
     const lost =
-      'The CAN card at 0000:03:00.0 has dropped off the PCIe bus: its config space reads all ones. Nothing restores CAN but a reboot of the box.'
+      'The CAN card at 0000:03:00.0 has dropped off the PCIe bus: its config space reads all ones. Nothing restores CAN but a reboot of the robot’s computer.'
     const down = judged({ canCard: { address: '0000:03:00.0', lost } })('can')
     expect([down?.tone, down?.value]).toEqual(['bad', 'Card lost'])
     expect(down?.problems.map((problem) => problem.detail)).toEqual([lost])
@@ -188,7 +190,7 @@ describe('the health categories', () => {
     const category = judged({ robot: up, saved: workcell([]), state, motors, health })('motors')
     expect(category?.tone).toBe('bad')
     expect(category?.problems.map((problem) => [problem.tone, problem.text, problem.detail])).toEqual([
-      ['bad', '2 motors: Over current', 'Arm J2, Arm J3'],
+      ['bad', '2 motors: Overcurrent', 'Arm J2, Arm J3'],
       ['bad', 'Arm J1 is hot: 95 °C', undefined],
     ])
     const allOut = new Map(motors.map((motor) => [motor.actuator, 'fault' as const]))
@@ -197,7 +199,7 @@ describe('the health categories', () => {
       judged({ robot: up, saved: workcell([]), state: everyOne, motors, health: allOut })('motors')?.problems.map(
         (problem) => problem.text
       )
-    ).toEqual(['All 3 motors: Over current'])
+    ).toEqual(['All 3 motors: Overcurrent'])
   })
 
   it('turn a drive with its torque off red while the robot is up, but not as it goes down', () => {
@@ -248,6 +250,7 @@ describe('the header tiles', () => {
         status: {
           batteries: { headset_pct: 81, left_pct, right_pct: 64 },
           headset: [{ name: 'Controller batteries', stage: 'Batteries', outcome, message: '' }],
+          error: null,
         },
       }) as unknown as Glance['driver']
     expect(tilesWith({ saved: workcell([]) })('quest')).toMatchObject({ label: 'Quest', tone: 'neutral' })
@@ -263,7 +266,7 @@ describe('the header tiles', () => {
   it('end on the Quest, the leader arms or the remote program, whichever drives the workcell', () => {
     expect(tilesWith({ saved: workcell([]) })('quest')).toBeDefined()
     expect(tilesWith({ saved: workcell([], true) })('quest')).toBeUndefined()
-    expect(tilesWith({ saved: workcell([], true) })('leaders')).toMatchObject({ opens: 'motors' })
+    expect(tilesWith({ saved: workcell([], true) })('leaders')).toMatchObject({ opens: 'leaders' })
     const remote = modeOf(workcell([]), { driver: 'remote', options: { controller: 'joint' } })
     expect(remote).toMatchObject({ control: null, policy: true })
     expect(tilesWith({ saved: workcell([]), mode: remote })('quest')).toBeUndefined()

@@ -532,8 +532,8 @@ export class Scene {
     this.render()
   }
 
-  /** Shows `image` on the camera `name`'s far plane. */
-  showCameraImage(name: string, image: ImageBitmap): void {
+  /** Shows `image` on the camera `name`'s far plane, or nothing there for `null`. */
+  showCameraImage(name: string, image: ImageBitmap | null): void {
     this.frustums.image(name, image)
     this.render()
   }
@@ -708,7 +708,8 @@ export class Scene {
       const share = actuator === null ? 0 : (this.shareSteps.get(actuator) ?? 0) / SHARE_STEPS
       if (flagged === null) material.color.copy(own).lerp(STRAINED, share)
       else material.color.setHex(flagged)
-      const glow = actuator === null ? 0 : (this.flashSteps.get(actuator) ?? 0) / FLASH_STEPS
+      // A fault's red wins over a clamp's flash, as the legend says.
+      const glow = actuator === null || healthTint !== null ? 0 : (this.flashSteps.get(actuator) ?? 0) / FLASH_STEPS
       const close = this.close.get(material)
       if (glow > 0) material.emissive.copy(FLASH).multiplyScalar(glow)
       else if (close !== undefined) material.emissive.setHex(CLOSE[close])

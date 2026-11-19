@@ -49,6 +49,10 @@ the stop leaves more than a few degrees from its leader engages again, at the en
 leader once it is let go; one left nearer goes on mirroring. The joint controller goes on to its command.
 [`CollisionStop.last_stop`][anvil.control.CollisionStop.last_stop] says which links were closing on what.
 
+The robot's homing run and its way back, [`home_trajectory`][anvil.workcell.RobotConfig.home_trajectory] and
+[`dehome_trajectory`][anvil.workcell.RobotConfig.dehome_trajectory], are the stop's one exception: it lets them by. Their
+route is fixed by the arm's description and passes near the torso, where the stop would end them.
+
 ## What neither catches
 
 - **The arm itself.** Both judge targets. An arm too soft to hold its own weight, under a low gain override, sags past

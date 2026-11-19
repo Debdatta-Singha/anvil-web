@@ -31,7 +31,8 @@ def set_up(what: str, password: str | None) -> HostSetup:
     """Runs `anvil-robotics setup-<what>`; refused with what it said when it fails."""
     command = [sys.executable, "-m", "anvil", f"setup-{what}"]
     if sys.platform == "linux":
-        sudo(args=command, password=password, doing=f"set this computer up for {what}", timeout_s=SETUP_TIMEOUT_S)
+        doing = f"set the robot's computer up for {what}"
+        sudo(args=command, password=password, doing=doing, timeout_s=SETUP_TIMEOUT_S)
         return status()
     done = subprocess.run(  # noqa: S603
         command, capture_output=True, text=True, timeout=SETUP_TIMEOUT_S, check=False

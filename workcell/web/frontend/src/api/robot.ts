@@ -20,7 +20,7 @@ export { PHASE_LABELS } from './phases'
 /** The robot's fault, the backend's own words with how to recover, `null` while it has none. */
 export function faultOf(robot: RobotStatus | undefined): string | null {
   if (robot?.phase !== 'failed') return null
-  return robot.error ?? 'the robot failed; bring it down and up again to recover'
+  return robot.error ?? 'the robot failed; Deactivate, then Activate again to recover'
 }
 
 /** An event as the page received it. */

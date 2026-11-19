@@ -29,7 +29,7 @@ export function QuestControllers() {
       ))}
       <span className="px-1 text-center text-[13px] text-muted">
         Off, a controller drives nothing however hard its grip is squeezed. On again with the grip held, it takes its
-        arm from where it stands
+        arm from where it stands.
       </span>
       <ErrorNote error={action.error} />
     </div>

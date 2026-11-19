@@ -31,14 +31,11 @@ class Sim:
         self._world_scene: str | None = None
 
     def world(self, robot: anvil.workcell.RobotConfig) -> anvil.sim.World:
-        """The world `robot` stands in: the one already set up for it, or a new one in place of another robot's, in
-        the scene chosen now."""
+        """The world `robot` stands in: the one already set up for it while it still answers, or a new one in place of
+        another robot's, or of one its server lost by stopping, in the scene chosen now."""
         with self._lock:
-            if self._world is None or self._world.robot.to_json() != robot.to_json():
-                if self._world is not None:
-                    self._world.close()
-                self._world_scene = self._scene()
-                self._world = anvil.sim.World(robot=robot, address=self.address, scene=self._world_scene)
+            if self._world is None or self._world.robot.to_json() != robot.to_json() or not _answers(world=self._world):
+                self._set_up(robot=robot)
             return self._world
 
     def follow(self, robot: anvil.workcell.RobotConfig) -> bool:
@@ -50,10 +47,17 @@ class Sim:
                 self._world_scene == self._scene() and self._world.robot.to_json() == robot.to_json()
             ):
                 return False
-            self._world.close()
-            self._world_scene = self._scene()
-            self._world = anvil.sim.World(robot=robot, address=self.address, scene=self._world_scene)
+            self._set_up(robot=robot)
             return True
+
+    def _set_up(self, robot: anvil.workcell.RobotConfig) -> None:
+        """Sets up a world standing `robot` in the scene chosen now, in place of the one there was, holding the lock."""
+        if self._world is not None:
+            self._world.close()
+            # Dropped before the new one is built, so a build that fails leaves none rather than a closed one cached.
+            self._world = None
+        self._world_scene = self._scene()
+        self._world = anvil.sim.World(robot=robot, address=self.address, scene=self._world_scene)
 
     def close(self) -> None:
         """Closes the world, and with it a server it started once nothing drives it."""
@@ -61,3 +65,12 @@ class Sim:
             if self._world is not None:
                 self._world.close()
                 self._world = None
+
+
+def _answers(world: anvil.sim.World) -> bool:
+    """Whether `world` still answers a round trip: a server that stopped, even one started again since, has lost it."""
+    try:
+        world.free_camera()
+    except anvil.OperationError:
+        return False
+    return True

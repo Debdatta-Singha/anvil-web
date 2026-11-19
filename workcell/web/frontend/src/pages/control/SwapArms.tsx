@@ -64,7 +64,7 @@ export function SwapArms({ glance }: { glance: Glance }) {
       </DialogTrigger>
       <DialogContent
         title="Swap left and right?"
-        description="For arms plugged back into each other's ports: the arm driven as left becomes right, and right becomes left. It is saved, so it stays that way."
+        description="For arms plugged back into each other's CAN interfaces: the arm driven as left becomes right, and right becomes left. It is saved, so it stays that way."
         className="max-w-120"
       >
         {up && (

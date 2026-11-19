@@ -40,7 +40,8 @@ export function HardwareChecks({
   const summary = summaryOf(rows)
   const [ticked, setTicked] = useState<Record<string, boolean>>({})
   const manual = (mechOf(mode?.robot) ?? MECH_ROBOTS[0]!).manual
-  const outcome: ChecksOutcome = summary.done ? (summary.anyWarn ? 'reminders' : 'passed') : null
+  // With no workcell saved there is nothing to check, so no run comes to an outcome.
+  const outcome: ChecksOutcome = saved !== null && summary.done ? (summary.anyWarn ? 'reminders' : 'passed') : null
   useEffect(() => {
     if (outcome !== null) onOutcome(outcome)
   }, [outcome, onOutcome])

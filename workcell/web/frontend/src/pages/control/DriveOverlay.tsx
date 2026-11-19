@@ -23,9 +23,9 @@ const LEGEND_KEY = 'anvil.drive.keys'
 const LEGEND: { does: string; actions: string[] }[] = [
   { does: 'move, the way you look', actions: ['move_forward', 'move_left', 'move_back', 'move_right'] },
   { does: 'up, down', actions: ['move_up', 'move_down'] },
-  { does: 'twist', actions: ['twist_left', 'twist_right'] },
-  { does: 'tip away, toward', actions: ['tip_away', 'tip_toward'] },
   { does: 'roll left, right', actions: ['roll_left', 'roll_right'] },
+  { does: 'pitch away, toward', actions: ['tip_away', 'tip_toward'] },
+  { does: 'yaw left, right', actions: ['twist_left', 'twist_right'] },
   { does: 'hold to go fast', actions: ['fast'] },
   { does: 'open or close the gripper', actions: ['toggle_grip'] },
   { does: 'open, close a little', actions: ['open', 'close'] },
@@ -87,9 +87,7 @@ export function DriveOverlay({
       ? 'Getting the robot ready…'
       : phase !== 'up'
         ? 'Activate the robot to drive it from here'
-        : robot?.homed === false
-          ? 'Home the robot to drive it from here'
-          : 'Return to home pose to drive from here',
+        : 'Return to home pose to drive from here',
     STEADY_MS
   )
   const [legend, setLegend] = useState(readLegend)

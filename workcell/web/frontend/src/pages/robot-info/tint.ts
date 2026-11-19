@@ -6,10 +6,15 @@ import type { StateData } from '@/api/stream'
 export type Tint = Schemas['Tint']
 
 export const TINT_LABELS: Record<Tint, string> = {
-  off: 'Nothing',
+  off: 'Off',
   torque: 'Torque',
   temperature: 'Temperature',
   limits: 'Joint limits',
+}
+
+/** The tints offered: every one but temperature in the sim, which reports none, unless it is the one chosen. */
+export function tintsOffered(sim: boolean, chosen: Tint): Tint[] {
+  return (Object.keys(TINT_LABELS) as Tint[]).filter((tint) => tint !== 'temperature' || !sim || tint === chosen)
 }
 
 // The temperature a motor starts out at, °C: a link turns toward red from here to its drive's cutoff.

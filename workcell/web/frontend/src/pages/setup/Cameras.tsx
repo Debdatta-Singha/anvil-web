@@ -134,7 +134,7 @@ function PlaceCameras({
     }))
   const next = () =>
     action.run('save', async () => {
-      if (dirty) await saveCameras(saved, picks)
+      if (dirty) await saveCameras(picks)
       await onSaved()
     })
 
@@ -166,7 +166,7 @@ function PlaceCameras({
           Looking for cameras…
         </p>
       ) : picks.length === 0 ? (
-        <p className="text-sm text-muted">No camera on this machine: plug one in and look again.</p>
+        <p className="text-sm text-muted">No camera on the robot&apos;s computer: plug one in and look again.</p>
       ) : (
         <div className="grid grid-cols-2 gap-4 max-md:grid-cols-1" data-testid="camera-places">
           {picks.map((pick) => (

@@ -27,8 +27,9 @@ function DialogContent({
       <DialogPrimitive.Content
         className={cn(
           // Clipped to its corners, its title kept in place and the rest scrolling under it, so a scroll bar runs
-          // inside the dialog rather than over its rounded edge.
-          'fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100dvh-32px)] w-[calc(100vw-32px)] max-w-xl -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-xl bg-card shadow-xl',
+          // inside the dialog rather than over its rounded edge. Centered under the bar's top line, where the e-stop
+          // drawn over it would cover its close button.
+          'fixed top-[calc(50%+26px)] left-1/2 z-50 flex max-h-[calc(100dvh-84px)] w-[calc(100vw-32px)] max-w-xl -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-xl bg-card shadow-xl',
           className
         )}
         onInteractOutside={(event) => {

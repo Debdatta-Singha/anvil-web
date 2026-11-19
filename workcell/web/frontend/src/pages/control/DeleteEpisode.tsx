@@ -44,7 +44,7 @@ export function DeleteEpisode({
       {confirming && (
         <DialogContent
           title={`Delete episode ${episodeLabel(episode.index)}?`}
-          description="This permanently deletes the recording, its camera video and joint data from the machine. It can’t be undone."
+          description="This permanently deletes the episode, its camera video and joint data from the robot’s computer. It can’t be undone."
           className="max-w-110"
         >
           <ErrorNote error={remove.error} />

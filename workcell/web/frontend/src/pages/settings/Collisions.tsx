@@ -6,16 +6,19 @@ import {
   BOX_COLORS,
   groupsOf,
   useCollisions,
+  withAction,
   withBox,
   type CollisionAction,
   type CollisionBox,
   type CollisionRule,
   type Collisions as CollisionSettings,
 } from '@/api/collisions'
+import { usePlacement } from '@/api/placement'
 import { ErrorNote } from '@/components/ErrorNote'
 import { Loading } from '@/components/Loading'
 import { Button } from '@/components/ui/Button'
 import { Card, CardLabel } from '@/components/ui/Card'
+import { Dialog, DialogClose, DialogContent } from '@/components/ui/Dialog'
 import { useHealth } from '@/health/context'
 import { cn } from '@/lib/utils'
 
@@ -23,6 +26,7 @@ import { useArmLabels } from '../robot-info/data'
 import type { EditMode } from '../robot-info/keepOutScene'
 import { useKeepOut } from '../robot-info/useKeepOut'
 import { NumberField } from './NumberField'
+import { NoWorkcell } from './NoWorkcell'
 
 // three.js and the URDF loader are most of the page's weight; only the box editor needs them here.
 const RobotScene = lazy(() => import('../robot-info/RobotScene'))
@@ -34,6 +38,8 @@ const NEW_BOX = {
 }
 // The editor draws the robot and its boxes alone: none of the robot view's overlays or cameras.
 const NO_OVERLAYS = { tint: 'off', clampFlash: false, targetGhost: false, gripperTrails: false } as const
+type Margins = CollisionSettings['default_margins_m']
+
 const SELECT = 'h-9 rounded-sm border border-line-strong bg-card px-2 text-sm'
 const TEXT =
   'h-9 min-w-0 rounded-sm border border-line-strong bg-card px-2.5 text-sm outline-none focus-visible:border-ink'
@@ -45,34 +51,36 @@ const TEXT =
  */
 export function Collisions() {
   const { collisions, edit, error } = useCollisions({ follow: false })
+  const placement = usePlacement()
   const { glance } = useHealth()
   const [configuring, setConfiguring] = useState(false)
   const [selected, setSelected] = useState<string | null>(null)
 
   if (glance.saved === null) {
-    return (
-      <Card className="items-center gap-2 py-10 text-center">
-        <span className="text-xl font-semibold">No workcell chosen yet</span>
-        <span className="max-w-110 text-[15px] text-muted">Pick the robot and how you control it under Setup.</span>
-      </Card>
-    )
+    return <NoWorkcell />
   }
-  if (collisions === undefined) {
-    return error === null ? (
+  if (collisions === undefined || placement.placement === undefined) {
+    return error === null && placement.error === null ? (
       <p className="px-1 text-muted">Reading the collision settings…</p>
     ) : (
-      <ErrorNote error={error} />
+      <ErrorNote error={error ?? placement.error} />
     )
   }
+  // What else an arm closes on: the other arms, and a torso where a unit carries more than one arm; nothing on a robot
+  // of one arm.
+  const arms = glance.saved?.robot.arms.length ?? 0
+  const others = arms > 2 ? 'another arm' : 'the other arm'
+  const between =
+    arms < 2 ? null : placement.placement.mounts.length < arms ? `${others} or ${arms > 2 ? 'a' : 'the'} torso` : others
 
   const add = () => {
     const taken = new Set(collisions.boxes.map((box) => box.name))
     let number = collisions.boxes.length + 1
     while (taken.has(`Box ${number}`)) number += 1
     const name = `Box ${number}`
+    // A hold at the robot's own margin, one left at its action's default being the hold's.
     const rule: CollisionRule = {
-      action: 'hold',
-      margin_m: collisions.self_collision.margin_m,
+      ...withAction(collisions.self_collision, 'hold', collisions.default_margins_m),
       color: BOX_COLORS[collisions.boxes.length % BOX_COLORS.length] ?? BOX_COLORS[0]!,
       group: '',
     }
@@ -89,16 +97,22 @@ export function Collisions() {
             The margin is how close two parts may get before the action is taken.
           </p>
         </div>
-        <span className="text-sm font-semibold">An arm on the other arm or the torso</span>
-        <RuleFields
-          label="the other arm or the torso"
-          rule={collisions.self_collision}
-          onChange={(self_collision) => edit({ ...collisions, self_collision })}
-        />
+        {between !== null && (
+          <>
+            <span className="text-sm font-semibold">An arm on {between}</span>
+            <RuleFields
+              label={between}
+              rule={collisions.self_collision}
+              defaults={collisions.default_margins_m}
+              onChange={(self_collision) => edit({ ...collisions, self_collision })}
+            />
+          </>
+        )}
         <span className="text-sm font-semibold">An arm on itself</span>
         <RuleFields
           label="its own links"
           rule={collisions.within_arm_collision}
+          defaults={collisions.default_margins_m}
           onChange={(within_arm_collision) => edit({ ...collisions, within_arm_collision })}
         />
       </Card>
@@ -150,7 +164,9 @@ export function Collisions() {
                     edit({
                       ...collisions,
                       boxes: collisions.boxes.map((box) =>
-                        named.has(box.name) ? { ...box, rule: { ...box.rule, action } } : box
+                        named.has(box.name)
+                          ? { ...box, rule: withAction(box.rule, action, collisions.default_margins_m) }
+                          : box
                       ),
                     })
                   }}
@@ -170,6 +186,7 @@ export function Collisions() {
               <BoxRow
                 key={box.name}
                 box={box}
+                defaults={collisions.default_margins_m}
                 taken={collisions.boxes.map((other) => other.name)}
                 selected={configuring && box.name === selected}
                 onSelect={configuring ? () => setSelected(box.name === selected ? null : box.name) : undefined}
@@ -177,7 +194,10 @@ export function Collisions() {
                   if (next.name !== box.name && selected === box.name) setSelected(next.name)
                   edit(withBox(collisions, box.name, () => next))
                 }}
-                onDelete={() => edit({ ...collisions, boxes: collisions.boxes.filter((other) => other !== box) })}
+                onDelete={() => {
+                  if (selected === box.name) setSelected(null)
+                  edit({ ...collisions, boxes: collisions.boxes.filter((other) => other !== box) })
+                }}
               />
             ))}
           </div>
@@ -192,37 +212,42 @@ export function Collisions() {
 function RuleFields({
   label,
   rule,
+  defaults,
   onChange,
 }: {
   label: string
   rule: CollisionRule
+  defaults: Margins
   onChange: (rule: CollisionRule) => void
 }) {
   const help = ACTIONS.find((action) => action.value === rule.action)?.help
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-      <ActionSelect label={label} action={rule.action} onChange={(action) => onChange({ ...rule, action })} />
+      <ActionSelect label={label} rule={rule} defaults={defaults} onChange={onChange} />
       <MarginField label={label} rule={rule} onChange={onChange} />
       <span className="min-w-0 flex-1 text-[13px] text-muted">{help}</span>
     </div>
   )
 }
 
+/** A rule's action, a change moving its margin along where it stands at its action's default. */
 function ActionSelect({
   label,
-  action,
+  rule,
+  defaults,
   onChange,
 }: {
   label: string
-  action: CollisionAction
-  onChange: (action: CollisionAction) => void
+  rule: CollisionRule
+  defaults: Margins
+  onChange: (rule: CollisionRule) => void
 }) {
   return (
     <select
       aria-label={`What closing on ${label} does`}
       className={SELECT}
-      value={action}
-      onChange={(event) => onChange(event.target.value as CollisionAction)}
+      value={rule.action}
+      onChange={(event) => onChange(withAction(rule, event.target.value as CollisionAction, defaults))}
     >
       {ACTIONS.map((offered) => (
         <option key={offered.value} value={offered.value}>
@@ -263,6 +288,7 @@ function MarginField({
 /** One box: its color, name, action and margin, its group, and, in the editor, picking it to drag. */
 function BoxRow({
   box,
+  defaults,
   taken,
   selected,
   onSelect,
@@ -270,6 +296,7 @@ function BoxRow({
   onDelete,
 }: {
   box: CollisionBox
+  defaults: Margins
   taken: string[]
   selected: boolean
   onSelect: (() => void) | undefined
@@ -294,8 +321,9 @@ function BoxRow({
       <NameField name={box.name} taken={taken} onRename={(name) => onChange({ ...box, name })} />
       <ActionSelect
         label={box.name}
-        action={rule.action}
-        onChange={(action) => onChange({ ...box, rule: { ...rule, action } })}
+        rule={rule}
+        defaults={defaults}
+        onChange={(next) => onChange({ ...box, rule: next })}
       />
       <MarginField label={box.name} rule={rule} onChange={(next) => onChange({ ...box, rule: next })} />
       <input
@@ -322,11 +350,44 @@ function BoxRow({
             <Move3d className="size-4" />
           </IconButton>
         )}
-        <IconButton label={`Delete ${box.name}`} onClick={onDelete} bad>
-          <Trash2 className="size-4" />
-        </IconButton>
+        <DeleteBox name={box.name} onDelete={onDelete} />
       </span>
     </div>
+  )
+}
+
+/** Delete, once confirmed, since a box gone takes its place, size and rule with it. */
+function DeleteBox({ name, onDelete }: { name: string; onDelete: () => void }) {
+  const [confirming, setConfirming] = useState(false)
+  return (
+    <Dialog open={confirming} onOpenChange={setConfirming}>
+      <IconButton label={`Delete ${name}`} onClick={() => setConfirming(true)} bad>
+        <Trash2 className="size-4" />
+      </IconButton>
+      {confirming && (
+        <DialogContent
+          title={`Delete ${name}?`}
+          description="Its place, size and collision rule go with it. It can’t be undone."
+          className="max-w-110"
+        >
+          <div className="flex justify-end gap-2.5">
+            <DialogClose asChild>
+              <Button variant="quiet">Cancel</Button>
+            </DialogClose>
+            <Button
+              variant="danger"
+              onClick={() => {
+                setConfirming(false)
+                onDelete()
+              }}
+            >
+              <Trash2 className="size-4" />
+              Delete box
+            </Button>
+          </div>
+        </DialogContent>
+      )}
+    </Dialog>
   )
 }
 

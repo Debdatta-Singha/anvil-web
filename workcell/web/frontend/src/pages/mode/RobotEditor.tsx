@@ -125,7 +125,7 @@ export function RobotEditor({
       body: (
         <p className="flex items-center gap-2 text-muted">
           {robot === undefined ? (
-            'Not connected to the machine: its CAN interfaces are read once it is back.'
+            'Not connected to the robot’s computer: its CAN interfaces are read once it is back.'
           ) : (
             <>
               <Spinner className="size-4" />
@@ -267,7 +267,7 @@ function Choice({
       : detectedSim
         ? 'Nothing answers on the CAN interfaces, so the sim is pre-selected. Pick the robot to stand in it and how you will drive it.'
         : mode
-          ? 'Nothing on the CAN interfaces made a robot we ship, so this is the mode saved on the machine. Change it if it looks wrong.'
+          ? 'Nothing on the CAN interfaces made a robot we ship, so this is the robot and control saved on the robot’s computer. Change it if it looks wrong.'
           : 'Nothing on the CAN interfaces made a robot we ship. Pick the one you have and how you will drive it.'
 
   const chosen: Chosen | null =
@@ -358,5 +358,15 @@ function Locked() {
         Deactivate
       </Button>
     </div>
+  )
+}
+
+/** The editor's save, worded alike in the command center's dialog and in Settings. */
+export function SaveButton({ save, className }: { save: EditorParts['save']; className?: string }) {
+  return (
+    <Button variant="dark" size="md" className={className} disabled={save.blocked || save.unchanged} onClick={save.run}>
+      {save.pending && <Spinner />}
+      {save.unchanged ? 'Saved' : save.checking ? 'Checking…' : save.failed || save.silent ? 'Save anyway' : 'Save'}
+    </Button>
   )
 }

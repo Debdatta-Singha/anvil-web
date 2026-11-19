@@ -40,29 +40,44 @@ function spanText(values: number[]): string {
   return low === high ? gainText(low) : `${gainText(low)}–${gainText(high)}`
 }
 
-/** An arm preset in a line: each gain's span over every joint of every kind of arm it holds, and its fastest speeds. */
+/**
+ * An arm preset in a line: each gain's span over every joint of its followers, or of every arm where it holds none,
+ * their fastest speeds, and the arms it holds apart from their kind; a leader, moved by hand, says nothing of how the
+ * robot drives.
+ */
 export function armPresetLine(preset: Pick<ArmPreset, 'arms'>): string {
-  const joints = preset.arms.flatMap((arm) => arm.joints)
+  const followers = preset.arms.filter((arm) => arm.role !== 'leader')
+  const arms = followers.length > 0 ? followers : preset.arms
+  const joints = arms.flatMap((arm) => arm.joints)
   if (joints.length === 0) return 'no joints'
   const parts = [`kp ${spanText(joints.map((joint) => joint.kp))}`, `kd ${spanText(joints.map((joint) => joint.kd))}`]
   const speeds = joints.map((joint) => joint.max_dps)
   if (speeds.every((speed) => speed !== null && speed !== undefined))
     parts.push(`≤ ${spanText(speeds as number[])} °/s`)
-  const tcp = preset.arms.map((arm) => arm.tcp_max_mps)
+  const tcp = arms.map((arm) => arm.tcp_max_mps)
   if (tcp.every((speed) => speed !== null && speed !== undefined)) parts.push(`tool ≤ ${spanText(tcp as number[])} m/s`)
+  const apart = preset.arms.flatMap((arm) => (arm.arm ? [arm.arm] : []))
+  if (apart.length > 0) parts.push(`${apart.join(', ')} tuned apart`)
   return parts.join(' · ')
 }
 
-/** A gripper preset in a line: its gains, unitless as the arm's line has them, and every grip assist setting with its
- * unit. */
-export function gripperPresetLine(preset: Pick<GripperPreset, 'kp' | 'kd' | 'assist'>): string {
-  const values: Record<string, number | undefined> = { kp: preset.kp, kd: preset.kd, ...preset.assist }
-  return GRIPPER_FIELDS.flatMap(({ key, short, unit }) => {
-    const value = values[key]
-    if (value === undefined) return []
+/**
+ * A gripper preset in a line: each setting's span over the preset and every arm it holds apart, its gains unitless as
+ * the arm's line has them, every grip assist setting with its unit, and the arms it holds apart.
+ */
+export function gripperPresetLine(preset: Pick<GripperPreset, 'kp' | 'kd' | 'assist' | 'arms'>): string {
+  const settings = [preset, ...Object.values(preset.arms)].map(
+    (one): Record<string, number | undefined> => ({ kp: one.kp, kd: one.kd, ...one.assist })
+  )
+  const parts = GRIPPER_FIELDS.flatMap(({ key, short, unit }) => {
+    const values = settings.flatMap((one) => one[key] ?? [])
+    if (values.length === 0) return []
     const suffix = key === 'kp' || key === 'kd' ? '' : unit === '×' ? '×' : ` ${unit}`
-    return [`${short} ${gainText(value)}${suffix}`]
-  }).join(' · ')
+    return [`${short} ${spanText(values)}${suffix}`]
+  })
+  const apart = Object.keys(preset.arms)
+  if (apart.length > 0) parts.push(`${apart.join(', ')} tuned apart`)
+  return parts.join(' · ')
 }
 
 /** One chain joint's gains and gravity correction, as a controller's settings carry them (`JointGains`). */
@@ -197,7 +212,7 @@ export const CONTROLLER_USES: Record<string, string> = {
 }
 
 interface DescriptionTuning {
-  joints: { name: string; gravity: { scale: number; offset_nm: number }; limits?: { max_dps?: number | null } }[]
+  joints: { name: string; gravity: { scale: number; offset_nm: number }; max_dps?: number | null }[]
   gripper?: { kp: number; kd: number; grip_assist: GripAssist } | { external: unknown }
   tuning?: Record<
     string,
@@ -303,7 +318,7 @@ export function topSpeeds(
 ): (number | undefined)[] {
   const arm = wire?.robot.arms[armIndex]
   const joints = arm ? descriptionOf(arm).joints : []
-  return Array.from({ length: count }, (_, index) => joints[index]?.limits?.max_dps ?? undefined)
+  return Array.from({ length: count }, (_, index) => joints[index]?.max_dps ?? undefined)
 }
 
 /** A field of an arm's tuning the page edits, by its path inside one `ArmTuning`. */

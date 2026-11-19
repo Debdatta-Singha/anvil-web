@@ -1,6 +1,8 @@
 import { ChevronRight, Play } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 
+import { type Collisions, useCollisions } from '@/api/collisions'
+import { useExperimental } from '@/api/experimental'
 import { Card, CardLabel } from '@/components/ui/Card'
 import { cn } from '@/lib/utils'
 
@@ -58,7 +60,7 @@ const CUES = [
     help: "Within a collision rule's warning margin.",
     held: false,
   },
-  { name: 'collision_stop', title: 'Collision stop', help: 'The collision stop holds the arms.', held: false },
+  { name: 'collision_stop', title: 'Collision hold', help: 'A collision rule holds the arms.', held: false },
 ] as const
 
 export type CueName = (typeof CUES)[number]['name']
@@ -83,6 +85,21 @@ function shared<T>(values: T[]): Shared<T> {
 }
 
 const isHeld = (cue: CueName) => CUES.find((each) => each.name === cue)?.held ?? false
+
+/** What each collision cue still needs before it can fire, by cue; none for one that can, or before the rules are read. */
+function collisionNeeds(avoidance: boolean, collisions: Collisions | undefined): Partial<Record<CueName, string>> {
+  if (!avoidance) {
+    const needs = 'Needs Collision avoidance, under Experimental.'
+    return { collision_warning: needs, collision_stop: needs }
+  }
+  if (collisions === undefined) return {}
+  const rules = [collisions.self_collision, collisions.within_arm_collision, ...collisions.boxes.map((box) => box.rule)]
+  const set = (action: string) => rules.some((rule) => rule.action === action)
+  return {
+    ...(!set('warn') && { collision_warning: 'Needs a collision rule set to Warn.' }),
+    ...(!set('hold') && { collision_stop: 'Needs a collision rule set to Hold.' }),
+  }
+}
 
 /**
  * What the controllers are made to feel, one row per cue and, opened, one per hand, under a row for all of them: a
@@ -126,6 +143,8 @@ export function QuestHaptics({
     onPatch(`haptic ${field}`, change)
   }
   const every = CUES.flatMap(({ name }) => HANDS.map((hand) => ({ cue: name, hand })))
+  const avoidance = useExperimental().collision_avoidance
+  const needs = collisionNeeds(avoidance, useCollisions({ follow: true, read: avoidance }).collisions)
   const range = haptics.contact_range
 
   return (
@@ -176,6 +195,7 @@ export function QuestHaptics({
                 level="cue"
                 title={cue.title}
                 help={cue.help}
+                needs={needs[cue.name]}
                 slots={HANDS.map((hand) => ({ cue: cue.name, hand }))}
                 haptics={haptics}
                 busy={busy}
@@ -199,6 +219,7 @@ export function QuestHaptics({
                     level="hand"
                     title={hand === 'left' ? 'Left controller' : 'Right controller'}
                     name={`${cue.title}, ${hand} controller`}
+                    needs={needs[cue.name]}
                     slots={[{ cue: cue.name, hand }]}
                     haptics={haptics}
                     busy={busy}
@@ -225,9 +246,10 @@ function Row({
   title,
   name = title,
   help,
+  needs,
   slots,
   haptics,
-  busy,
+  busy: changing,
   onSet,
   open,
   onToggle,
@@ -238,6 +260,8 @@ function Row({
   /** What its controls are called to a screen reader, where the title alone does not say. */
   name?: string
   help?: string
+  /** What the cue needs before it can fire, which greys the row out until it has it. */
+  needs?: string
   slots: Slot[]
   haptics: HapticsWire
   busy: boolean
@@ -253,7 +277,8 @@ function Row({
   const count = of('count')
   const repeat = of('repeat_ns', held)
   const one = shared(values.map((haptic) => JSON.stringify(haptic)))
-  const off = !enabled.mixed && !enabled.value
+  const off = (!enabled.mixed && !enabled.value) || needs !== undefined
+  const busy = changing || needs !== undefined
   const field = (name: HapticField) => (value: number | boolean | null) => onSet(slots, name, value)
 
   return (
@@ -284,6 +309,7 @@ function Row({
             {title}
           </span>
           {help && <span className="text-[13px] leading-[18px] text-muted">{help}</span>}
+          {needs && level === 'cue' && <span className="text-[13px] leading-[18px] text-ink-2">{needs}</span>}
         </span>
       </div>
       <Cell label="On">
@@ -339,7 +365,7 @@ function Row({
             <button
               key={hand}
               type="button"
-              disabled={busy || values.every((haptic) => !haptic.enabled)}
+              disabled={busy || !slots.some((slot, index) => slot.hand === hand && values[index]?.enabled)}
               onClick={() => feel(hand)}
               aria-label={`Feel ${name} on the ${hand} controller`}
               title={`Feel it on the ${hand} controller`}

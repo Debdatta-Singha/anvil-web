@@ -128,7 +128,7 @@ export function RobotReplay({ episode }: { episode: Schemas['Episode'] }) {
         setChecked(again)
         return
       }
-      // The check's plan said so: the driver driving now is detached, and Activate attaches it again after Stop.
+      // The driver driving now is detached; Activate attaches the mode's again after.
       await call(client.DELETE('/api/v1/driver')).catch((error: unknown) => {
         if (!(error instanceof ApiError && error.code === 'no_driver')) throw error
       })
@@ -238,7 +238,7 @@ function Progress({ replay }: { replay: EpisodeReplayStatus }) {
   const share = replay.episode_s === null ? 0 : Math.min(1, replay.episode_s / (replay.duration_s || 1))
   const said = {
     approaching: 'Easing the arms to where the episode began',
-    playing: `Playing at ${replay.speed}x`,
+    playing: `Playing at ${replay.speed}×`,
     holding: 'Played: holding where it ended',
     interrupted: 'The arms were moved under it: holding there',
   }[replay.phase ?? 'approaching']
@@ -246,7 +246,7 @@ function Progress({ replay }: { replay: EpisodeReplayStatus }) {
     <div className="flex flex-col gap-2" data-testid="replay-progress">
       <div className="flex items-baseline justify-between text-[15px]">
         <span className="font-semibold">{replay.error ?? said}</span>
-        <span className="font-mono">
+        <span className="shrink-0 font-mono whitespace-nowrap">
           {clockText(replay.episode_s ?? 0)} / {clockText(replay.duration_s)}
         </span>
       </div>

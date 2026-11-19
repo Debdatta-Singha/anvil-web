@@ -1,6 +1,6 @@
 """The sessions under the episodes root over HTTP: made, listed with their counts, pinned, their last episode
-discarded and an empty one deleted, and an episode's compression held to one at a time and stopped for its deletion.
-None needs the robot; an episode here is a file where the recorder would write one."""
+discarded, renamed and deleted with their episodes, and an episode's compression held to one at a time and stopped for
+its deletion. None needs the robot; an episode here is a file where the recorder would write one."""
 
 import io
 import tarfile
@@ -65,13 +65,18 @@ def test_a_session_is_made_pinned_listed_and_its_last_episode_discarded(client: 
 
     misspelled = client.post(SESSIONS, json={"name": "other", "select": False})
     assert misspelled.status_code == 422, "a field the request does not have is refused, not dropped"
-    assert misspelled.json()["message"].endswith(": select is not a field it takes"), "said plainly, not as a repr"
-    assert client.delete(f"{SESSIONS}/folds").status_code == 422, "a session holding an episode is kept"
-    assert client.delete(f"{SESSIONS}/stacks").status_code == 204
-    assert [one["name"] for one in client.get(SESSIONS).json()] == ["folds"]
+    assert misspelled.json()["message"] == "select is not a field of this request", "said plainly, not as a repr"
+    renamed = client.post(f"{SESSIONS}/stacks/rename", json={"name": "stacks 2"})
+    assert (renamed.json()["name"], renamed.json()["pinned"]) == ("stacks 2", True), renamed.text
+    assert config.load_preferences().pinned_session == "stacks 2", "the pin follows the session"
+    taken = client.post(f"{SESSIONS}/stacks 2/rename", json={"name": "folds"})
+    assert taken.status_code == 422, taken.text
+    assert "has that name already" in taken.json()["message"]
+    assert client.delete(f"{SESSIONS}/stacks 2").status_code == 204
     assert config.load_preferences().pinned_session is None
-    assert client.delete("/api/v1/episodes/folds/1").status_code == 200
-    assert client.delete(f"{SESSIONS}/folds").status_code == 204, "an episode deleted takes its layout with it"
+    assert client.delete(f"{SESSIONS}/folds").status_code == 204, "its episode and the layout beside it go with it"
+    assert client.get(SESSIONS).json() == []
+    assert not (config.load_preferences().episodes_root / "folds").exists()
 
 
 def test_sessions_and_episodes_picked_download_as_one_tar_laid_out_as_the_root(client: TestClient) -> None:

@@ -13,7 +13,14 @@ from typing import Any, NamedTuple
 import anvil.apps
 import anvil.control
 import anvil.hw
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import (
+    BaseModel,
+    Field,
+    SerializationInfo,
+    SerializerFunctionWrapHandler,
+    ValidationError,
+    model_serializer,
+)
 
 from .port import DEFAULT_PORT, PREFERENCES
 from .sim import Sim
@@ -55,6 +62,9 @@ MAX_GAIN_SLEW_S = 10.0
 # and up to a hand's width.
 DEFAULT_COLLISION_MARGIN_M = anvil.control.CollisionStop.DEFAULT_MARGIN_M
 MAX_COLLISION_MARGIN_M = 0.1
+# How near the arms may close before a rule that only warns warns: far enough out to steer away in time, where a hold's
+# can sit at the stop's own.
+DEFAULT_WARN_MARGIN_M = 0.02
 # What a keep-out box is drawn in until the operator picks a color of its own.
 DEFAULT_BOX_COLOR = "#4f7cac"
 # Kept while the robot is up, and while an episode is recorded, holding the episode's path: found at startup, they say
@@ -74,6 +84,9 @@ EVERY_INTERFACE = "0.0.0.0"  # noqa: S104  binding every interface is the point
 HOST = EVERY_INTERFACE
 # The port this process serves on, which `anvil-web serve` sets from `--port`, else the one Settings saved.
 PORT = DEFAULT_PORT
+# Whether `anvil-web serve` runs its own command again once it stops: the restart Settings asks of a web app run by
+# hand, which nothing else would start again.
+SERVE_AGAIN = False
 
 
 class Drives(StrEnum):
@@ -115,15 +128,35 @@ class Tint(StrEnum):
     LIMITS = "limits"
 
 
-class CollisionRule(BaseModel, extra="forbid"):
-    """What happens as the arms close on one keep-out box, or on themselves: `action`, once nearer than `margin_m`.
-    A box is drawn in `color` and listed under `group`, none for the empty string; the robot's own rule uses
-    neither."""
+def default_margin_m(action: CollisionAction) -> float:
+    """The margin a rule doing `action` holds unless the operator gives it another."""
+    return DEFAULT_WARN_MARGIN_M if action == CollisionAction.WARN else DEFAULT_COLLISION_MARGIN_M
+
+
+# The margin is stated in every reply, and the page states it in every request, so its schema has it required where
+# a default that hangs on the action would leave it optional.
+class CollisionRule(BaseModel, extra="forbid", json_schema_extra={"required": ["margin_m"]}):
+    """What happens as the arms close on one keep-out box, or on themselves: `action`, once nearer than `margin_m`,
+    which is the action's default unless stated. A box is drawn in `color` and listed under `group`, none for the empty
+    string; the robot's own rule uses neither."""
 
     action: CollisionAction = CollisionAction.HOLD
-    margin_m: float = Field(default=DEFAULT_COLLISION_MARGIN_M, ge=0.0, le=MAX_COLLISION_MARGIN_M)
+    margin_m: float = Field(
+        default_factory=lambda stated: default_margin_m(action=stated.get("action", CollisionAction.HOLD)),
+        ge=0.0,
+        le=MAX_COLLISION_MARGIN_M,
+    )
     color: str = Field(default=DEFAULT_BOX_COLOR, pattern=r"^#[0-9a-fA-F]{6}$")
     group: str = ""
+
+    @model_serializer(mode="wrap")
+    def _margin_left_out_at_its_default(self, handler: SerializerFunctionWrapHandler, info: SerializationInfo):  # noqa: ANN202  pydantic takes a return type as the rule's JSON schema
+        """Leaves the margin out with the other defaults where it is its action's, which pydantic cannot see of a
+        default that hangs on the action, so a later release's default reaches it."""
+        dumped = handler(self)
+        if info.exclude_defaults and self.margin_m == default_margin_m(action=self.action):
+            dumped.pop("margin_m", None)
+        return dumped
 
 
 class SetupGuide(BaseModel, extra="forbid"):
@@ -172,19 +205,21 @@ class Gains(BaseModel, extra="forbid"):
 
 
 class ArmKindGains(BaseModel, extra="forbid"):
-    """One controller's tuning of every arm of one kind, a variant (`family/vN`) in a role: its joints' gains and
-    speeds, chain order, and the fastest it moves the tool frame, meters per second, `None` leaving the controller's as
-    it runs."""
+    """One controller's tuning of every arm of one kind, a variant (`family/vN`) in a role, or of the one arm of that
+    kind named `arm`, which it holds over the kind's: its joints' gains and speeds, chain order, and the fastest it
+    moves the tool frame, meters per second, `None` leaving the controller's as it runs."""
 
     variant: str
     role: str
+    arm: str | None = None
     joints: list[Gains]
     tcp_max_mps: float | None = None
 
 
 class ArmPreset(BaseModel, extra="forbid"):
-    """A named setting of one controller's arm gains and speeds, for each kind of arm the robot had when it was saved,
-    shared by every profile that names it. Gravity corrections are calibration, not tuning, so a preset carries none."""
+    """A named setting of one controller's arm gains and speeds, for each kind of arm the robot had when it was saved
+    and for each arm tuned apart from the first of its kind, shared by every profile that names it. Gravity corrections
+    are calibration, not tuning, so a preset carries none."""
 
     id: int
     name: str
@@ -203,21 +238,28 @@ class TuningProfile(BaseModel, extra="forbid"):
     gripper_preset: int | None = None
 
 
-class GripperPreset(BaseModel, extra="forbid"):
-    """A named setting of one gripper's gains and grip assist, shared by every profile that names it and applied to
-    every arm carrying that gripper, `family/vN`."""
+class GripperSettings(BaseModel, extra="forbid"):
+    """One gripper's gains and grip assist, as a preset holds them."""
 
-    id: int
-    name: str
-    gripper: str
     kp: float
     kd: float
     assist: dict[str, float]
 
 
+class GripperPreset(GripperSettings, extra="forbid"):
+    """A named setting of one gripper's gains and grip assist, shared by every profile that names it and applied to
+    every arm carrying that gripper, `family/vN`, but those in `arms`: each arm tuned apart from the first carrying it,
+    by name, with its own."""
+
+    id: int
+    name: str
+    gripper: str
+    arms: dict[str, GripperSettings] = {}
+
+
 class AnnotationPreset(BaseModel, extra="forbid"):
-    """An annotation defined ahead of recording, `key` and `value`, e.g. `phase` and `grasp`, which a Quest button bound
-    to `annotate:<id>` pins to the moment it is pressed in the episode being recorded."""
+    """An annotation defined ahead of recording, `key` and `value`, e.g. `contact` and `cup`, which a Quest button bound
+    to `annotate:<id>`, or the page, pins to the moment it is pressed in the episode being recorded."""
 
     id: int
     key: str = Field(min_length=1)
@@ -262,8 +304,8 @@ class Preferences(BaseModel, extra="forbid"):
     robot is warned of, held, parked or disabled, whether the robot comes up only when every check passes and every
     camera opens, or with as much of it as answers, whether every controller holds the arms to their joint limits, what
     happens as the arms close on themselves and on each keep-out box, and how near the arms are let come to themselves
-    before they are held, how long a retuned gain takes to get where it was sent, the tuning profiles, the annotations a
-    Quest button pins, whether every finished episode is compressed while the robot is idle, whether the robot is served
+    before they are held, how long a retuned gain takes to get where it was sent, the tuning profiles, the annotations
+    an operator pins, whether every finished episode is compressed while the robot is idle, whether the robot is served
     live to Foxglove while it is up, whether Activate brings the robot up in the sim rather than on the drives, which
     only `PUT /robot/sim` changes, and the scene the sim stands it in, the port the web app serves on, which only `PUT
     /system/port` changes, which experimental features the page shows, each on its own: the Quest's operator in the

@@ -4,6 +4,7 @@ import { Navigate, Outlet, Route, Routes, useLocation } from 'react-router'
 import { track } from './api/analytics'
 import { useReloadOnUpdate } from './api/build'
 import { GainRamp } from './components/GainRamp'
+import { QuestNote } from './components/QuestNote'
 import { RobotRunProvider } from './components/RobotRun'
 import { UpdateBanner } from './components/UpdateBanner'
 import { HealthModal } from './health/HealthModal'
@@ -74,7 +75,8 @@ function usePageViews() {
 
 /**
  * Every page of the workcell, with its health watched and shown over it, the robot's run of Activate or Restart carried
- * across them, the gains' ramp while one runs, and a newer release, while there is one, across the top.
+ * across them, the gains' ramp while one runs and what a headset button just did at the bottom, and a newer release,
+ * while there is one, across the top.
  */
 function Workcell() {
   return (
@@ -88,7 +90,10 @@ function Workcell() {
         </div>
         <HealthModal />
         <Toasts />
-        <GainRamp />
+        <div className="pointer-events-none fixed bottom-5 left-1/2 z-40 flex -translate-x-1/2 flex-col items-center gap-2">
+          <QuestNote />
+          <GainRamp />
+        </div>
       </RobotRunProvider>
     </HealthProvider>
   )

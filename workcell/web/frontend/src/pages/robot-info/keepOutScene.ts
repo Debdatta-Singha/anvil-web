@@ -9,13 +9,17 @@ import { Scene } from './scene'
 
 /** A keep-out box where it stands: its center and its size along the URDF frame's axes, meters. */
 export type KeepOutBox = Pick<Schemas['CollisionBox'], 'name' | 'center_m' | 'size_m'>
-/** A box as the scene draws it: where it stands, and in the color the operator gave it. */
-export type DrawnBox = KeepOutBox & { color: string }
+/** A box as the scene draws it: where it stands, in the color the operator gave it, and whether a rule watches it. */
+export type DrawnBox = KeepOutBox & { color: string; watched: boolean }
 /** What dragging the selected box's handles does to it. */
 export type EditMode = 'translate' | 'scale'
 
 const SELECTED = 0xff5b1a
 const FILL_OPACITY = 0.18
+// A box nothing watches is drawn faint and dashed, so it never reads as one the arms are kept out of. A dash is a share
+// of the box's side.
+const UNWATCHED_FILL_OPACITY = 0.05
+const DASH = 0.06
 // No side is dragged thinner than this, meters: a box the collision stop cannot see is no box.
 const MIN_SIDE_M = 0.01
 // Shared by every box: each is this unit cube scaled to its size.
@@ -24,14 +28,14 @@ const UNIT_EDGES = new THREE.EdgesGeometry(UNIT_CUBE)
 
 interface Drawn {
   fill: THREE.Mesh<THREE.BoxGeometry, THREE.MeshBasicMaterial>
-  edges: THREE.LineSegments<THREE.EdgesGeometry, THREE.LineBasicMaterial>
+  edges: THREE.LineSegments<THREE.EdgesGeometry, THREE.LineDashedMaterial>
 }
 
 /**
  * The robot scene with the workcell's keep-out boxes drawn in the URDF's frame, each in its own color and outlined by
- * how near the arms stand to it, the selected one with handles that move or resize it. A tap on a box selects it; a
- * drag of its handles ends in `onMoved` with the box as it now stands. Where the grippers can reach is drawn with it,
- * carved by the boxes.
+ * how near the arms stand to it, faint and dashed where nothing watches it, the selected one with handles that move or
+ * resize it. A tap on a box selects it; a drag of its handles ends in `onMoved` with the box as it now stands. Where the
+ * grippers can reach is drawn with it, carved by the boxes.
  */
 export class KeepOutScene extends Scene {
   // The URDF's frame, Z up, as the robot is turned into three.js's Y up.
@@ -114,6 +118,8 @@ export class KeepOutScene extends Scene {
       drawn.fill.scale.set(...box.size_m)
       const tone = tones.get(box.name) ?? 'clear'
       drawn.fill.material.color.set(box.color)
+      drawn.fill.material.opacity = box.watched ? FILL_OPACITY : UNWATCHED_FILL_OPACITY
+      drawn.edges.material.gapSize = box.watched ? 0 : DASH
       const outline = tone === 'clear' ? new THREE.Color(box.color) : new THREE.Color(TONES[tone])
       drawn.edges.material.color.set(box.name === selected ? new THREE.Color(SELECTED) : outline)
     }
@@ -163,7 +169,8 @@ export class KeepOutScene extends Scene {
       new THREE.MeshBasicMaterial({ transparent: true, opacity: FILL_OPACITY, depthWrite: false })
     )
     fill.userData.name = name
-    const edges = new THREE.LineSegments(UNIT_EDGES, new THREE.LineBasicMaterial())
+    const edges = new THREE.LineSegments(UNIT_EDGES, new THREE.LineDashedMaterial({ dashSize: DASH, gapSize: 0 }))
+    edges.computeLineDistances()
     fill.add(edges)
     this.world.add(fill)
     const drawn = { fill, edges }

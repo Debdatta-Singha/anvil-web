@@ -1,10 +1,8 @@
-import { Settings2 } from 'lucide-react'
 import { Link } from 'react-router'
 
 import type { Schemas } from '@/api/client'
 import { actionLabel, type CollisionBox } from '@/api/collisions'
 import { cn } from '@/lib/utils'
-import { ExperimentalBadge } from '@/components/ui/ExperimentalBadge'
 
 import type { Tone } from './clearance'
 
@@ -13,12 +11,14 @@ const TONE_TEXT: Record<Tone, string> = { clear: 'text-muted', near: 'text-warn'
 function gapLabel(gap: Schemas['KeepOutGap'] | undefined): string {
   if (gap === undefined) return 'measured while the robot is active'
   if (gap.distance_m === 0) return `${gap.link} is inside`
-  const cm = gap.distance_m * 100
-  return `${cm.toFixed(cm < 10 ? 1 : 0)} cm from ${gap.link}`
+  return `${(gap.distance_m * 1000).toFixed(0)} mm from ${gap.link}`
 }
 
-/** The boxes the arms are kept out of, each in its color with how near the arms stand and what closing on it does. */
-export function KeepOutCard({
+/**
+ * The boxes the arms are kept out of, under the Collisions card: each in its color with what closing on it does and how
+ * near the arms stand, or a line saying there are none, with the way to add one.
+ */
+export function KeepOutRows({
   boxes,
   tones,
   gaps,
@@ -29,25 +29,19 @@ export function KeepOutCard({
   gaps: Map<string, Schemas['KeepOutGap']>
   live: boolean
 }) {
-  return (
-    <div className="flex w-full shrink-0 flex-col gap-1 rounded-md border border-line px-3.5 py-3">
-      <span className="mb-0.5 flex items-center justify-between text-xs font-semibold text-muted">
-        <span className="flex items-center gap-1.5">
-          Keep-out boxes <ExperimentalBadge />
-        </span>
-        <Link
-          to="/settings?tab=collisions"
-          className="-my-2 -mr-2 flex h-8 items-center gap-1.5 rounded-sm px-2 text-xs hover:bg-surface hover:text-ink"
-        >
-          <Settings2 className="size-3.5" />
-          Configure
+  if (boxes.length === 0) {
+    return (
+      <span className="flex items-center gap-1.5 text-[13px] leading-[18px] text-muted">
+        No keep-out boxes ·
+        <Link to="/settings?tab=collisions" className="font-medium text-ink underline underline-offset-2">
+          Add one
         </Link>
       </span>
-      {boxes.length === 0 && (
-        <span className="text-[13px] leading-[18px] text-muted">
-          Space the arms stay out of: a table, a wall, a fixture. Add boxes under Settings, Collisions.
-        </span>
-      )}
+    )
+  }
+  return (
+    <div className="flex flex-col">
+      <span className="text-[13px] text-muted">Keep-out boxes</span>
       {boxes.map((box) => (
         <div key={box.name} className="flex min-h-8 items-center gap-2 text-[13px]">
           <span className="size-2.5 shrink-0 rounded-[3px]" style={{ backgroundColor: box.rule.color }} />

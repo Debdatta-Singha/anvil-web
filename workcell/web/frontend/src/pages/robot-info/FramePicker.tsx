@@ -15,6 +15,7 @@ import { useLoaded } from './data'
 import {
   firstJointsOf,
   framedNames,
+  framesDrawn,
   linkTreeOf,
   NO_FRAMES,
   type FrameKind,
@@ -62,6 +63,8 @@ export function FramePicker() {
   const set = (name: string, change: Partial<ViewFrames>) => void action.run(name, () => patchFrames(change))
   const sizePx = dragged ?? shown.name_size_px
 
+  // A view saved before presets, or never set, that draws no frame reads as None.
+  const chosen = (id: FramePreset) => shown.preset === id || (id === 'none' && !framesDrawn(shown))
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-1.5" role="radiogroup" aria-label="Coordinate frames">
@@ -70,12 +73,12 @@ export function FramePicker() {
             key={preset.id}
             type="button"
             role="radio"
-            aria-checked={shown.preset === preset.id}
+            aria-checked={chosen(preset.id)}
             disabled={disabled}
             onClick={() => set(`preset:${preset.id}`, { preset: preset.id })}
             className={cn(
               'h-8 cursor-pointer rounded-full px-3 text-[13px] font-semibold disabled:cursor-not-allowed',
-              shown.preset === preset.id ? 'bg-ink text-white' : 'bg-surface text-ink-2 hover:bg-surface-2'
+              chosen(preset.id) ? 'bg-ink text-white' : 'bg-surface text-ink-2 hover:bg-surface-2'
             )}
           >
             {preset.label}

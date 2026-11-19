@@ -1,11 +1,9 @@
 import type { RobotStatus } from '@/api/client'
 import type { Mode, WorkcellWire } from '@/api/workcell'
-import { Spinner } from '@/components/ui/Spinner'
 import { useHealth } from '@/health/context'
-import { Button } from '@/components/ui/Button'
 import { Card, CardLabel } from '@/components/ui/Card'
 import { ControlLabel } from '@/pages/mode/ControlLabel'
-import { RobotEditor } from '@/pages/mode/RobotEditor'
+import { RobotEditor, SaveButton } from '@/pages/mode/RobotEditor'
 
 import { Grippers } from './Grippers'
 
@@ -55,28 +53,15 @@ function ChangeRobot({
 }) {
   return (
     <Card className="gap-3">
-      <CardLabel>{saved === null ? 'Choose the robot' : 'Change the robot, its control or its ports'}</CardLabel>
+      <CardLabel>
+        {saved === null ? 'Choose robot & control' : 'Change robot & control, or the CAN interfaces'}
+      </CardLabel>
       <RobotEditor robot={robot} saved={saved} mode={mode} guideLink onSaved={onSaved} onConverted={onSaved}>
         {({ lead, body, save }) => (
           <>
             {lead && <p className="text-sm text-muted">{lead}</p>}
             {body}
-            <Button
-              variant="dark"
-              size="md"
-              className="self-end"
-              disabled={save.blocked || save.unchanged}
-              onClick={save.run}
-            >
-              {save.pending && <Spinner />}
-              {save.unchanged
-                ? 'Saved'
-                : save.checking
-                  ? 'Checking…'
-                  : save.failed || save.silent
-                    ? 'Save anyway'
-                    : 'Save'}
-            </Button>
+            <SaveButton save={save} className="self-end" />
           </>
         )}
       </RobotEditor>

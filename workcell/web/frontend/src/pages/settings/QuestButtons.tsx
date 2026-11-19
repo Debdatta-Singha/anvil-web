@@ -1,11 +1,15 @@
+import { RotateCcw } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 
 import { ApiError, call, client, type Schemas } from '@/api/client'
+import { useEvents, type StreamEvent } from '@/api/stream'
 import { buttonLabel, defaultArgument, type LockedArms, parseBinding } from '@/api/teleop'
 import { loadProfiles, profilesOf, type TuningProfile } from '@/api/tuning'
 import { familyLabel, type WorkcellWire } from '@/api/workcell'
 import { ErrorNote } from '@/components/ErrorNote'
+import { Button } from '@/components/ui/Button'
 import { Card, CardLabel } from '@/components/ui/Card'
+import { Dialog, DialogClose, DialogContent } from '@/components/ui/Dialog'
 import { Spinner } from '@/components/ui/Spinner'
 import { Switch } from '@/components/ui/Switch'
 import { useAction } from '@/lib/useAction'
@@ -17,7 +21,7 @@ import { AxisLockSetting } from './AxisLockSetting'
 import { NumberField } from './NumberField'
 import type { AnnotationPreset } from './Annotations'
 import { type HapticsWire, QuestHaptics } from './QuestHaptics'
-import { Empty } from './Tuning'
+import { NoWorkcell } from './NoWorkcell'
 
 type View = Schemas['QuestConfigView']
 
@@ -32,28 +36,48 @@ const loadPresets = () => call(client.GET('/api/v1/annotation-presets'))
 
 // The actions whose argument is a controller: the one recentered on, or switched on or off.
 const HAND_VERBS = new Set(['recenter', 'controller_on', 'controller_off', 'toggle_controller'])
+// The actions whose argument is the arms they lock or unlock.
+const LOCK_VERBS = new Set(['axis_lock_on', 'axis_lock_off', 'toggle_axis_lock'])
+// The actions that stop an episode, and the outcome they label it with; none is unlabeled.
+const STOP_VERBS = new Set(['record_stop', 'toggle_recording'])
 
 /** What the picker calls each action; the binding table names them as `GET /quest/config` lists them. */
 const ACTION_TITLES: Record<string, string> = {
   recenter: 'Recenter forward',
-  toggle_motion_frame: 'Gripper / world frame',
+  set_motion_frame: 'Set motion frame',
+  toggle_motion_frame: 'Toggle gripper / world frame',
   scale: 'Multiply reach scale',
   set_scale: 'Set reach scale',
-  toggle_velocity: 'Velocity feed-forward',
-  toggle_rigid: 'Arms rigid',
-  toggle_axis_lock: 'Axis lock on / off',
-  rehome: 'Back to the home pose',
+  velocity_on: 'Velocity feed-forward on',
+  velocity_off: 'Velocity feed-forward off',
+  toggle_velocity: 'Toggle velocity feed-forward',
+  rigid_on: 'Arms rigid on',
+  rigid_off: 'Arms rigid off',
+  toggle_rigid: 'Toggle arms rigid',
+  axis_lock_on: 'Axis lock on',
+  axis_lock_off: 'Axis lock off',
+  toggle_axis_lock: 'Toggle axis lock',
+  rehome: 'Return to home pose',
   record_start: 'Start recording',
   record_stop: 'Stop recording',
+  toggle_recording: 'Toggle recording',
   mark_success: 'Mark success',
   mark_failure: 'Mark failure',
   annotate: 'Pin annotation',
   switch_profile: 'Switch tuning profile',
   controller_on: 'Controller on',
   controller_off: 'Controller off',
-  toggle_controller: 'Controller on / off',
-  take_over: 'Take over from the policy / hand back',
+  toggle_controller: 'Toggle controller',
+  take_arms: 'Take over from the policy',
+  hand_back: 'Hand back to the policy',
+  take_over: 'Toggle take over',
 }
+
+const OUTCOMES = [
+  { id: 'unlabeled', label: 'Unlabeled' },
+  { id: 'success', label: 'As success' },
+  { id: 'failure', label: 'As failure' },
+] as const
 
 const FRAMES = [
   {
@@ -76,6 +100,7 @@ const FRAMES = [
 export function QuestButtons({ saved }: { saved: WorkcellWire | null | undefined }) {
   const [view, setView] = useState<View | null>(null)
   const [loadError, setLoadError] = useState<unknown>(null)
+  const [confirmingReset, setConfirmingReset] = useState(false)
   const action = useAction()
   const profiles = profilesOf(useLoaded(loadProfiles).value, QUEST_CONTROLLER)
   const presets = useLoaded(loadPresets)
@@ -90,15 +115,29 @@ export function QuestButtons({ saved }: { saved: WorkcellWire | null | undefined
     )
   }, [])
   useEffect(load, [load, saved])
+  // Attaching or dropping the Quest driver changes whether this page edits the live app or the kept configuration.
+  useEvents(
+    useCallback(
+      (event: StreamEvent) => {
+        if (event.kind === 'driver') load()
+      },
+      [load]
+    )
+  )
 
   const attached = view?.attached ?? false
   usePoll(load, attached ? ATTACHED_POLL_MS : null)
 
   const patch = (name: string, body: Record<string, unknown>) =>
     action.run(name, async () => setView(await call(client.PATCH('/api/v1/quest/config', { body }))))
+  const reset = () =>
+    action.run('reset', async () => {
+      setView(await call(client.DELETE('/api/v1/quest/config')))
+      setConfirmingReset(false)
+    })
 
   if (saved === null || (loadError instanceof ApiError && loadError.code === 'no_workcell')) {
-    return <Empty title="No workcell chosen yet" line="Pick the robot and how you control it under Setup." />
+    return <NoWorkcell />
   }
   if (view === null) {
     return loadError === null ? (
@@ -122,18 +161,41 @@ export function QuestButtons({ saved }: { saved: WorkcellWire | null | undefined
     haptics: HapticsWire
   }
   const followers = saved?.robot.arms.filter((arm) => arm.role === 'follower').length ?? 0
-  const recordBound = [...Object.values(config.bindings), ...Object.values(config.holds)].some((binding) =>
-    binding.startsWith('record_')
+  const recordBound = [...Object.values(config.bindings), ...Object.values(config.holds)].some(
+    (binding) => binding.startsWith('record_') || binding.startsWith('toggle_recording')
   )
   const busy = action.pending !== null
 
   return (
     <div className="flex flex-col gap-4">
-      <p className="px-1 text-sm leading-5 text-muted">
-        {attached
-          ? 'Changes take effect on the headset at once.'
-          : `Kept for the next time Quest teleop drives an ${familyLabel(view.family)}.`}
-      </p>
+      <div className="flex items-center justify-between gap-4 px-1">
+        <p className="text-sm leading-5 text-muted">
+          {attached
+            ? 'Changes take effect on Quest teleop at once.'
+            : `Kept for the next time Quest teleop drives an ${familyLabel(view.family)}.`}
+        </p>
+        <Button size="sm" disabled={busy} onClick={() => setConfirmingReset(true)}>
+          <RotateCcw className="size-4" />
+          Reset to shipped
+        </Button>
+      </div>
+      <Dialog open={confirmingReset} onOpenChange={setConfirmingReset}>
+        <DialogContent title="Reset the Quest to shipped?" className="max-w-130">
+          <p className="text-[15px] leading-6">
+            The motion, every button and every haptic go back to what ships for the {familyLabel(view.family)}
+            {attached ? ', on Quest teleop at once' : ''}. Every change made here is lost.
+          </p>
+          <ErrorNote error={action.error} />
+          <div className="flex justify-end gap-3">
+            <DialogClose asChild>
+              <Button>Keep my settings</Button>
+            </DialogClose>
+            <Button variant="danger" disabled={busy} onClick={() => void reset()}>
+              Reset to shipped
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
       <ErrorNote error={action.error ?? loadError ?? presets.error} />
       <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[1fr_1.2fr]">
         <div className="flex flex-col gap-4">
@@ -271,7 +333,7 @@ export function QuestButtons({ saved }: { saved: WorkcellWire | null | undefined
           </label>
           {!recordBound && (
             <p className="text-[13px] leading-[18px] text-warn">
-              No button records: set Start and Stop recording to record from the headset.
+              No button records: set Start and Stop recording, or Toggle recording, to record from the headset.
             </p>
           )}
           <p className="text-[13px] leading-[18px] text-muted">
@@ -320,9 +382,9 @@ const selectClass =
   'h-11 min-w-0 cursor-pointer rounded-sm border border-line-strong bg-card px-2.5 text-sm outline-none focus-visible:border-ink disabled:cursor-not-allowed disabled:opacity-40'
 
 /**
- * One button's press or hold binding: the action, and the hand `recenter` takes, the factor `scale` multiplies by, the
- * profile `switch_profile` switches to, the annotation `annotate` pins, and the arms `toggle_axis_lock` locks, to the axes
- * set under Axis lock.
+ * One button's press or hold binding: the action, and the hand `recenter` takes, the frame `set_motion_frame` sets, the
+ * factor `scale` multiplies by, the profile `switch_profile` switches to, the annotation `annotate` pins, the arms an axis
+ * lock switch locks, to the axes set under Axis lock, and the outcome a recording stop labels the episode with.
  */
 function Binding({
   name,
@@ -382,7 +444,9 @@ function Binding({
             >
               {ACTION_TITLES[name] ?? name}
               {name === 'switch_profile' && firstProfile === undefined ? ' (save one under Gains & speeds first)' : ''}
-              {name === 'annotate' && firstPreset === undefined ? ' (define one under Data > Annotations first)' : ''}
+              {name === 'annotate' && firstPreset === undefined
+                ? ' (define one under Settings › Annotations first)'
+                : ''}
             </option>
           ))}
         </select>
@@ -418,7 +482,7 @@ function Binding({
             )}
             {presets.map((preset) => (
               <option key={preset.id} value={preset.id}>
-                {preset.value ? `${preset.key} = ${preset.value}` : preset.key}
+                {preset.value ? `${preset.key}: ${preset.value}` : preset.key}
               </option>
             ))}
           </select>
@@ -435,7 +499,38 @@ function Binding({
             <option value="right">Right</option>
           </select>
         )}
-        {verb === 'toggle_axis_lock' && followers > 1 && (
+        {verb === 'set_motion_frame' && (
+          <select
+            aria-label={`${name} frame`}
+            className={cn(selectClass, 'w-28')}
+            value={argument ?? 'gripper'}
+            disabled={disabled}
+            onChange={(event) => bindWith(verb, event.target.value)}
+          >
+            {FRAMES.map((frame) => (
+              <option key={frame.id} value={frame.id}>
+                {frame.label}
+              </option>
+            ))}
+          </select>
+        )}
+        {STOP_VERBS.has(verb) && (
+          <select
+            aria-label={`${name} outcome`}
+            className={cn(selectClass, 'w-32')}
+            value={argument ?? 'unlabeled'}
+            disabled={disabled}
+            // Unlabeled is the bare action, which every release reads.
+            onChange={(event) => bindWith(verb, event.target.value === 'unlabeled' ? null : event.target.value)}
+          >
+            {OUTCOMES.map((outcome) => (
+              <option key={outcome.id} value={outcome.id}>
+                {outcome.label}
+              </option>
+            ))}
+          </select>
+        )}
+        {LOCK_VERBS.has(verb) && followers > 1 && (
           <select
             aria-label={`${name} locked arms`}
             className={cn(selectClass, 'w-32')}

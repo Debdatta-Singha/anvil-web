@@ -154,6 +154,7 @@ from .models import (
     RobotStatus,
     SessionCreate,
     SessionInfo,
+    SessionRename,
     SimChoice,
     SoftwareStatus,
     SoftwareUpdate,
@@ -207,8 +208,10 @@ DOCS = next(
     ),
     None,
 )
-# How long a restart onto a new port waits, so the answer saying it will reaches the page first.
+# How long a restart waits, so the answer saying it will reaches the page first.
 RESTART_DELAY_S = 0.5
+# Taken by the first restart asked for and never let go: a second signal would have uvicorn skip the shutdown.
+_RESTARTING = threading.Lock()
 DOCS_MISSING = (
     "the SDK's docs are not built, and a new project's AGENTS.md is written from them: run `uv run mkdocs build`"
     " in docs, beside web, and restart anvil-web"
@@ -234,7 +237,9 @@ headset = Headset()
 live = Live(cameras=cameras)
 robot = Robot(recording=recording, live=live, hub=hub, headset=headset)
 gloves = Gloves(
-    switch_quest=lambda side, on: _switch_quest(hand=anvil.apps.QuestHand(side.value), on=on, by="its glove")
+    switch_quest=lambda side, on: _switch_quest(
+        hand=anvil.apps.QuestHand(side.value), on=on, by="its glove", kind="settings"
+    )
 )
 compressor = Compressor(hub=hub, robot=robot, recording=recording, zeroing=zeroings)
 exporter = Exporter(hub=hub, compressor=compressor)
@@ -256,8 +261,10 @@ _ANSWERED: tuple[tuple[type[anvil.Error], int, str], ...] = (
 MARKS = {"mark_success": anvil.recorder.Outcome.SUCCESS, "mark_failure": anvil.recorder.Outcome.FAILURE}
 # What a headset's controller buttons switch their controller to: on, off, or the other way for `None`.
 SWITCHES = {"controller_on": True, "controller_off": False, "toggle_controller": None}
+# Who a headset's take-over buttons hand the arms to: teleop, the policy, or the other for `None`.
+TAKE_OVERS = {"take_arms": Driving.TELEOP, "hand_back": Driving.POLICY, "take_over": None}
 # Why the policy routes have nothing to say: it exists once first handed the arms, which teleop-only never does.
-NO_POLICY = 'the policy has not had the arms since the robot came up; PUT /driving {"by": "policy"} first'
+NO_POLICY = "the policy has not had the arms since the robot came up; hand them to it first"
 
 logger = logging.getLogger(__name__)
 
@@ -268,11 +275,11 @@ def _serve_requests() -> None:
         try:
             _serve(request=request)
         except ApiError as error:
-            hub.event(kind="refused", message=f"{request}: {error.body.message}")
+            hub.event(kind="refused", message=error.body.message)
         # What `anvil` raises is a refusal, as a route maps it; anything else is a bug, said with its traceback. Left
         # to propagate either would end this thread, and every headset button after it would do nothing.
         except (ValueError, RuntimeError) as error:
-            hub.event(kind="refused", message=f"{request}: {error}")
+            hub.event(kind="refused", message=str(error))
         except Exception as error:
             logger.exception("%s failed", request)
             hub.event(kind="fault", message=f"{request} failed: {type(error).__name__}: {error}")
@@ -281,25 +288,29 @@ def _serve_requests() -> None:
 def _serve(request: str) -> None:
     """One request a driver made, by its name and, after a colon, what it names."""
     verb, _, argument = request.partition(":")
-    if verb == "rehome":
+    if verb == "say":
+        hub.event(kind="headset", message=argument)
+    elif verb == "rehome":
         robot.rehome()
-    elif verb == "record_start":
+    elif verb == "record_start" or (verb == "toggle_recording" and not recording.recording):
         _start_recording(body=RecordingStart())
     elif verb == "switch_profile":
         _apply_profile(profile_id=int(argument))
     elif verb in MARKS:
         _mark(outcome=MARKS[verb])
     elif verb == "annotate":
-        _annotate(preset_id=int(argument))
+        _annotate(preset_id=int(argument), kind="headset")
     elif verb in SWITCHES:
-        _switch_quest(hand=anvil.apps.QuestHand(argument), on=SWITCHES[verb], by="its headset button")
-    elif verb == "take_over":
+        _switch_quest(hand=anvil.apps.QuestHand(argument), on=SWITCHES[verb], by="its headset button", kind="headset")
+    elif verb in TAKE_OVERS:
         if robot.policy is None:
-            message = "no policy drives to take over from; choose Policy with DAgger in Change mode"
+            message = "no policy drives to take over from; choose Policy with DAgger in Robot & control"
             raise ApiError(status_code=409, code="no_policy", message=message)
-        robot.drive(by=Driving.TELEOP if robot.driving == Driving.POLICY else Driving.POLICY)
+        other = Driving.TELEOP if robot.driving == Driving.POLICY else Driving.POLICY
+        robot.drive(by=TAKE_OVERS[verb] or other)
     else:
-        recording.stop(discard=False)
+        # `record_stop`, or `toggle_recording` while an episode records: labeled with the outcome it carries.
+        recording.stop(discard=False, outcome=anvil.recorder.Outcome(argument or "unlabeled"))
 
 
 def _sample(topics: frozenset[str]) -> tuple[int | None, dict[str, Any]]:
@@ -366,8 +377,12 @@ class _Started(logging.Filter):
         if not str(record.msg).startswith("Uvicorn running on"):
             return True
         on_lan = config.HOST == config.EVERY_INTERFACE
-        urls = network.page_urls(port=config.PORT) if on_lan else [f"http://{config.HOST}:{config.PORT}"]
-        lines = [f"Anvil Web App running on {' or '.join(urls) or 'no address: this machine is on no network'}"]
+        urls = (
+            [f"http://localhost:{config.PORT}", *network.page_urls(port=config.PORT)]
+            if on_lan
+            else [f"http://{config.HOST}:{config.PORT}"]
+        )
+        lines = [f"Anvil Web App running on {' or '.join(urls)}"]
         if not service.running_as_service():
             lines.append(f"Add --port to serve on another port: anvil-web serve --port {config.PORT + 1}")
             setup = "full setup, which prepares this machine to drive the arms and starts the web app at every boot"
@@ -457,7 +472,7 @@ def _say_unclean_stop() -> None:
         config.RECORDING_MARKER_PATH.unlink()
 
 
-app = FastAPI(title="anvil", lifespan=_lifespan)
+app = FastAPI(title="anvil", version=importlib.metadata.version("anvil-web"), lifespan=_lifespan)
 api = APIRouter(prefix="/api/v1")
 # The robot and the docs over MCP, for a coding agent.
 AGENT_MCP = agent_mcp.server(docs=DOCS, app=app)
@@ -497,22 +512,27 @@ def _internal(_request: Request, error: Exception) -> JSONResponse:
 def _invalid(_request: Request, error: RequestValidationError) -> JSONResponse:
     # Each error's place starts with the part of the request it is in: the body, the query, the path.
     errors = [{**said, "loc": said["loc"][1:]} for said in error.errors()]
-    message = f"the request is not what the route takes: {_validation_text(errors=errors)}"
-    body = ErrorBody(code="refused", message=message)
+    body = ErrorBody(code="refused", message=_validation_text(errors=errors))
     return JSONResponse(status_code=422, content=body.model_dump(mode="json", exclude_none=True))
 
 
 def _validation_text(errors: Sequence[Mapping[str, Any]]) -> str:
-    """Pydantic's errors as a person reads them: each field, what is wrong with it, and the value it was given."""
+    """Pydantic's errors as a person reads them: each field, what is wrong with it, and the value it was given, e.g.
+    `gain_slew_s should be less than or equal to 10, not 20` for pydantic's `Input should be ...`."""
     said = []
     for error in errors:
         field = ".".join(str(part) for part in error["loc"]) or "the body"
         if error["type"] == "extra_forbidden":
-            said.append(f"{field} is not a field it takes")
+            said.append(f"{field} is not a field of this request")
             continue
+        if error["type"] == "missing":
+            said.append(f"{field} is missing")
+            continue
+        _, _, should = error["msg"].partition(" ")
+        wrong = f"{field} {should}" if should.startswith("should ") else f"{field}: {error['msg']}"
         given = error.get("input")
         plain = given is None or isinstance(given, (str, int, float, bool))
-        said.append(f"{field}: {error['msg']}" + (f", not {json.dumps(given)}" if plain else ""))
+        said.append(wrong + (f", not {json.dumps(given)}" if plain else ""))
     return "; ".join(said)
 
 
@@ -734,7 +754,9 @@ def patch_tuning_profile(profile_id: int, body: TuningProfilePatch) -> TuningPro
             tuning.gripper_preset(store=store, preset_id=body.gripper_preset)
         profile.gripper_preset = body.gripper_preset
     tuning.save(store)
-    _reapply(store=store, profiles=[profile])
+    # A new name alone changes no gain, so the controller on the profile is left as it is.
+    if body.arm_preset is not None or "gripper_preset" in body.model_fields_set:
+        _reapply(store=store, profiles=[profile])
     hub.event(kind="settings", message=f"the {profile.name} profile was changed")
     return tuning.view(store=store, workcell=robot.workcell or load_workcell())
 
@@ -836,7 +858,7 @@ def patch_gripper_preset(preset_id: int, body: GripperPresetPatch) -> TuningProf
     if body.capture_from is not None:
         settings = robot.settings(controller=body.capture_from)
         captured = tuning.captured_gripper(settings=settings, workcell=_running_workcell(), gripper=preset.gripper)
-        preset.kp, preset.kd, preset.assist = captured["kp"], captured["kd"], captured["assist"]
+        preset.kp, preset.kd, preset.assist, preset.arms = (captured[field] for field in ("kp", "kd", "assist", "arms"))
     tuning.save(store)
     _reapply(store=store, profiles=tuning.with_gripper_preset(store=store, preset_id=preset.id))
     hub.event(kind="settings", message=f"the {preset.name} gripper preset was changed")
@@ -898,7 +920,7 @@ def _apply_profile(profile_id: int) -> Any:  # noqa: ANN401  the SDK's JSON, pas
 def _running_workcell() -> anvil.workcell.WorkcellConfig:
     workcell = robot.workcell
     if workcell is None:
-        raise ApiError(status_code=409, code="no_robot", message="the robot is not up; POST /robot first")
+        raise ApiError(status_code=409, code="no_robot", message="the robot is not up; Activate it first")
     return workcell
 
 
@@ -1022,7 +1044,7 @@ def put_workcell_version(body: WorkcellVersion) -> Response:
 def post_workcell_swap() -> Response:
     """Swaps the buses of a two-sided workcell's arms, for arms whose drives' records do not place them. Refused while
     the robot is up."""
-    _refuse_while_up(doing="swapping its arms' buses")
+    _refuse_while_up(doing="swapping its arms' CAN interfaces")
     workcell = load_workcell()
     arms = workcell.robot.arms
     if len(arms) != 2 or any(arm.side is None for arm in arms):  # noqa: PLR2004  a pair is two
@@ -1030,7 +1052,7 @@ def post_workcell_swap() -> Response:
         raise ApiError(status_code=422, code="refused", message=message)
     arms[0].bus, arms[1].bus = arms[1].bus, arms[0].bus
     workcell.save(path=config.WORKCELL_PATH)
-    hub.event(kind="settings", message="the workcell's arms swapped buses")
+    hub.event(kind="settings", message="the workcell's arms swapped CAN interfaces")
     return Response(content=workcell.to_json(), media_type="application/json")
 
 
@@ -1124,7 +1146,7 @@ def _refuse_while_up(doing: str) -> None:
     """Refuses a change to the saved robot while one is up: what the collision stop and the controllers stand the arms
     by is the workcell the robot came up with, so a robot up would run one workcell while the page drew another."""
     if robot.phase not in {Phase.DOWN, Phase.FAILED}:
-        message = f"the robot is {robot.phase}; stop it before {doing}"
+        message = f"the robot is {robot.phase}; Deactivate it before {doing}"
         raise ApiError(status_code=409, code="robot_up", message=message)
 
 
@@ -1290,7 +1312,8 @@ def get_driver() -> DriverState:
     # Each read once: a detach between them clears the fields one by one, and this sees a half-cleared driver.
     driver, module, options = robot.driver, robot.driver_module, robot.driver_options
     if driver is None or module is None:
-        raise ApiError(status_code=404, code="no_driver", message="no driver is attached; PUT /driver first")
+        message = "no driver is attached; Activate to attach the mode's driver"
+        raise ApiError(status_code=404, code="no_driver", message=message)
     return DriverState(name=module.NAME, options=options, status=driver.status())
 
 
@@ -1316,8 +1339,9 @@ def post_policy_command(
 ) -> None:
     """One command from the policy, for the controller it names, made active when it is not. Stream `ee_pose` and
     `joint` at 10 Hz or faster, since one older than 100 ms holds the arms; a `joint_trajectory` is sent once. Refused
-    as `teleop_driving` while teleop has the arms, and as `no_policy` before the policy is first handed them. A command
-    with `relative_to_t_ns` moves by deltas from the recent `state` the stream sent with that `t_ns`."""
+    as `teleop_driving` while teleop has the arms, as `nothing_driving` while nothing does, after the e-stop's Release
+    say, and as `no_policy` before the policy is first handed them. A command with `relative_to_t_ns` moves by deltas
+    from the recent `state` the stream sent with that `t_ns`."""
     _refuse_estopped()
     robot_policy = robot.policy
     if robot_policy is None:
@@ -1335,7 +1359,8 @@ def post_policy_command(
             if isinstance(target, policy.EePoseTarget)
             else policy.absolute(target=target, measured_q=measured_q)
         )
-    robot_policy.send(target=target)
+    driver = robot.driver_module
+    robot_policy.send(target=target, driver=None if driver is None else driver.NAME)
 
 
 @api.put("/policy", status_code=204)
@@ -1373,7 +1398,7 @@ def post_driver_keyboard(keyboard_input: keyboard.KeyboardInput) -> None:
     10 Hz or faster while any is: they last 300 ms after the last say, so a page that stops saying stops the arm."""
     driver = robot.driver
     if not isinstance(driver, keyboard.Keyboard):
-        message = 'the keyboard driver is not attached; PUT /driver {"name": "keyboard"} first'
+        message = "Web controls are not on; choose them in Robot & control, then Activate"
         raise ApiError(status_code=409, code="no_keyboard_driver", message=message)
     _refuse_estopped()
     driver.input(keyboard_input=keyboard_input)
@@ -1383,7 +1408,7 @@ def _refuse_estopped() -> None:
     """Refuses a driver's input while the e-stop holds the arms, saying so rather than the pause it shares with a
     motion."""
     if robot.phase == Phase.ESTOPPED:
-        message = f"{robot.error}; POST /robot/release, then attach the driver again"
+        message = f"{robot.error}, then Activate to drive again"
         raise ApiError(status_code=409, code="estopped", message=message)
 
 
@@ -1423,7 +1448,22 @@ def patch_quest_config(patch: Annotated[dict[str, Any], Body()]) -> QuestConfigV
     """A JSON merge-patch over the configuration `GET /quest/config` gives, kept for the family's next attach and
     taken at once by an attached Quest driver: the bindings edited with no robot up."""
     view = get_quest_config()
-    wire = json.dumps(merge_patch(target=view.config, patch=patch))
+    return _take_quest_config(family=view.family, wire=json.dumps(merge_patch(target=view.config, patch=patch)))
+
+
+@api.delete("/quest/config")
+def delete_quest_config() -> QuestConfigView:
+    """Puts the configuration back to the one shipped for the saved workcell's arm family, at once on an attached Quest
+    driver and for the family's next attach; where the headset is listened for stays, as no page sets it."""
+    view = get_quest_config()
+    shipped = json.loads(anvil.apps.QuestConfig.shipped(family=view.family).to_json())
+    reset = _take_quest_config(family=view.family, wire=json.dumps({**shipped, "address": view.config["address"]}))
+    hub.event(kind="settings", message=f"the {view.family} Quest configuration was reset to the shipped one")
+    return reset
+
+
+def _take_quest_config(family: str, wire: str) -> QuestConfigView:
+    """Hands `wire` to an attached Quest driver, or checks it, and keeps it for `family`'s next attach."""
     driver = _quest_driver()
     try:
         if driver is not None:
@@ -1432,7 +1472,7 @@ def patch_quest_config(patch: Annotated[dict[str, Any], Body()]) -> QuestConfigV
             quest_config = anvil.apps.QuestConfig.from_json(wire=wire)
             # Checked here, as an attached driver checks it, so a configuration the next attach refuses is not kept.
             quest_config.validate()
-            quest.keep(family=view.family, quest_config=quest_config)
+            quest.keep(family=family, quest_config=quest_config)
     except TypeError as error:
         message = f"not the Quest's config, as GET /quest/config gives it: {type(error).__name__} {error}"
         raise ApiError(status_code=422, code="refused", message=message) from error
@@ -1445,7 +1485,7 @@ def post_quest_feel(body: QuestFeel) -> None:
     driver attached, and by the driver with no headset connected that takes commands: a streamer older than 1.3.0."""
     driver = _quest_driver()
     if driver is None:
-        message = 'the Quest driver is not attached; PUT /driver {"name": "quest"} first'
+        message = "Quest teleop is not on; turn it on with Activate to feel a cue"
         raise ApiError(status_code=409, code="no_quest_driver", message=message)
     driver.play(cue=body.cue, hand=body.hand)
 
@@ -1469,22 +1509,22 @@ def put_quest_enabled(body: QuestEnabled) -> QuestEnabled:
     return get_quest_enabled()
 
 
-def _switch_quest(hand: anvil.apps.QuestHand, on: bool | None, by: str) -> None:
+def _switch_quest(hand: anvil.apps.QuestHand, on: bool | None, by: str, kind: str) -> None:
     """Sets `hand`'s Quest controller on or off, or flips it for `None`, as `PUT /quest/enabled` does; `by` says what
-    asked."""
+    asked, and `kind` the event that says so."""
     was = quest.enabled()[hand]
     now = not was if on is None else on
     if now == was:
         return
     quest.set_enabled(hand=hand, enabled=now, driver=_quest_driver())
     switched = "on" if now else "off"
-    hub.event(kind="settings", message=f"the {hand} Quest controller was switched {switched} by {by}")
+    hub.event(kind=kind, message=f"the {hand} Quest controller was switched {switched} by {by}")
 
 
 def _gloves_shown() -> None:
     """Refuses a glove route while the gloves are not turned on among the experimental features."""
     if not config.load_preferences().udcap_gloves:
-        message = "the UDCap gloves are off; turn them on under Settings, Experimental"
+        message = "the UDCap gloves are off; turn them on under Settings › Experimental"
         raise ApiError(status_code=409, code="alpha_off", message=message)
 
 
@@ -1751,19 +1791,26 @@ def _checked(preferences: config.Preferences, current: config.Preferences, on_th
     if preferences.port != current.port:
         message = "port is changed through PUT /system/port, which restarts the web app onto it, not here"
         raise ApiError(status_code=422, code="refused", message=message)
+    # Each by the name the page gives it.
     folders = {
-        "episodes_root": (preferences.episodes_root, current.episodes_root),
-        "lerobot_exports_root": (preferences.lerobot_exports_root, current.lerobot_exports_root),
-        "projects_root": (preferences.projects_root, current.projects_root),
+        "episodes": (preferences.episodes_root, current.episodes_root),
+        "LeRobot exports": (preferences.lerobot_exports_root, current.lerobot_exports_root),
+        "projects": (preferences.projects_root, current.projects_root),
     }
     for name, (folder, was) in folders.items():
         if folder != was and not (folder.is_absolute() and folder.is_dir()):
-            message = f"{name} {str(folder)!r} is not a directory on the box; give the absolute path of one"
+            message = (
+                f"{str(folder)!r} is not a folder on the robot's computer, so it cannot be the {name} folder; give the "
+                "full path of one already there, starting with /"
+            )
             raise ApiError(status_code=422, code="refused", message=message)
     if preferences.pinned_session not in {None, current.pinned_session}:
         recorder.session_named(root=preferences.episodes_root, name=preferences.pinned_session)
     if preferences.cameras_on_box_only != current.cameras_on_box_only and not on_the_box:
-        message = f"who sees the cameras is changed only on the box's own screen, at http://localhost:{config.PORT}"
+        message = (
+            f"who sees the cameras is changed only on the screen plugged into the robot's computer, at "
+            f"http://localhost:{config.PORT}"
+        )
         raise ApiError(status_code=403, code="cameras_private", message=message)
     return preferences
 
@@ -1933,12 +1980,30 @@ def post_session_pin(name: str) -> SessionInfo:
     return _session_info(name=name)
 
 
+@api.post("/sessions/{name}/rename")
+def post_session_rename(name: str, body: SessionRename) -> SessionInfo:
+    """Renames the session, its directory with it, stopping a compression in it first; one pinned stays pinned under
+    its new name. Refused while an episode is being recorded into it, and for a name another session has."""
+    root = config.load_preferences().episodes_root
+    with compressor.set_aside(within=root / name):
+        recording.rename_session(root=root, name=name, new_name=body.name)
+    config.update_preferences(
+        change=lambda preferences: (
+            preferences.model_copy(update={"pinned_session": body.name})
+            if preferences.pinned_session == name
+            else preferences
+        )
+    )
+    return _session_info(name=body.name)
+
+
 @api.delete("/sessions/{name}", status_code=204)
 def delete_session(name: str) -> None:
-    """Deletes the session, which holds no episode; refused while it holds one. One pinned is unpinned, so a recording
-    that names no session goes into a new one."""
+    """Deletes the session and every episode in it, stopping a compression in it first; refused while one is being
+    recorded into it. One pinned is unpinned, so a recording that names no session goes into a new one."""
     root = config.load_preferences().episodes_root
-    recording.remove_session(root=root, name=name)
+    with compressor.set_aside(within=root / name):
+        recording.remove_session(root=root, name=name)
     config.update_preferences(
         change=lambda preferences: (
             preferences.model_copy(update={"pinned_session": None})
@@ -2103,21 +2168,23 @@ def _mark(outcome: anvil.recorder.Outcome) -> None:
             raise ApiError(status_code=409, code="no_episode", message=message)
         with compressor.held(path=path):
             anvil.recorder.label(episode=path, outcome=outcome)
-    hub.event(kind="headset", message=f"episode {path.stem} of {path.parent.name} marked {outcome}")
+    hub.event(kind="headset", message=f"{recorder.episode_named(path=path)} marked {outcome}")
 
 
-def _annotate(preset_id: int) -> None:
-    """Pins the annotation numbered `preset_id` to now in the episode being recorded, saying so on the page."""
+def _annotate(preset_id: int, kind: str) -> None:
+    """Pins the annotation numbered `preset_id` to now in the episode being recorded, saying so on the page as an event
+    of `kind`: `headset` for a Quest button's."""
     presets = config.load_preferences().annotation_presets.presets
     preset = next((preset for preset in presets if preset.id == preset_id), None)
     if preset is None:
         message = (
-            f"no annotation {preset_id}, since it was deleted; bind the button again under Settings > Quest buttons"
+            f"no annotation {preset_id}, since it was deleted; pin another, or bind a Quest button to another under "
+            "Settings › Quest › Buttons"
         )
         raise ApiError(status_code=404, code="not_found", message=message)
     where = recording.annotate(key=preset.key, value=preset.value)
-    said = f"{preset.key}={preset.value}" if preset.value else preset.key
-    hub.event(kind="headset", message=f"{said} pinned to {where}")
+    said = f"{preset.key}: {preset.value}" if preset.value else preset.key
+    hub.event(kind=kind, message=f"pinned {said} to {where}")
 
 
 @api.get("/annotation-presets")
@@ -2125,16 +2192,28 @@ def get_annotation_presets() -> list[config.AnnotationPreset]:
     return config.load_preferences().annotation_presets.presets
 
 
+@api.post("/annotation-presets/{preset_id}/pin", status_code=204)
+def post_annotation_pin(preset_id: int) -> None:
+    """Pins the annotation numbered `preset_id` to now in the episode being recorded, as its Quest button would."""
+    _annotate(preset_id=preset_id, kind="recording")
+
+
 @api.put("/annotation-presets")
 def put_annotation_presets(body: list[AnnotationPresetEdit]) -> list[config.AnnotationPreset]:
-    """Replaces the annotations a Quest button pins with `body`: one with an `id` keeps it, one without is numbered
-    anew, and one left out is gone, a button bound to it refused when pressed."""
+    """Replaces the annotations an operator pins with `body`: one with an `id` keeps it, one without is numbered anew,
+    and one left out is gone, a button bound to it refused when pressed. Two of the same key and value are refused,
+    since neither pins anything the other does not."""
 
     def change(preferences: config.Preferences) -> config.Preferences:
         store = preferences.annotation_presets
         kept = {preset.id for preset in store.presets}
-        next_id, presets = store.next_id, []
+        next_id, presets, seen = store.next_id, [], set()
         for edit in body:
+            if (edit.key, edit.value) in seen:
+                said = f"{edit.key} = {edit.value}" if edit.value else edit.key
+                message = f"{said} is already an annotation; give it another key or value"
+                raise ApiError(status_code=422, code="refused", message=message)
+            seen.add((edit.key, edit.value))
             if edit.id is None:
                 edit_id, next_id = next_id, next_id + 1
             elif edit.id in kept:
@@ -2147,7 +2226,7 @@ def put_annotation_presets(body: list[AnnotationPresetEdit]) -> list[config.Anno
         return preferences.model_copy(update={"annotation_presets": store})
 
     presets = config.update_preferences(change=change).annotation_presets.presets
-    hub.event(kind="settings", message=f"the annotations a Quest button pins were saved: {len(presets)}")
+    hub.event(kind="settings", message=f"the annotations an operator pins were saved: {len(presets)}")
     return presets
 
 
@@ -2195,7 +2274,7 @@ def _start_recording(body: RecordingStart) -> None:
     which is pinned so the next episode follows it."""
     runtime, workcell = robot.runtime, robot.workcell
     if runtime is None or workcell is None or robot.phase not in {Phase.UP, Phase.HOMING, Phase.BURNING_IN}:
-        raise ApiError(status_code=409, code="no_robot", message="the robot is not up; POST /robot first")
+        raise ApiError(status_code=409, code="no_robot", message="the robot is not up; Activate it first")
     preferences = config.load_preferences()
     name = body.name or preferences.pinned_session
     if name is None:
@@ -2465,7 +2544,7 @@ def put_system_port(body: PortChange) -> WebPort:
         message = f"port {headset} is where the headset's teleop connects; pick another"
         raise ApiError(status_code=422, code="refused", message=message)
     if body.port != config.PORT and not service.free(port=body.port):
-        message = f"something on this machine already listens on port {body.port}; pick another"
+        message = f"something on the robot's computer already listens on port {body.port}; pick another"
         raise ApiError(status_code=422, code="refused", message=message)
     config.update_preferences(change=lambda current: current.model_copy(update={"port": body.port}))
     if not restarting:
@@ -2474,6 +2553,27 @@ def put_system_port(body: PortChange) -> WebPort:
     # After this answer is sent: a stop as systemctl's, which brings everything down, and systemd starts it again.
     threading.Timer(interval=RESTART_DELAY_S, function=os.kill, args=(os.getpid(), signal.SIGTERM)).start()
     return WebPort(port=config.PORT, saved=body.port, restartable=True)
+
+
+@api.post("/system/restart", status_code=202)
+def post_system_restart() -> None:
+    """Restarts the web app, which drops this page's connection for a few seconds. Where it runs as a service, a stop as
+    systemctl's, and systemd starts it again; run by hand, a stop as Ctrl-C's, and it runs its own command again.
+    Refused while the robot is up, a recording runs, an arm is zeroing or an update installs, which the restart would
+    drop."""
+    if robot.status().phase != Phase.DOWN or recording.status().recording or zeroings.running:
+        message = "bring the robot down and stop the recording or zeroing first: a restart drops them"
+        raise ApiError(status_code=409, code="busy", message=message)
+    _refuse_while_updating()
+    if not _RESTARTING.acquire(blocking=False):
+        return
+    logger.info("restarting, as Settings asked")
+    stop = signal.SIGTERM
+    if not service.running_as_service():
+        config.SERVE_AGAIN = True
+        # uvicorn raises the signal again once it has stopped: SIGTERM's would kill the process before it serves again.
+        stop = signal.SIGINT
+    threading.Timer(interval=RESTART_DELAY_S, function=os.kill, args=(os.getpid(), stop)).start()
 
 
 @api.get("/system/setup")
@@ -2488,7 +2588,7 @@ def post_system_setup(what: Literal["quest", "ffmpeg"], body: HostSetupRequest |
     `anvil-robotics setup-quest` and `setup-ffmpeg` do, through sudo on Linux, given the password of the user the web
     app runs as. Takes as long as the package manager does."""
     status = host.set_up(what=what, password=None if body is None else body.password)
-    logger.info("set this computer up for %s", what)
+    logger.info("set the robot's computer up for %s", what)
     return status
 
 
@@ -2502,12 +2602,13 @@ def put_system_remote_support(body: RemoteSupportChange) -> RemoteSupport:
     """Switches remote support on or off, now and at every boot, as root, given the password of the user the web app
     runs as. Off, Anvil cannot reach the box."""
     if not software.remote_support().installed:
-        raise ApiError(status_code=409, code="not_installed", message="remote support is not installed on this box")
+        message = "remote support is not installed on the robot's computer"
+        raise ApiError(status_code=409, code="not_installed", message=message)
     remote_support = software.set_remote_support(enabled=body.enabled, password=body.password)
     if body.enabled:
-        logger.info("remote support switched on: Anvil can reach this box")
+        logger.info("remote support switched on: Anvil can reach the robot's computer")
     else:
-        logger.info("remote support switched off: Anvil cannot reach this box")
+        logger.info("remote support switched off: Anvil cannot reach the robot's computer")
     track(event="Remote Support Switched", properties={"enabled": body.enabled})
     return remote_support
 

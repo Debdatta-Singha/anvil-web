@@ -1,14 +1,16 @@
 import { call, client } from '@/api/client'
 import { CONTROLS, type Control } from '@/api/workcell'
 import { ErrorNote } from '@/components/ErrorNote'
-import { Card, CardLabel } from '@/components/ui/Card'
+import { Card } from '@/components/ui/Card'
 import { Switch } from '@/components/ui/Switch'
 import { useHealth } from '@/health/context'
 import { useAction } from '@/lib/useAction'
 import { cn } from '@/lib/utils'
 
+import { NoWorkcell } from './NoWorkcell'
+
 /**
- * DAgger, as Change mode sets it under Deploy a policy: on or off, and the teleop a person steps in with. Set whatever
+ * DAgger, as Robot & control sets it under Deploy a policy: on or off, and the teleop a person steps in with. Set whatever
  * drives now: while teleop does, it is kept for when a policy is deployed, which intervenes with that teleop. While a
  * policy drives, Leader–Follower needs the leader arms, so it is the one offered where the workcell has them, and the
  * others where it has not; switching between the two changes the arms, which is Setup's. A change takes at the next
@@ -20,12 +22,7 @@ export function Dagger() {
   const action = useAction()
 
   if (saved === null) {
-    return (
-      <Card className="items-center gap-2 py-10 text-center">
-        <span className="text-xl font-semibold">No workcell chosen yet</span>
-        <span className="max-w-110 text-[15px] text-muted">Pick the robot and how you control it under Setup.</span>
-      </Card>
-    )
+    return <NoWorkcell />
   }
   if (saved === undefined || mode === null || mode === undefined) return <p className="px-1 text-muted">Reading…</p>
 
@@ -42,7 +39,6 @@ export function Dagger() {
   return (
     <div className="flex flex-col gap-4">
       <Card className="gap-3">
-        <CardLabel>DAgger</CardLabel>
         {mode.policy ? (
           <DaggerOptions
             on={on}
@@ -51,7 +47,14 @@ export function Dagger() {
               void patch(
                 'dagger',
                 next
-                  ? { drives: 'both', dagger: true, driver: (mode.control ?? teleops[0]!.id) as Control, options: null }
+                  ? {
+                      drives: 'both',
+                      dagger: true,
+                      driver: (mode.control ??
+                        teleops.find((option) => option.id === preferences?.driver)?.id ??
+                        teleops[0]!.id) as Control,
+                      options: null,
+                    }
                   : { drives: 'policy', dagger: false }
               )
             }
@@ -79,7 +82,7 @@ export function Dagger() {
           <p className="text-[13px] text-muted">
             {leaders
               ? 'Leader–Follower intervenes, since this workcell has leader arms.'
-              : 'Leader–Follower needs leader arms, chosen under Setup.'}
+              : 'Leader–Follower needs leader arms, chosen in Robot & control.'}
           </p>
         )}
         <ErrorNote error={action.error} />

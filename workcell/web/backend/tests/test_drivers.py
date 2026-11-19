@@ -112,6 +112,9 @@ def test_the_quest_drives_through_ee_pose_and_hands_back_to_joint(client: TestCl
     assert patched["attached"], patched
     assert patched["config"]["motion_frame"] == "world"
     assert client.get("/api/v1/quest/config").json()["config"]["motion_frame"] == "world"
+    # Reset to shipped, it keeps the socket the attached driver is bound to, which it refuses to change.
+    reset = client.delete("/api/v1/quest/config").json()
+    assert (reset["config"]["motion_frame"], reset["config"]["address"]) == ("gripper", patched["config"]["address"])
     _haptic_is_a_setting_and_a_pulse_needs_a_headset(client=client)
 
     # The headset's rehome button puts this on the queue the backend serves: the driver pauses, rehomes, resumes.
@@ -282,7 +285,8 @@ def test_a_policy_drives_each_controller_only_once_handed_the_arms(client: TestC
     command makes its own controller active: joint targets stream and the arm follows, a trajectory sent once plays
     through, and a pose goes through the SDK's constructor, which refuses one it could not drive. A headset's toggle
     hands the arms back, the keyboard's controller active again and the policy refused, though seen to run. The episode
-    recorded meanwhile says who drove when, and as whom."""
+    recorded meanwhile says who drove when, and as whom, and Inspect reads the takeover as an intervention. Held, with
+    nothing driving, it is refused as such."""
     assert client.post(ROBOT).status_code == 200
     assert client.put("/api/v1/driving", json={"by": "policy"}).json()["code"] == "not_homed"
     assert client.post(f"{ROBOT}/home").status_code == 202
@@ -333,6 +337,11 @@ def test_a_policy_drives_each_controller_only_once_handed_the_arms(client: TestC
         ("driving", "policy"),
         ("driving", "teleop"),
     ]
+    inspected = client.get(f"/api/v1/episodes/{recording['session']}/{int(Path(recording['path']).stem)}/inspect")
+    interventions = inspected.json()["interventions"]
+    assert [span["end_s"] for span in interventions] == [inspected.json()["duration_s"]], "taken over once, to the end"
+    assert client.post(f"{ROBOT}/hold").status_code == 200
+    assert client.post(COMMAND, json=target).json()["code"] == "nothing_driving", "no teleop to say drives"
     assert client.request("DELETE", ROBOT, json={"dehome": False}).status_code == 202
     wait_for_phase(client=client, phase="down")
 

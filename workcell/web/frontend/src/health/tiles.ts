@@ -1,9 +1,10 @@
 import type { Schemas } from '@/api/client'
+import { sizeText } from '@/api/teleop'
 import { controllerLabel } from '@/api/tuning'
 import type { CameraConfig } from '@/api/workcell'
 import { camerasOf, type Glance } from '@/pages/control/glance'
 
-import type { Category, CategoryId, HealthTone } from './categories'
+import type { Category, CategoryId, DetailsId, HealthTone } from './categories'
 
 /** The tiles an operator chooses among, as the header's picker lists them, and which show until they choose. */
 export const TILE_KINDS: { kind: TileKind; label: string; shown: boolean }[] = [
@@ -45,6 +46,8 @@ export interface TileExtras {
 
 // How near a drive's own cut-out the hottest motor may run before its tile turns amber, degrees Celsius.
 const HOT_MARGIN_C = 15
+// The share of its set rate the sim's loop may run at and still read as that rate on the CAN tile.
+const SIM_RATE_KEPT = 0.99
 
 /** One tile of the header: what it says at a glance, and the category whose details it opens. */
 export interface Tile {
@@ -53,7 +56,7 @@ export interface Tile {
   label: string
   value: string
   tone: HealthTone
-  opens: CategoryId
+  opens: DetailsId
 }
 
 /** Whether a camera the workcell states is open and delivers nothing, or is not open while the others are. */
@@ -120,7 +123,7 @@ export function tilesOf(glance: Glance, categories: Category[], extras: TileExtr
       value:
         worst === undefined || worst.achieved_fps === null || cameraOut(glance)
           ? (cameras?.value ?? '—')
-          : `${Math.round(worst.achieved_fps)} FPS`,
+          : `${Math.round(worst.achieved_fps)} fps`,
       tone: cameras?.tone ?? 'neutral',
       opens: 'cameras',
     },
@@ -157,7 +160,7 @@ export function tilesOf(glance: Glance, categories: Category[], extras: TileExtr
       label: 'Leaders',
       value: following ? 'Connected' : live ? 'Not attached' : '—',
       tone: following ? 'good' : 'neutral',
-      opens: 'motors',
+      opens: 'leaders',
     })
   }
   tiles.push(hottestTile(glance), episodesTile(glance), ...moreTiles(glance, extras))
@@ -184,7 +187,7 @@ function moreTiles(glance: Glance, { disk, network }: TileExtras): Tile[] {
       id: 'disk',
       kind: 'disk',
       label: 'Disk free',
-      value: disk === undefined ? '—' : `${(disk.free_bytes / 1e9).toFixed(0)} GB`,
+      value: disk === undefined ? '—' : sizeText(disk.free_bytes),
       tone: disk === undefined ? 'neutral' : disk.low ? 'warn' : 'good',
       opens: 'episode',
     },
@@ -279,10 +282,10 @@ function episodesTile(glance: Glance): Tile {
 
 /**
  * The loop's rate as the CAN tile says it. In the sim there is no CAN, and a busy host slowing the sim is nothing a
- * robot would show: the rate the loop is set to, or one short of it, never lower. On the hardware, as it runs.
+ * robot would show: the rate the loop is set to while it keeps within 1% of it, one short of it when it slips further,
+ * never lower. On the hardware, as it runs.
  */
 function shownHz(achievedHz: number, rateHz: number | null | undefined, sim: boolean): number {
-  const measured = Math.round(achievedHz)
-  if (!sim || !rateHz) return measured
-  return Math.min(rateHz, Math.max(rateHz - 1, measured))
+  if (!sim || !rateHz) return Math.round(achievedHz)
+  return achievedHz >= rateHz * SIM_RATE_KEPT ? rateHz : rateHz - 1
 }

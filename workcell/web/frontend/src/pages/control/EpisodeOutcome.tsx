@@ -58,9 +58,11 @@ export function OutcomeBanner({ episode, onChanged }: { episode: Schemas['Episod
         <span className="text-lg font-semibold">{label}</span>
         <span className="text-sm text-ink-2">
           {episode.note ??
-            (episode.outcome === 'unlabeled'
-              ? 'Nobody said how it went: stopped without Success or Failure.'
-              : 'Marked as it was stopped, or relabeled since.')}
+            (episode.relabeled
+              ? 'Relabeled since it was stopped.'
+              : episode.outcome === 'unlabeled'
+                ? 'Not marked Success or Failure.'
+                : 'Marked when it was stopped.')}
         </span>
       </span>
       <OutcomeMenu episode={episode} onChanged={onChanged}>

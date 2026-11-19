@@ -72,7 +72,7 @@ def can_card() -> CanCard | None:
     if address is None:
         return None
     lost = f"The CAN card at {address} has dropped off the PCIe bus"
-    reboot = "Nothing restores CAN but a reboot of the box."
+    reboot = "Nothing restores CAN but a reboot of the robot's computer."
     try:
         vendor = int.from_bytes((PCI_DEVICES / address / "config").read_bytes()[:2], "little")
     except OSError as error:

@@ -1,4 +1,4 @@
-import { ArrowRight, Check, CircleCheck, X } from 'lucide-react'
+import { Check, CircleCheck, X } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router'
 
@@ -8,7 +8,6 @@ import { useRobot } from '@/api/robot'
 import { controlLabel, modeOf, savedWorkcell, type DriverPreference, type WorkcellWire } from '@/api/workcell'
 import { RunNotes } from '@/components/RobotRun'
 import { useHealth } from '@/health/context'
-import { Button } from '@/components/ui/Button'
 import { ErrorNote } from '@/components/ErrorNote'
 import { cn } from '@/lib/utils'
 
@@ -104,8 +103,8 @@ export function SetupGuide() {
   // the step; Ready is where the guide ends, never a step to do.
   const online = network?.internet === true
   const finished = completed ?? []
-  // The checks as this visit ran them, else as a run before left them.
-  const checksNow: ChecksOutcome = checks ?? (finished.includes('checks') ? 'passed' : null)
+  // The checks as this visit ran them, else as a run before left them; none ran on a workcell not saved.
+  const checksNow: ChecksOutcome = saved ? (checks ?? (finished.includes('checks') ? 'passed' : null)) : null
   const done: Record<StepId, boolean> = {
     internet: online || finished.includes('internet'),
     system: (saved !== null && saved !== undefined) || finished.includes('system'),
@@ -157,7 +156,7 @@ export function SetupGuide() {
         : online
           ? `Online · ${defaultLink?.ssid ?? (defaultLink?.kind === 'ethernet' ? 'Ethernet' : network.default_route)}`
           : 'Offline',
-    system: mode ? `${mode.robotLabel} · ${controlLabel(mode)}` : 'Robot and control',
+    system: mode ? `${mode.robotLabel} · ${controlLabel(mode)}` : 'Robot, control, ports',
     mechanical: 'Mounting, cables, power',
     checks:
       checksNow === 'passed'
@@ -166,22 +165,22 @@ export function SetupGuide() {
           ? 'Passed, with reminders'
           : 'CAN, motors, cameras, headset',
     cameras: 'Place and focus',
-    ready: 'Open Command Center',
+    ready: mode ? 'Open Command Center' : 'Nothing set up yet',
   }
   // What the banner on a done step says made it done.
   const doneWhy: Record<StepId, string> = {
     internet: online
-      ? `This machine is online, ${subs.internet.replace('Online · ', 'on ')}.`
+      ? `The robot’s computer is online, ${subs.internet.replace('Online · ', 'on ')}.`
       : 'You finished this step.',
     system: mode ? `Saved: ${subs.system}.` : 'You finished this step.',
     mechanical: 'You finished this step.',
-    checks: checksNow === 'reminders' ? 'The checks ran, with a few reminders below.' : 'Every check passed.',
+    checks: checksNow === 'reminders' ? 'The checks ran, with reminders below.' : 'Every check passed.',
     cameras: 'You finished this step.',
     ready: '',
   }
   const labels: Record<StepId, string> = {
     internet: 'Internet',
-    system: 'Your system',
+    system: 'Robot & control',
     mechanical: 'Mechanical setup',
     checks: 'Hardware checks',
     cameras: 'Cameras',
@@ -266,16 +265,16 @@ export function SetupGuide() {
                 {network === undefined
                   ? 'Checking the network…'
                   : online
-                    ? 'This machine is online'
-                    : 'This machine is offline'}
+                    ? 'The robot’s computer is online'
+                    : 'The robot’s computer is offline'}
               </span>
-              <span>Exit anytime. Reopen it from Setup guide at the top of the command center.</span>
+              <span>Exit anytime. Reopen it from Setup guide at the top of the Command Center.</span>
             </div>
           </nav>
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             <div className="flex items-center justify-between pt-4 pr-5 pl-9 max-md:pl-4">
               <span className="font-mono text-[13px] tracking-[0.08em] text-muted">
-                STEP {index + 1} OF {STEPS.length}
+                {step !== null && `STEP ${index + 1} OF ${STEPS.length}`}
                 {step !== null && step !== 'ready' && (done[step] ? ' · DONE' : ' · TO DO')}
               </span>
               <button
@@ -292,7 +291,7 @@ export function SetupGuide() {
               <span className="m-auto text-sm text-muted">Finding the first step that still needs you…</span>
             )}
             {step !== null && step !== 'ready' && done[step] && (step !== 'checks' || checks !== null) && (
-              <DoneBanner why={doneWhy[step]} next={labels[nextToDo(index)]} onNext={() => go(nextToDo(index))} />
+              <DoneBanner why={doneWhy[step]} />
             )}
             {step === 'internet' && (
               <Internet
@@ -339,7 +338,15 @@ export function SetupGuide() {
                 onSaved={loadSaved}
               />
             )}
-            {step === 'ready' && <Ready mode={mode} online={online} checks={checksNow} onFinish={finishGuide} />}
+            {step === 'ready' && (
+              <Ready
+                mode={mode}
+                online={online}
+                checks={checksNow}
+                onFinish={finishGuide}
+                onChooseRobot={() => go('system')}
+              />
+            )}
           </div>
         </div>
       </main>
@@ -347,8 +354,8 @@ export function SetupGuide() {
   )
 }
 
-/** Over a step that needs nothing more: said big, with the way on to the next one that does. */
-function DoneBanner({ why, next, onNext }: { why: string; next: string; onNext: () => void }) {
+/** Over a step that needs nothing more: said big, the step's own Continue being the way on. */
+function DoneBanner({ why }: { why: string }) {
   return (
     <div
       role="status"
@@ -360,10 +367,6 @@ function DoneBanner({ why, next, onNext }: { why: string; next: string; onNext: 
         <span className="text-lg font-semibold text-ok-ink">Done: nothing to do here</span>
         <span className="text-sm text-ink-2">{why}</span>
       </div>
-      <Button variant="dark" size="md" onClick={onNext}>
-        {next === 'Ready' ? 'Go to Ready' : `Next to do: ${next}`}
-        <ArrowRight className="size-4" />
-      </Button>
     </div>
   )
 }

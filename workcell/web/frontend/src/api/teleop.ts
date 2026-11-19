@@ -4,7 +4,7 @@ import { useAction } from '@/lib/useAction'
 
 import { ApiError, call, client, type RobotStatus, type Schemas } from './client'
 import { stream, useEvents, type StreamEvent } from './stream'
-import { CONTROLS, drivesOf, modeOf, savedWorkcell } from './workcell'
+import { CONTROLS, drivesOf, modeOf, savedWorkcell, type Drives } from './workcell'
 
 /** One arm as the Quest driver reports it, after `anvil_web.drivers.quest.Quest.status`. */
 export interface QuestArm {
@@ -125,8 +125,8 @@ export function buttonLabel(button: string): string {
 }
 
 /**
- * A binding table's entry split into its action and, after a colon, the argument `recenter`, `scale`, `set_scale`,
- * `annotate`, `switch_profile` and `toggle_axis_lock` carry.
+ * A binding table's entry split into its action and, after a colon, the argument it carries: `recenter:left`,
+ * `scale:1.25`, `annotate:2`, `axis_lock_on:both`, `record_stop:success`.
  */
 export function parseBinding(binding: string): { verb: string; argument: string | null } {
   const colon = binding.indexOf(':')
@@ -137,15 +137,17 @@ export function parseBinding(binding: string): { verb: string; argument: string 
 
 /**
  * The argument an action is bound with when it is picked for `button`: its own hand, for a recenter or a controller
- * switched on or off, one step up the reach, twice the hand's reach, and its own hand's arm to lock.
+ * switched on or off, the gripper frame, one step up the reach, twice the hand's reach, and its own hand's arm to lock
+ * or unlock. A recording stop carries none: unlabeled.
  */
 export function defaultArgument(verb: string, button: string): string | null {
   const hand = button.startsWith('right') ? 'right' : 'left'
   if (verb === 'recenter' || verb === 'controller_on' || verb === 'controller_off' || verb === 'toggle_controller')
     return hand
+  if (verb === 'set_motion_frame') return 'gripper'
   if (verb === 'scale') return '1.25'
   if (verb === 'set_scale') return '2'
-  if (verb === 'toggle_axis_lock') return hand
+  if (verb === 'axis_lock_on' || verb === 'axis_lock_off' || verb === 'toggle_axis_lock') return hand
   return null
 }
 
@@ -204,6 +206,9 @@ export function episodeMcapPath(session: string, index: number): string {
 export function episodeLabel(index: number): string {
   return `#${String(index).padStart(4, '0')}`
 }
+
+/** What every list of sessions says while there is none. */
+export const NO_SESSIONS = 'No sessions yet: recording makes one.'
 
 export function episodesText(count: number): string {
   return `${count} ${count === 1 ? 'episode' : 'episodes'}`
@@ -286,13 +291,6 @@ async function robotWhen(done: (robot: RobotStatus) => boolean, what: string): P
 const settled = (robot: RobotStatus) =>
   robot.phase === 'up' || robot.phase === 'down' || robot.phase === 'estopped' || robot.phase === 'failed'
 
-/** Attaches the driver the operator chose, saying which: what Activate ends with, on its own for a robot up already. */
-export async function attachChosenDriver(): Promise<string> {
-  const driver = await chosenDriver()
-  await call(client.PUT('/api/v1/driver', { body: driver }))
-  return `${controlName(driver.name)} on`
-}
-
 /** A control as the page names it, e.g. Quest teleop of `quest`; the backend's own name for one the page has no word for. */
 function controlName(name: string): string {
   return CONTROLS.find((control) => control.id === name)?.label ?? name
@@ -307,17 +305,33 @@ export function attachedPreference(
   return null
 }
 
-/** The driver the operator chose in Change mode, else the one the saved workcell's arms mean, with its options. */
-async function chosenDriver(): Promise<{ name: string; options: Record<string, unknown> }> {
+/** A driver by name, with the options it is attached with. */
+interface DriverChoice {
+  name: string
+  options: Record<string, unknown>
+}
+
+/** Who drives in the mode, and its teleop driver: the one the operator chose in Change mode, else the one the saved
+ *  workcell's arms mean; `null` where the policy alone drives. */
+async function modeDrivers(): Promise<{ drives: Drives; teleop: DriverChoice | null }> {
   const preferences = await call(client.GET('/api/v1/preferences'))
-  // An older release saved a policy's mode as the remote driver, a driver no more: the saved workcell's mode instead.
-  if (preferences.driver && preferences.driver !== 'remote') {
-    return { name: preferences.driver, options: preferences.options ?? {} }
-  }
+  const drives = drivesOf(preferences)
+  if (drives === 'policy') return { drives, teleop: null }
+  if (preferences.driver) return { drives, teleop: { name: preferences.driver, options: preferences.options ?? {} } }
   const saved = await savedWorkcell()
-  if (saved === null) throw new Error('no workcell is saved; choose the mode with the mode button first')
+  if (saved === null) throw new Error('no workcell is saved; choose one first, in Robot & control')
   // A workcell's own mode, with no preference, is teleop's.
-  return { name: modeOf(saved).control ?? 'quest', options: {} }
+  return { drives, teleop: { name: modeOf(saved).control ?? 'quest', options: {} } }
+}
+
+/** The attached driver's name, `null` with none. */
+async function attachedDriver(): Promise<string | null> {
+  try {
+    return (await call(client.GET('/api/v1/driver'))).name
+  } catch (error) {
+    if (error instanceof ApiError && error.code === 'no_driver') return null
+    throw error
+  }
 }
 
 type OnStep = (id: StepId, step: Step) => void
@@ -415,13 +429,24 @@ const ACTIVATE_STEPS: [StepId, () => Promise<string>][] = [
     'home',
     async () => {
       const robot = await robotWhen(settled, 'to settle')
+      // A driver that is not the mode's, a replay or the float left on, lets go first, or it takes the arms back after.
+      const [{ teleop }, attached] = await Promise.all([modeDrivers(), attachedDriver()])
+      if (attached !== null && attached !== teleop?.name) await call(client.DELETE('/api/v1/driver'))
       // Homed already, the arms go straight back to the home pose rather than through the homing run.
       await call(robot.homed ? client.POST('/api/v1/robot/rehome') : client.POST('/api/v1/robot/home'))
       // Settled rather than homed: a run the collision stop held short leaves the robot up and not homed.
       const homed = await robotWhen(settled, 'homing')
+      if (homed.phase !== 'up') {
+        throw new Error(
+          homed.error ??
+            (homed.phase === 'estopped'
+              ? 'the e-stop stopped the homing run; Release, then Activate again'
+              : `the robot is ${homed.phase}`)
+        )
+      }
       if (!homed.homed) {
         throw new Error(
-          'the homing run stopped short of the home pose, held by the collision stop (Robot › Error log says where); move the arms clear, then Activate again'
+          'the homing run stopped short of the home pose on a collision hold (Robot › Error log says where); move the arms clear, then Activate again'
         )
       }
       return robot.homed ? 'back at the home pose' : 'homed'
@@ -431,8 +456,8 @@ const ACTIVATE_STEPS: [StepId, () => Promise<string>][] = [
     'driver',
     async () => {
       // The policy drives once homed, alone or with teleop attached to take over from it.
-      const drives = drivesOf(await call(client.GET('/api/v1/preferences')))
-      const attached = drives === 'policy' ? null : await attachTeleop()
+      const { drives, teleop } = await modeDrivers()
+      const attached = teleop === null ? null : await attachTeleop(teleop)
       if (drives === 'teleop') return attached ?? ''
       await call(client.PUT('/api/v1/driving', { body: { by: 'policy' } }))
       return attached === null ? 'the policy drives' : `${attached}; the policy drives`
@@ -440,19 +465,15 @@ const ACTIVATE_STEPS: [StepId, () => Promise<string>][] = [
   ],
 ]
 
-/** The teleop driver the operator chose attached, unless one is already, saying which. */
-async function attachTeleop(): Promise<string> {
-  try {
-    const attached = await call(client.GET('/api/v1/driver'))
-    return `${controlName(attached.name)} already on`
-  } catch (error) {
-    if (!(error instanceof ApiError && error.code === 'no_driver')) throw error
-  }
-  return attachChosenDriver()
+/** The mode's teleop driver attached, unless it is already, saying which. */
+async function attachTeleop(teleop: DriverChoice): Promise<string> {
+  if ((await attachedDriver()) === teleop.name) return `${controlName(teleop.name)} already on`
+  await call(client.PUT('/api/v1/driver', { body: teleop }))
+  return `${controlName(teleop.name)} on`
 }
 
-/** Which Quest controllers may drive, and a way to set them. Read again whenever anything switches one, a glove button
- *  say. `enabled` is `null` until read. */
+/** Which Quest controllers may drive, and a way to set them. Read again whenever anything switches one, a glove or a
+ *  headset button say. `enabled` is `null` until read. */
 export function useQuestEnabled() {
   const [enabled, setEnabled] = useState<Schemas['QuestEnabled'] | null>(null)
   const action = useAction()
@@ -463,7 +484,7 @@ export function useQuestEnabled() {
   useEvents(
     useCallback(
       (event: StreamEvent) => {
-        if (event.kind === 'settings') reload()
+        if (event.kind === 'settings' || event.kind === 'headset') reload()
       },
       [reload]
     )

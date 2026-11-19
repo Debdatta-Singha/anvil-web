@@ -97,7 +97,7 @@ export function OwnData() {
       </DialogTrigger>
       <DialogContent
         title="Log your own data"
-        description="Your program, a sensor reader say, adds its readings to every episode recorded here, over HTTP, from this machine or another. Each reading goes in on a channel of yours, with the schema that decodes it, so Foxglove plots it beside the robot."
+        description="Your program, a sensor reader say, adds its readings to every episode recorded here, over HTTP, from the robot’s computer or another. Each reading goes in on a channel of yours, with the schema that decodes it, so Foxglove plots it beside the robot."
         className="max-w-180"
       >
         <div className="flex flex-col gap-4 text-[14px]" data-testid="own-data">
@@ -119,9 +119,9 @@ export function OwnData() {
             </span>
             <pre className="overflow-x-auto rounded-md bg-surface p-3 font-mono text-[12px]">{MESSAGES_SHAPE}</pre>
             <span className="text-muted">
-              <code>t_ns</code> is when the reading was taken, from <code>time.monotonic_ns()</code> on this machine.
-              From another machine, leave it out: the reading is stamped as it arrives. Post while nothing records and
-              it is dropped, so a program can post all the time.
+              <code>t_ns</code> is when the reading was taken, from <code>time.monotonic_ns()</code> on the robot&apos;s
+              computer. From another machine, leave it out: the reading is stamped as it arrives. Post while nothing
+              records and it is dropped, so a program can post all the time.
             </span>
           </section>
           <section className="flex flex-col gap-2">

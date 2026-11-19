@@ -25,7 +25,8 @@ export class PageError extends Component<{ children: ReactNode }, { error: unkno
         <TriangleAlert className="size-8 text-bad" />
         <h1 className="text-lg font-semibold">Something went wrong drawing this page</h1>
         <p className="max-w-prose text-sm text-muted">
-          The robot is not affected: this is the page alone. Reloading draws it again from what the machine says now.
+          The robot is not affected: this is the page alone. Reloading draws it again from what the robot&apos;s
+          computer says now.
         </p>
         <pre className="max-w-full overflow-x-auto rounded-md bg-surface-2 px-3 py-2 text-left text-xs">{message}</pre>
         <Button onClick={() => window.location.reload()}>

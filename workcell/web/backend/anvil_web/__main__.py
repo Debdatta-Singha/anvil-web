@@ -14,6 +14,7 @@ anvil-web report-exit                             # the service's ExecStopPost: 
 import argparse
 import getpass
 import os
+import sys
 from pathlib import Path
 
 import uvicorn
@@ -106,6 +107,8 @@ def _serve(host: str, port: int, sim_server: str | None) -> None:
         )
     finally:
         config.SIM_WORLD.close()
+    if config.SERVE_AGAIN:
+        os.execv(sys.argv[0], sys.argv)  # noqa: S606
 
 
 if __name__ == "__main__":

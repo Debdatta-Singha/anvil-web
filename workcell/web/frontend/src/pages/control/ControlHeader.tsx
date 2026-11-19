@@ -6,10 +6,11 @@ import { Link } from 'react-router'
 import { call, client } from '@/api/client'
 import { readNetwork } from '@/api/network'
 import { gapLabel, holdOf, pairLabel, type NearCollision } from '@/api/collisions'
+import { controlLabel } from '@/api/workcell'
 import { BoxAddress } from '@/components/BoxAddress'
 import { FaultIndicator, Version } from '@/components/Header'
 import { RecordingBadge } from '@/components/RecordingBadge'
-import { GlobalControls } from '@/components/GlobalControls'
+import { BarLine } from '@/components/GlobalControls'
 import { RobotButtons } from '@/components/RobotRun'
 import { Logo } from '@/components/Logo'
 import { Dialog } from '@/components/ui/Dialog'
@@ -46,6 +47,7 @@ export function ControlHeader({
 }) {
   const { robot, saved, mode } = glance
   const [modeOpen, setModeOpen] = useState(false)
+  const modeAction = saved === null ? 'Choose robot & control' : 'Change robot & control'
   const { categories, open: openCategory } = useHealth()
   // Only the ones chosen, in the order they always come; with none chosen and nothing recording, the row is gone.
   const shown = useShownTiles()
@@ -68,8 +70,7 @@ export function ControlHeader({
         !withTiles && 'border-b border-line pb-2.5'
       )}
     >
-      {/* Wraps in a narrow window, so the e-stop at its end stays on screen. */}
-      <div className="flex min-w-0 items-center gap-2 max-sm:flex-wrap">
+      <BarLine>
         <span className="flex shrink-0 flex-col items-start px-2">
           <a href={SITE_URL} target="_blank" rel="noopener" className="hover:text-ink" aria-label="Anvil's website">
             <Logo />
@@ -81,13 +82,18 @@ export function ControlHeader({
             type="button"
             onClick={() => setModeOpen(true)}
             disabled={robot === undefined}
-            aria-label={`Mode: ${mode?.robotLabel ?? 'none chosen'}${robot?.sim ? ', in the sim' : ''}. Change the robot or its control`}
+            title={modeAction}
+            aria-label={
+              mode
+                ? `${modeAction}: ${mode.robotLabel}${robot?.sim ? ' in the sim' : ''}, ${controlLabel(mode)}`
+                : modeAction
+            }
             className="flex h-11 max-w-72 min-w-36 shrink cursor-pointer items-center justify-between gap-2 rounded-sm border border-line-strong px-3 text-left hover:bg-surface disabled:cursor-not-allowed disabled:opacity-40"
           >
             <span className="flex min-w-0 flex-col leading-tight">
               <span className="flex min-w-0 items-center gap-1.5">
                 <span className="truncate text-sm font-semibold">
-                  {mode?.robotLabel ?? (saved === null ? 'Choose a mode' : '…')}
+                  {mode?.robotLabel ?? (saved === null ? modeAction : '…')}
                 </span>
                 {robot?.sim && (
                   <span className="shrink-0 rounded-[5px] bg-accent px-1.5 text-[11px] font-semibold text-white">
@@ -120,8 +126,7 @@ export function ControlHeader({
         {!withTiles && <RecordingBadge />}
         <CollisionLine collisions={robot?.collisions} />
         <RobotButtons />
-        <GlobalControls />
-      </div>
+      </BarLine>
       {withTiles && row && (
         <>
           {/* Sets the tiles apart from the bar as a level of their own, inside the header's padding. */}
@@ -146,11 +151,11 @@ function shownOf(collisions: NearCollision[] | undefined): NearCollision | undef
 
 /** Every collision rule acting now, a line each, as a title says them. */
 function titleOf(collisions: NearCollision[]): string {
-  return collisions.map((near) => `${near.state === 'holding' ? 'Held' : 'Warning'}: ${near.why}`).join('\n')
+  return collisions.map((near) => `${near.state === 'holding' ? 'Collision hold' : 'Warning'}: ${near.why}`).join('\n')
 }
 
 /**
- * Beside the robot's state, what a collision rule does and how near: `Hold · 43 mm` in amber, flashing as the stop
+ * Beside the robot's state, what a collision rule does and how near: `Collision hold · 43 mm` in amber, flashing as the stop
  * takes hold, or `Warn · 18 mm`, quieter; nothing while none acts. What else, its title and the tabs' bar say.
  */
 function CollisionLine({ collisions }: { collisions: NearCollision[] | undefined }) {
@@ -168,7 +173,7 @@ function CollisionLine({ collisions }: { collisions: NearCollision[] | undefined
     >
       <ExperimentalBadge className="size-4 border-0 bg-transparent" />
       {held ? <OctagonPause className="size-3" /> : <TriangleAlert className="size-3" />}
-      {held ? 'Hold' : 'Warn'} · {gapLabel(shown.distance_m)}
+      {held ? 'Collision hold' : 'Warn'} · {gapLabel(shown.distance_m)}
     </span>
   )
 }
@@ -218,6 +223,7 @@ export function ControlTabs({ tab, glance }: { tab: Tab; glance: Glance }) {
           key={id}
           to={to}
           aria-current={tab === id ? 'page' : undefined}
+          title={label}
           className={cn(
             '-mb-px flex h-11 items-center gap-2 rounded-t-[12px] border px-3 text-base whitespace-nowrap hover:text-ink sm:px-5',
             tab === id
@@ -339,7 +345,7 @@ function TilePicker({
         <Popover.Content
           align="end"
           sideOffset={8}
-          className="z-50 flex w-64 flex-col gap-1 rounded-lg border border-line bg-card p-2 text-sm shadow-xl"
+          className="z-50 flex max-h-[var(--radix-popover-content-available-height)] w-64 flex-col gap-1 overflow-y-auto rounded-lg border border-line bg-card p-2 text-sm shadow-xl"
         >
           <span className="px-2 pt-1 pb-1.5 text-xs font-semibold text-muted">Tiles in the header</span>
           {TILE_KINDS.map(({ kind, label }) => (

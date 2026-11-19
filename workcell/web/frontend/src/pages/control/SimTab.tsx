@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 
 import { call, client } from '@/api/client'
 import { sceneCopy, sceneOrder, STAND } from '@/api/scenes'
-import type { CameraConfig } from '@/api/workcell'
+import { updateWorkcell, type CameraConfig } from '@/api/workcell'
 import { CameraView } from '@/components/CameraView'
 import { ErrorNote } from '@/components/ErrorNote'
 import { Button } from '@/components/ui/Button'
@@ -80,6 +80,13 @@ function SimWorld({ glance }: { glance: Glance }) {
     const timer = setTimeout(() => setPutBack(false), PUT_BACK_MS)
     return () => clearTimeout(timer)
   }, [putBack])
+  // Activating drives in what was changed, so the line saying to stops being true once the robot comes up.
+  const upNow = glance.robot?.phase === 'up'
+  const [wasUp, setWasUp] = useState(upNow)
+  if (upNow !== wasUp) {
+    setWasUp(upNow)
+    if (upNow) setChanged(false)
+  }
   const saved = glance.saved
   const robot = saved?.robot
   if (!saved || !robot) return null
@@ -95,10 +102,10 @@ function SimWorld({ glance }: { glance: Glance }) {
   }
   const commitLift = () => {
     if (dragged === null || dragged === savedCm) return setDragged(null)
-    const wire = { ...saved, robot: { ...robot, lift_raised_m: dragged / 100 } }
+    const liftRaisedM = dragged / 100
     void save
       .run('lift', async () => {
-        await call(client.PUT('/api/v1/workcell', { body: wire }))
+        await updateWorkcell((now) => ({ ...now, robot: { ...now.robot, lift_raised_m: liftRaisedM } }))
         done()
       })
       .finally(() => setDragged(null))
@@ -118,7 +125,10 @@ function SimWorld({ glance }: { glance: Glance }) {
           size="sm"
           value={scene ?? STAND}
           disabled={busy}
-          options={[null, ...sceneOrder(scenes)].map((name) => ({ value: name ?? STAND, ...sceneCopy(name) }))}
+          options={[null, ...sceneOrder(scenes)].map((name) => ({
+            value: name ?? STAND,
+            ...sceneCopy(name, Boolean(robot.stand)),
+          }))}
           onChange={(next) => chooseScene(next === STAND ? null : next)}
         />
         {Boolean(robot.stand) && (

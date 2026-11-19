@@ -65,8 +65,8 @@ export function YourBuild({
               ? 'Mount the base plate whichever way suits your table, then set it here to match. Your arm’s motors say it is set up this way.'
               : 'Mount the base plate whichever way suits your table, then set it here to match. Your arm’s motors do not say which way it is set up.'
             : detected === mode.version
-              ? 'Detected on CAN. Check yours looks like this.'
-              : 'Check yours looks like this.'}
+              ? 'Detected on CAN. Check that yours looks like this.'
+              : 'Check that yours looks like this.'}
         </p>
         {mount ? (
           <Button variant="dark" className="mt-auto self-start" onClick={() => setOpen(true)}>

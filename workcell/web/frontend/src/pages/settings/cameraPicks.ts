@@ -1,5 +1,5 @@
 import { call, client, type Schemas } from '@/api/client'
-import { defaultMode, type CameraConfig, type WorkcellWire } from '@/api/workcell'
+import { defaultMode, updateWorkcell, type CameraConfig } from '@/api/workcell'
 
 /**
  * One camera the editor offers: a device on this box, one the workcell names, or in the sim one of the robot's camera
@@ -176,7 +176,7 @@ function locationLabel(link: string): string {
 }
 
 /** Saves the picks as the workcell's cameras, a device new to it in the mode it starts in. */
-export async function saveCameras(saved: WorkcellWire, picks: CameraPick[]): Promise<void> {
+export async function saveCameras(picks: CameraPick[]): Promise<void> {
   const modes: Record<string, Schemas['Mode']> = {}
   for (const pick of picks.filter((one) => one.included && one.mode === null && one.device !== '')) {
     const offered = await call(
@@ -185,7 +185,7 @@ export async function saveCameras(saved: WorkcellWire, picks: CameraPick[]): Pro
     modes[pick.device] = defaultMode(offered)
   }
   const cameras = camerasOf(picks, (device) => modes[device] ?? defaultMode([]))
-  await call(client.PUT('/api/v1/workcell', { body: { ...saved, cameras } }))
+  await updateWorkcell((now) => ({ ...now, cameras }))
 }
 
 /** A camera on each of `links`, as the sim renders them: what the robot carries, seen as a real one would be. */

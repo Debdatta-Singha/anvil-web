@@ -55,7 +55,7 @@ export function Mechanical({
                   candidate === mech ? 'bg-accent' : 'bg-line'
                 )}
               >
-                Your system
+                Your robot
               </span>
             )}
           </button>
@@ -78,7 +78,7 @@ export function Mechanical({
                   <img
                     src={step.photo.src}
                     alt={step.photo.alt}
-                    className="max-h-[calc(100dvh-160px)] w-full rounded-md bg-[#f7f7f5] object-contain"
+                    className="max-h-[calc(100dvh-212px)] w-full rounded-md bg-[#f7f7f5] object-contain"
                   />
                 </DialogContent>
               </Dialog>

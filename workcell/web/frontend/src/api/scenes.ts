@@ -14,8 +14,13 @@ export function sceneOrder(scenes: string[]): string[] {
   return [...first, ...scenes.filter((name) => !first.includes(name))]
 }
 
-/** A scene as its card says it; one this page knows nothing of is named as the sim names it. */
-export function sceneCopy(name: string | null): { label: string; description?: string } {
+// No scene for a robot standing on no stand: the robot alone, on the ground.
+const BARE = { label: 'Just the robot', description: 'The robot on the ground, nothing around it' }
+
+/** A scene as its card says it, no scene by what `stand` says the robot stands on; one this page knows nothing of is
+ *  named as the sim names it. */
+export function sceneCopy(name: string | null, stand: boolean): { label: string; description?: string } {
+  if (name === null && !stand) return BARE
   const known = SCENES[name ?? 'stand']
   if (known) return known
   const words = (name ?? '').replaceAll('_', ' ')

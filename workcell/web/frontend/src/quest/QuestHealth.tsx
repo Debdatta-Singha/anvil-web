@@ -98,9 +98,10 @@ export function QuestHealth({
           ) : (
             <ul className="flex flex-col gap-0.5 text-[13px] text-ink-2">
               {(['left', 'right'] as const).map((hand) => (
-                <li key={hand} className="flex items-center gap-1.5 capitalize">
+                <li key={hand} className="flex items-center gap-1.5">
                   <Mark state={hands[hand] === null ? 'waiting' : hands[hand] ? 'pass' : 'warn'} className="size-3.5" />
-                  {hand} {hands[hand] === null ? 'not seen yet' : hands[hand] ? 'tracked' : 'lost'}
+                  {hand === 'left' ? 'Left' : 'Right'}{' '}
+                  {hands[hand] === null ? 'not seen yet' : hands[hand] ? 'tracked' : 'lost'}
                 </li>
               ))}
             </ul>

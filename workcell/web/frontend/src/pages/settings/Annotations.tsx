@@ -1,4 +1,4 @@
-import { Info, Plus, Trash2 } from 'lucide-react'
+import { ArrowDown, ArrowUp, Info, Plus, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { Link } from 'react-router'
 
@@ -21,7 +21,7 @@ const inputClass =
 
 /**
  * The annotations an operator pins into the episode being recorded, each a key and a value, defined here and pinned
- * from a Quest button set to Pin annotation.
+ * from the Control tab or a Quest button set to Pin annotation, listed in both in the order they are here.
  */
 export function Annotations() {
   const presets = useLoaded(loadPresets)
@@ -29,18 +29,28 @@ export function Annotations() {
   const disabled = action.pending !== null || presets.value === undefined
   const list = presets.value ?? []
   const save = (edited: AnnotationEdit[]) =>
-    void action.run('annotations', async () => {
+    action.run('annotations', async () => {
       await call(client.PUT('/api/v1/annotation-presets', { body: edited }))
       presets.reload()
     })
   const change = (index: number, changed: Partial<AnnotationEdit> | null) =>
-    save(list.flatMap((preset, at) => (at !== index ? [preset] : changed === null ? [] : [{ ...preset, ...changed }])))
+    void save(
+      list.flatMap((preset, at) => (at !== index ? [preset] : changed === null ? [] : [{ ...preset, ...changed }]))
+    )
+  // The preset at `index` swapped with the one before it.
+  const raise = (index: number) =>
+    void save([
+      ...list.slice(0, index - 1),
+      ...list.slice(index, index + 1),
+      ...list.slice(index - 1, index),
+      ...list.slice(index + 1),
+    ])
 
   return (
     <Card className="gap-3">
       <CardLabel>Annotations</CardLabel>
       <p className="max-w-150 text-sm leading-5 text-muted">
-        Labels to pin into an episode as it records, such as phase = grasp.
+        Labels to pin to a moment of an episode as it records, such as contact: cup, or slipped with no value.
       </p>
       <p className="flex max-w-150 items-start gap-2 rounded-md bg-surface px-3 py-2 text-sm">
         <Info className="mt-0.5 size-4 shrink-0 text-muted" />
@@ -49,7 +59,7 @@ export function Annotations() {
           <Link to="/settings?tab=quest" className="font-medium underline">
             Quest
           </Link>{' '}
-          to pin one from the headset.
+          to pin one from the headset, or pin one from the Control tab while recording.
         </span>
       </p>
       {list.length === 0 && <p className="text-sm text-muted">No annotations defined yet.</p>}
@@ -57,19 +67,37 @@ export function Annotations() {
         <div key={preset.id} className="flex flex-wrap items-center gap-2" data-testid="annotation-preset">
           <TextField
             label={`Annotation ${index + 1} key`}
-            placeholder="key, e.g. phase"
+            placeholder="key, e.g. contact"
             value={preset.key}
             disabled={disabled}
             onCommit={(key) => key !== '' && change(index, { key })}
           />
-          <span className="text-muted">=</span>
+          <span className="text-muted">:</span>
           <TextField
             label={`Annotation ${index + 1} value`}
-            placeholder="value, e.g. grasp"
+            placeholder="no value"
             value={preset.value}
             disabled={disabled}
             onCommit={(value) => change(index, { value })}
           />
+          <Button
+            size="icon"
+            variant="ghost"
+            aria-label={`Move annotation ${index + 1} up`}
+            disabled={disabled || index === 0}
+            onClick={() => raise(index)}
+          >
+            <ArrowUp className="size-4" />
+          </Button>
+          <Button
+            size="icon"
+            variant="ghost"
+            aria-label={`Move annotation ${index + 1} down`}
+            disabled={disabled || index === list.length - 1}
+            onClick={() => raise(index + 1)}
+          >
+            <ArrowDown className="size-4" />
+          </Button>
           <Button
             size="icon"
             variant="ghost"
@@ -87,13 +115,12 @@ export function Annotations() {
   )
 }
 
-/** A key and a value typed for a new annotation, added once it has a key. */
-function AddAnnotation({ disabled, onAdd }: { disabled: boolean; onAdd: (added: AnnotationEdit) => void }) {
+/** A key and a value typed for a new annotation, added once it has a key and kept as typed if it is refused. */
+function AddAnnotation({ disabled, onAdd }: { disabled: boolean; onAdd: (added: AnnotationEdit) => Promise<boolean> }) {
   const [key, setKey] = useState('')
   const [value, setValue] = useState('')
-  const add = () => {
-    if (key.trim() === '') return
-    onAdd({ key: key.trim(), value: value.trim() })
+  const add = async () => {
+    if (key.trim() === '' || !(await onAdd({ key: key.trim(), value: value.trim() }))) return
     setKey('')
     setValue('')
   }
@@ -102,21 +129,21 @@ function AddAnnotation({ disabled, onAdd }: { disabled: boolean; onAdd: (added: 
       className="flex flex-wrap items-center gap-2 border-t border-line pt-3"
       onSubmit={(event) => {
         event.preventDefault()
-        add()
+        void add()
       }}
     >
       <input
         aria-label="New annotation key"
-        placeholder="key, e.g. phase"
+        placeholder="key, e.g. contact"
         className={cn(inputClass, 'w-40')}
         value={key}
         disabled={disabled}
         onChange={(event) => setKey(event.target.value)}
       />
-      <span className="text-muted">=</span>
+      <span className="text-muted">:</span>
       <input
         aria-label="New annotation value"
-        placeholder="value, e.g. grasp"
+        placeholder="value, e.g. cup"
         className={cn(inputClass, 'w-40')}
         value={value}
         disabled={disabled}

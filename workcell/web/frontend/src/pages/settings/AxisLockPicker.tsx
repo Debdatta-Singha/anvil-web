@@ -16,11 +16,11 @@ const AXIS_WORDS: Record<LockFrame, Record<LockAxis, string>> = {
     x: 'Front / back',
     y: 'Jaw to jaw',
     z: 'In / out',
-    rx: 'Rock jaw to jaw',
-    ry: 'Rock front / back',
-    rz: 'Twist',
+    rx: 'Roll',
+    ry: 'Pitch',
+    rz: 'Yaw',
   },
-  world: { x: 'Forward / back', y: 'Left / right', z: 'Up / down', rx: 'Roll', ry: 'Nod', rz: 'Turn' },
+  world: { x: 'Forward / back', y: 'Left / right', z: 'Up / down', rx: 'Roll', ry: 'Pitch', rz: 'Yaw' },
 }
 
 const LOCK_FRAMES: { id: LockFrame; label: string }[] = [

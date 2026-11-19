@@ -56,7 +56,7 @@ export function RobotRunProvider({ children }: { children: ReactNode }) {
 
 /**
  * Activate, which reads Return to home pose while the robot is up, and Deactivate: the robot's own two buttons, wherever
- * a page offers them, `compact` saying Home for the first where a bar is short of room. Why one was refused is the
+ * a page offers them, `compact` saying Home pose for the first where a bar is short of room. Why one was refused is the
  * run's, for the page to say where it has room.
  */
 export function RobotButtons({ className, compact = false }: { className?: string; compact?: boolean }) {
@@ -68,33 +68,36 @@ export function RobotButtons({ className, compact = false }: { className?: strin
   const busy = stopping || running
   const isRecording = glance.recording?.recording === true
   const saved = glance.saved
-  // Active already, the button reads Return to home pose and attaches a driver Hold detached too. Never while an
-  // episode records, since it moves the robot.
+  // Active already, the button reads Return to home pose and attaches the mode's driver, in place of none, a replay or
+  // the float. Never while an episode records, since it moves the robot.
+  const undriven = glance.driver === null || glance.driver.kind === 'float' || glance.driver.kind === 'episode_replay'
   const canActivate = saved !== null && saved !== undefined && !isRecording && (phase === 'down' || phase === 'up')
   const activateTitle =
-    phase === 'up'
-      ? `Back to the home pose${glance.driver === null ? ', then turns control on' : ''}`
-      : `Brings the robot up ${robot?.sim ? 'in the sim' : 'on the hardware'}, moves it to the home pose and turns control on`
+    saved === null
+      ? 'No workcell saved: choose the robot and its control first, in Robot & control'
+      : phase === 'estopped'
+        ? 'E-stopped: Release first'
+        : phase === 'up'
+          ? `Return to home pose${undriven ? ', then turn control on' : ''}`
+          : `Brings the robot up ${robot?.sim ? 'in the sim' : 'on the hardware'}, moves it to the home pose and turns control on`
 
   // The robot's state is said by the buttons themselves: what Activate does next, or what it is doing now.
   const activating = (running && run.kind === 'activate') || phase === 'starting' || phase === 'homing'
-  const nowLabel = run?.step
-    ? STEP_LABELS[run.step]
-    : phase === 'starting'
-      ? 'Activating…'
-      : phase === 'homing'
-        ? 'Homing…'
-        : phase === 'burning_in'
-          ? 'Burn-in running'
-          : phase === 'up'
-            ? robot?.homed === false
+  // Already up, Return to home pose passes through bringing it up at once, which is no Activating to speak of.
+  const nowLabel =
+    run?.step && !(run.step === 'up' && phase === 'up')
+      ? STEP_LABELS[run.step]
+      : phase === 'starting'
+        ? 'Activating…'
+        : phase === 'homing'
+          ? 'Homing…'
+          : phase === 'burning_in'
+            ? 'Burn-in running'
+            : phase === 'up'
               ? compact
-                ? 'Home'
-                : 'Home the robot'
-              : compact
-                ? 'Home'
+                ? 'Home pose'
                 : 'Return to home pose'
-            : 'Activate'
+              : 'Activate'
   // Held long enough to read, so a step that passes in a blink is never flashed.
   const activateLabel = useSteady(nowLabel, LABEL_STEADY_MS)
 
@@ -145,7 +148,8 @@ export function RunNotes() {
       {run?.failed && robot?.phase !== 'estopped' && (
         <div className="flex shrink-0 flex-col gap-1">
           <span className="text-sm font-semibold text-bad-ink">
-            {run.kind === 'activate' ? 'Activate' : 'Restart'} stopped at “{run.failed.id}”:
+            {run.kind === 'activate' ? 'Activate' : 'Restart'} stopped while{' '}
+            {STEP_LABELS[run.failed.id].replace('…', '').toLowerCase()}:
           </span>
           <ErrorNote error={run.failed.error} />
         </div>

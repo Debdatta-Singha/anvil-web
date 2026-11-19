@@ -12,7 +12,7 @@ import { shownCameras, type Glance } from '@/pages/control/glance'
 import { usePoll } from '@/lib/usePoll'
 import { fetchUrdf, useHardware, useLoaded, type CanLink } from '@/pages/robot-info/data'
 
-import { categoriesOf, type CategoryId } from './categories'
+import { categoriesOf, type DetailsId } from './categories'
 import { HealthContext } from './context'
 import { sync } from './notifications'
 
@@ -103,7 +103,7 @@ export function HealthProvider({ children }: { children: ReactNode }) {
   const preferences = useLoaded(loadPreferences)
   const hardware = useHardware(robot)
   const system = useSystem()
-  const [opened, open] = useState<CategoryId | null>(null)
+  const [opened, open] = useState<DetailsId | null>(null)
 
   // Settings and the setup guide change the workcell; each page shows it as it is saved now.
   const { reload: reloadSaved } = saved

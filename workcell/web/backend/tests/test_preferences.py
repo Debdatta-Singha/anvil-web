@@ -43,6 +43,14 @@ def test_a_preferences_patch_leaves_what_it_does_not_name(client: TestClient) ->
     assert client.get("/api/v1/preferences").json() == patched.json()
 
 
+def test_an_annotation_defined_twice_is_refused_and_nothing_saved(client: TestClient) -> None:
+    twice = [{"key": "phase", "value": "grasp"}, {"key": "phase", "value": "lift"}, {"key": "phase", "value": "grasp"}]
+    refused = client.put("/api/v1/annotation-presets", json=twice)
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["message"] == "phase = grasp is already an annotation; give it another key or value"
+    assert client.get("/api/v1/annotation-presets").json() == []
+
+
 def test_the_quest_bindings_are_edited_with_no_robot_up_and_kept_by_family(client: TestClient) -> None:
     view = client.get(QUEST_CONFIG).json()
     assert (view["family"], view["attached"]) == ("openyam", False)
@@ -60,6 +68,29 @@ def test_the_quest_bindings_are_edited_with_no_robot_up_and_kept_by_family(clien
     refused = client.patch(QUEST_CONFIG, json={"position_scale": 50.0})
     assert refused.status_code == 422, refused.text
     assert client.get(QUEST_CONFIG).json()["config"]["position_scale"] == 1.0, "a refused one is not kept"
+
+
+def test_a_quest_binding_this_release_cannot_read_is_refused_but_kept_for_the_release_that_saved_it(
+    client: TestClient,
+) -> None:
+    """Patched, it is refused; kept by a newer release, it leaves only its button unbound here and stays in the
+    preferences through an edit of another setting, until its button is bound again."""
+    family = client.get(QUEST_CONFIG).json()["family"]
+    refused = client.patch(QUEST_CONFIG, json={"bindings": {"left_x": "teleport"}})
+    assert refused.status_code == 422, refused.text
+    assert "`teleport` is no Quest action" in refused.json()["message"]
+
+    shipped = json.loads(anvil.apps.QuestConfig.shipped(family=family).to_json())
+    kept = {"bindings": shipped["bindings"] | {"left_x": "teleport"}}
+    config.update_preferences(
+        change=lambda preferences: preferences.model_copy(update={"quest_configs": {family: kept}})
+    )
+    bindings = client.get(QUEST_CONFIG).json()["config"]["bindings"]
+    assert bindings == {button: name for button, name in shipped["bindings"].items() if button != "left_x"}
+    assert client.patch(QUEST_CONFIG, json={"position_scale": 2.0}).status_code == 200
+    assert config.load_preferences().quest_configs[family]["bindings"]["left_x"] == "teleport"
+    assert client.patch(QUEST_CONFIG, json={"bindings": {"left_x": "rehome"}}).status_code == 200
+    assert config.load_preferences().quest_configs[family]["bindings"]["left_x"] == "rehome"
 
 
 def test_the_network_the_box_sees_is_reported(client: TestClient) -> None:
@@ -157,15 +188,17 @@ def test_a_field_this_release_cannot_read_or_does_not_know_is_kept_through_a_sav
 def changed_preferences() -> config.Preferences:
     """Preferences with each thing an operator chooses chosen, every value one a default is unlikely ever to become: a
     driver and its options, who drives and DAgger with a policy, where episodes go and the session pinned, the setup
-    guide's progress, the Quest's configuration, its axis locks among it, and the keyboard's each edited, the force
-    feedback turned on, the motor protection's levels changed, the robot's start and limits, a collision rule and a
-    keep-out box's, a slower gain slew, a tuning profile, an annotation, the alpha features, a glove's calibration, the
-    3D view's overlays, coordinate frames and camera views, the cameras kept to the box, the health window and the
-    sim's scene. A version 5 file holds the first of those, up to the annotation."""
+    guide's progress, the Quest's configuration, its axis locks and a button that stops an episode as a success among
+    it, and the keyboard's each edited, the force feedback turned on, the motor protection's levels changed, the
+    robot's start and limits, a collision rule and a keep-out box's, a slower gain slew, a tuning profile, its presets
+    each holding an arm tuned apart, an annotation, the alpha features, a glove's calibration, the 3D view's overlays,
+    coordinate frames and camera views, the cameras kept to the box, the health window and the sim's scene. A version 5
+    file holds the first of those, up to the annotation, but for the arms tuned apart."""
     quest_config = anvil.apps.QuestConfig.shipped(family="openyam")
     quest_config.position_scale = 1.7
     quest_config.axis_lock = ["world:z", "gripper:z"]
     quest_config.bind(button="right_a", action=anvil.apps.QuestAction.toggle_axis_lock(arms="left"))
+    quest_config.bind(button="right_b", action=anvil.apps.QuestAction.record_stop(outcome="success"))
     keyboard_config = anvil.apps.KeyboardConfig()
     keyboard_config.speed_mps = 0.17
     shipped_quest = json.loads(anvil.apps.QuestConfig.shipped(family="openyam").to_json())
@@ -192,12 +225,12 @@ def changed_preferences() -> config.Preferences:
         self_collision=config.CollisionRule(action=config.CollisionAction.WARN, margin_m=0.03),
         keep_out_rules={
             "table": config.CollisionRule(
-                action=config.CollisionAction.WARN, margin_m=0.02, color="#aa3300", group="bench"
+                action=config.CollisionAction.WARN, margin_m=0.025, color="#aa3300", group="bench"
             )
         },
         gain_slew_s=2.5,
         tuning=config.TuningStore(
-            profiles=[config.TuningProfile(id=2, name="soft", controller="joint", arm_preset=1)],
+            profiles=[config.TuningProfile(id=2, name="soft", controller="joint", arm_preset=1, gripper_preset=3)],
             arm_presets=[
                 config.ArmPreset(
                     id=1,
@@ -206,11 +239,28 @@ def changed_preferences() -> config.Preferences:
                     arms=[
                         config.ArmKindGains(
                             variant="openyam/v2", role="follower", joints=[config.Gains(kp=20.0, kd=1.0)] * 6
-                        )
+                        ),
+                        config.ArmKindGains(
+                            variant="openyam/v2",
+                            role="follower",
+                            arm="right",
+                            joints=[config.Gains(kp=10.0, kd=1.0)] * 6,
+                        ),
                     ],
                 )
             ],
-            next_id=3,
+            gripper_presets=[
+                config.GripperPreset(
+                    id=3,
+                    name="gentle",
+                    gripper="anvil-gripper/v1",
+                    kp=0.1,
+                    kd=0.05,
+                    assist={"max_torque_nm": 0.5},
+                    arms={"right": config.GripperSettings(kp=0.1, kd=0.05, assist={"max_torque_nm": 0.8})},
+                )
+            ],
+            next_id=4,
             active={"joint": 2},
         ),
         annotation_presets=config.AnnotationPresets(
@@ -257,6 +307,19 @@ def test_every_preferences_file_a_release_saved_reads_as_it_was_saved() -> None:
         config.update_preferences(change=lambda preferences: preferences)
         resaved = json.loads(config.PREFERENCES_PATH.read_text())
         assert {"view_target_ghost", "port", "sim"}.isdisjoint(resaved), f"{saved.name}'s defaults stayed"
+
+
+def test_a_warning_rule_holds_the_warning_margin_unless_it_states_its_own() -> None:
+    """A rule's margin defaults by its action, which pydantic cannot leave out on a save: a warning rule saved at the
+    stop's margin would come back at the warning one."""
+    config.PREFERENCES_PATH.parent.mkdir(parents=True, exist_ok=True)
+    stated = {"self_collision": {"action": "warn"}, "keep_out_rules": {"table": {"action": "warn", "margin_m": 0.002}}}
+    config.PREFERENCES_PATH.write_text(json.dumps({"version": config.PREFERENCES_VERSION, **stated}))
+    preferences = config.load_preferences()
+    assert preferences.self_collision.margin_m == config.DEFAULT_WARN_MARGIN_M
+    assert preferences.keep_out_rules["table"].margin_m == pytest.approx(0.002)
+    config.update_preferences(change=lambda preferences: preferences)
+    assert _shape(text=config.PREFERENCES_PATH.read_text()) == {"version": config.PREFERENCES_VERSION, **stated}
 
 
 def test_a_quest_button_that_carried_its_axis_lock_reads_as_the_arms_lock() -> None:

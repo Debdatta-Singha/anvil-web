@@ -29,6 +29,8 @@ export function useFullscreen(on: boolean, onLeave: () => void): boolean {
     }
     document.addEventListener('pointermove', onMove)
     document.addEventListener('pointerdown', onMove)
+    // Focus reaching a faded control by Tab shows the controls, so nothing is pressed unseen.
+    document.addEventListener('focusin', onMove)
     document.addEventListener('fullscreenchange', onChange)
     document.addEventListener('keydown', onKey)
     return () => {
@@ -36,6 +38,7 @@ export function useFullscreen(on: boolean, onLeave: () => void): boolean {
       setIdle(false)
       document.removeEventListener('pointermove', onMove)
       document.removeEventListener('pointerdown', onMove)
+      document.removeEventListener('focusin', onMove)
       document.removeEventListener('fullscreenchange', onChange)
       document.removeEventListener('keydown', onKey)
       if (document.fullscreenElement === page) void document.exitFullscreen()

@@ -4,7 +4,7 @@ import type { Schemas } from '@/api/client'
 import type { UrdfJoint } from '@/api/motors'
 import type { Glance } from '@/pages/control/glance'
 
-import type { Category, CategoryId } from './categories'
+import type { Category, DetailsId } from './categories'
 
 interface Health {
   glance: Glance
@@ -19,9 +19,9 @@ interface Health {
   preferences: Schemas['Preferences'] | undefined
   /** Reads the saved workcell, its joints and its URDF again, after something changed them. */
   reloadWorkcell: () => void
-  /** The category whose details are open over the page, `null` with none. */
-  opened: CategoryId | null
-  open: (category: CategoryId | null) => void
+  /** The details open over the page, `null` with none. */
+  opened: DetailsId | null
+  open: (details: DetailsId | null) => void
 }
 
 export const HealthContext = createContext<Health | null>(null)

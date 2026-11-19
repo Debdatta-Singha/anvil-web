@@ -28,7 +28,8 @@ import { MotorGrid } from './MotorGrid'
 export function HealthModal() {
   const { opened, open, categories, glance, canDrops } = useHealth()
   const navigate = useNavigate()
-  const category = categories.find((candidate) => candidate.id === opened)
+  const leaders = opened === 'leaders'
+  const category = categories.find((candidate) => candidate.id === (leaders ? 'motors' : opened))
   const deepDive = (to: string) => {
     open(null)
     void navigate(to)
@@ -38,8 +39,10 @@ export function HealthModal() {
     <Dialog open={category !== undefined} onOpenChange={(next) => !next && open(null)}>
       {category && (
         <DialogContent
-          title={category.label}
-          description={category.problems.length === 0 ? 'Everything is working.' : undefined}
+          title={leaders ? 'Leaders' : category.label}
+          description={
+            leaders ? leadersText(glance) : category.problems.length === 0 ? 'Everything is working.' : undefined
+          }
           className="max-w-200"
         >
           <Problems problems={category.problems} />
@@ -60,6 +63,13 @@ export function HealthModal() {
       )}
     </Dialog>
   )
+}
+
+/** Whether the leader arms drive the followers now, and if not, why. */
+function leadersText(glance: Glance): string {
+  if (glance.driver?.kind === 'leader_follower') return 'Connected: each follower follows its leader.'
+  if (isLive(glance.robot)) return 'Not attached: the followers do not follow the leaders now.'
+  return 'Not connected: Activate brings the leaders up with the followers.'
 }
 
 function Problems({ problems }: { problems: Problem[] }) {
@@ -105,7 +115,8 @@ function Facts({ rows }: { rows: [string, ReactNode][] }) {
 
 function ControlDetails({ glance }: { glance: Glance }) {
   const { robot, state } = glance
-  if (robot === undefined) return <p className="text-sm text-muted">The page is not connected to the machine.</p>
+  if (robot === undefined)
+    return <p className="text-sm text-muted">The page is not connected to the robot&apos;s computer.</p>
   return (
     <>
       <FaultNotice robot={robot} />

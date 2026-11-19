@@ -81,7 +81,7 @@ export function CameraStage({
           <Camera className="size-11" strokeWidth={1.5} />
           <span className="text-lg font-medium">No cameras</span>
           <span className="max-w-90 text-center text-sm">
-            The workcell states no camera, so an episode records the robot alone. Settings &gt; Cameras adds them.
+            The workcell names no camera, so an episode records the robot alone. Settings › Cameras adds them.
           </span>
         </div>
       ) : mode === 'grid' && cameras.length > 1 ? (

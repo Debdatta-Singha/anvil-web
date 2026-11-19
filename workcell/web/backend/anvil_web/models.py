@@ -178,11 +178,15 @@ class CollisionBox(KeepOutBox):
 class Collisions(BaseModel, extra="forbid"):
     """What happens as a link of one arm closes on one of another arm or of the torso, `self_collision`, as two links
     of one arm close, `within_arm_collision`, and as the arms close on every keep-out box of the workcell, each with its
-    own rule, in the workcell's order. Box names are unique: a rule is kept by its box's name."""
+    own rule, in the workcell's order. Box names are unique: a rule is kept by its box's name. `default_margins_m` is
+    the margin a rule doing each action holds unless it states its own, which a request's is passed over for."""
 
     self_collision: config.CollisionRule
     within_arm_collision: config.CollisionRule
     boxes: list[CollisionBox]
+    default_margins_m: dict[config.CollisionAction, float] = {
+        action: config.default_margin_m(action=action) for action in config.CollisionAction
+    }
 
 
 class KeepOutGap(BaseModel):
@@ -653,8 +657,10 @@ class GripperPresetPatch(BaseModel, extra="forbid"):
 class QuestConfigView(BaseModel):
     """`GET /quest/config`: the Quest's configuration as the attached Quest driver runs it, else as the next attach
     will, for the saved workcell's arm family; every button its `bindings` may bind and every action it may bind one
-    to, `scale:<factor>`, `set_scale:<scale>`, `recenter:<left|right>`, `switch_profile:<number>`, `annotate:<number>`
-    and `toggle_axis_lock:<left|right|both>` taking an argument."""
+    to, `scale:<factor>`, `set_scale:<scale>`, `recenter:<left|right>`, `set_motion_frame:<gripper|world>`,
+    `switch_profile:<number>`, `annotate:<number>`, the controller switches' `<left|right>` and the axis lock switches'
+    `<left|right|both>` taking an argument, and `record_stop` and `toggle_recording` an optional
+    `<unlabeled|success|failure>`, the outcome the episode is stopped with."""
 
     family: str
     attached: bool
@@ -835,6 +841,12 @@ class SessionInfo(BaseModel):
     pinned: bool
 
 
+class SessionRename(BaseModel, extra="forbid"):
+    """`POST /sessions/{name}/rename`: the session's new name, its directory's under the episodes root."""
+
+    name: str
+
+
 class Discarded(BaseModel):
     """What `DELETE /sessions/{name}/episodes/last` deleted: the episode, e.g. `0003`, or `None` for an empty one."""
 
@@ -968,10 +980,11 @@ class Episode(BaseModel):
     its worst camera's frames the recorder got. Each `None` for a file not finished, or one older than the count.
     `message_count` and `topic_count` are what the file holds, `None` for one not finished; `cameras` the cameras it
     recorded, by name; `outcome` how whoever stopped it, or relabeled it since, said it went, `None` for one never
-    stopped, and `note` why, where they said. `compressed` once
-    its cameras are H.264 rather than the JPEGs recorded, `compressing` while that is being done, and `queued` while it
-    waits to be, for a Compress or for auto-compress. `finished` once its file is whole: not while it is being
-    recorded, and never for one cut off by a crash or a power cut, which can be downloaded or deleted and nothing more.
+    stopped, `note` why, where they said, and `relabeled` whether it was relabeled after it was stopped; `annotations`
+    each thing said about it since, as `key: value`. `compressed` once its cameras are H.264 rather than the JPEGs
+    recorded, `compressing` while that is being done, and `queued` while it waits to be, for a Compress or for
+    auto-compress. `finished` once its file is whole: not while it is being recorded, and never for one cut off by a
+    crash or a power cut, which can be downloaded or deleted and nothing more.
     """
 
     session: str
@@ -987,6 +1000,8 @@ class Episode(BaseModel):
     cameras: list[str]
     outcome: anvil.recorder.Outcome | None
     note: str | None
+    annotations: list[str]
+    relabeled: bool
     compressed: bool
     finished: bool
     compressing: bool
@@ -1086,17 +1101,27 @@ class InspectionActuator(BaseModel):
     gripper: bool
 
 
+class Intervention(BaseModel):
+    """A span of an episode teleop drove after taking the arms from the policy, DAgger's correction: from `start_s`
+    until it handed them back, or the episode ended, at `end_s`, both counted as `EpisodeInspection.t_s` is."""
+
+    start_s: float
+    end_s: float
+
+
 class EpisodeInspection(BaseModel):
     """`GET /episodes/{session}/{index}/inspect`: what the page's Inspect draws of an episode. `t_s` is each
     `/robot/state` sample's log time from the first, as an annotation's `t_s` counts too, and `q_rad` that sample's
     position per actuator, at most 600 of them, evenly spread. `cameras` are the cameras recorded, each frame fetched
-    by its own time from its first with `GET .../inspect/frame`."""
+    by its own time from its first with `GET .../inspect/frame`. `interventions` are read from the episode's `driving`
+    events, in order."""
 
     duration_s: float
     actuators: list[InspectionActuator]
     t_s: list[float]
     q_rad: list[list[float]]
     cameras: list[str]
+    interventions: list[Intervention]
 
 
 class EpisodeAnnotation(BaseModel, extra="forbid"):
@@ -1282,7 +1307,8 @@ class ApiError(Exception):
 
 class Event(BaseModel):
     """What happened: `kind` one of phase, fault, driver, settings, recording, lerobot, refused, and headset for what a
-    headset button did to an episode; `t_ns` on the backend host's CLOCK_MONOTONIC and `at` on its wall clock."""
+    headset button did, to an episode or to how the headset drives; `t_ns` on the backend host's CLOCK_MONOTONIC and
+    `at` on its wall clock."""
 
     kind: str
     message: str

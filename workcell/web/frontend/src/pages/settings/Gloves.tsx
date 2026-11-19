@@ -171,9 +171,9 @@ function Hands({ status, robot, pending, run }: CardProps & { robot: RobotStatus
         </Button>
       </div>
       {!status.scanned ? (
-        <p className="text-sm text-muted">Scan the CAN links for the hands; it asks them without moving them.</p>
+        <p className="text-sm text-muted">Scan the CAN interfaces for the hands; it asks them without moving them.</p>
       ) : status.hands.length === 0 ? (
-        <p className="text-sm text-muted">No RealHand answered on any CAN link. Is each one powered?</p>
+        <p className="text-sm text-muted">No RealHand answered on any CAN interface. Is each one powered?</p>
       ) : (
         status.hands.map((hand) => (
           <div key={`${hand.side}-${hand.link}`} className="flex items-center gap-3">
@@ -199,7 +199,8 @@ function Hands({ status, robot, pending, run }: CardProps & { robot: RobotStatus
       {differing.length > 0 && (
         <div className="flex items-start justify-between gap-6 border-t border-line pt-3">
           <p className="max-w-120 text-sm leading-5 text-muted">
-            An arm carrying a RealHand needs it set as its gripper. {up ? 'Stop the robot to change its arms.' : ''}
+            An arm carrying a RealHand needs it set as its gripper.{' '}
+            {up ? 'Deactivate the robot to change its arms.' : ''}
           </p>
           <Button
             size="sm"

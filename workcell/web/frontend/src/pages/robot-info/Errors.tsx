@@ -1,7 +1,7 @@
 import { Check, Copy, Square } from 'lucide-react'
 import { useCallback, useState, type ReactNode } from 'react'
 
-import { call, client } from '@/api/client'
+import { call, client, type Schemas } from '@/api/client'
 import { faultOf } from '@/api/robot'
 import { statusAdvice, statusLabel } from '@/api/motors'
 import { useEvents } from '@/api/stream'
@@ -18,6 +18,8 @@ import { armLabel, useLoaded } from './data'
 
 // The backend's log changes without an event, so it is read again this often while the view is open.
 const LOG_PERIOD_MS = 3000
+// The logger every event is also logged on, whose lines the log leaves to the events.
+const EVENTS_LOGGER = 'anvil_web.events'
 
 const fetchEvents = () => call(client.GET('/api/v1/events'))
 const fetchLogs = () => call(client.GET('/api/v1/logs'))
@@ -26,11 +28,23 @@ function clock(iso: string): string {
   return new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
 }
 
+/** Events newest first, each run of one said again and again in a row shown once, at its latest, with its count. */
+function runsOf(events: Schemas['Event'][]): { event: Schemas['Event']; count: number }[] {
+  const runs: { event: Schemas['Event']; count: number }[] = []
+  for (const event of [...events].reverse()) {
+    const last = runs.at(-1)
+    if (last?.event.kind === event.kind && last.event.message === event.message) last.count += 1
+    else runs.push({ event, count: 1 })
+  }
+  return runs
+}
+
 /** The error log: the fault the robot is in with what to do, the backend's events and log, and how to get help. */
 export function Errors({ glance, onShow }: { glance: Glance; onShow: (actuator: number) => void }) {
   const { robot, motors, saved } = glance
   const events = useLoaded(fetchEvents)
   const logs = useLoaded(fetchLogs)
+  const logLines = (logs.value ?? []).filter((line) => line.logger !== EVENTS_LOGGER)
   const reloadEvents = events.reload
   useEvents(useCallback(() => reloadEvents(), [reloadEvents]))
   usePoll(logs.reload, LOG_PERIOD_MS)
@@ -43,23 +57,20 @@ export function Errors({ glance, onShow }: { glance: Glance; onShow: (actuator: 
   const logText = [
     ...[...(events.value ?? [])].map((event) => `${event.at} ${event.kind} ${event.message}`),
     '',
-    ...(logs.value ?? []).map((line) => `${line.at} ${line.level} ${line.message}`),
+    ...logLines.map((line) => `${line.at} ${line.level} ${line.message}`),
   ].join('\n')
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto px-6 py-5">
-      <div className="flex flex-col gap-1">
-        <h2 className="text-[22px] font-semibold">Error log</h2>
-        <span className="text-sm text-muted">
-          {problems === 0 ? 'Nothing wrong right now' : `${problems} ${problems === 1 ? 'problem' : 'problems'} now`}
-          {robot === undefined && ' · not connected to the machine'}
-        </span>
-      </div>
+      <span className="text-sm text-muted">
+        {problems === 0 ? 'Nothing wrong right now' : `${problems} ${problems === 1 ? 'problem' : 'problems'} now`}
+        {robot === undefined && ' · not connected to the robot’s computer'}
+      </span>
       {fault !== null && <HwFault fault={fault} />}
       {glance.canCard?.lost && (
         <Problem title="The CAN card has dropped off the PCIe bus" badge="reboot">
           <span>{glance.canCard.lost}</span>
-          <Steps steps={['Deactivate', 'Reboot the machine', 'Activate again']} />
+          <Steps steps={['Deactivate', 'Reboot the robot’s computer', 'Activate again']} />
         </Problem>
       )}
       {drives.map((joint) => {
@@ -88,8 +99,8 @@ export function Errors({ glance, onShow }: { glance: Glance; onShow: (actuator: 
           badge={`${Math.round(robot?.achieved_hz ?? 0)} of ${robot?.rate_hz ?? '—'} Hz`}
         >
           <span>
-            The loop, and so every CAN bus it drives, is ticking below its rate. Data recorded now is sampled less often
-            than it should be, and the arms track their commands less tightly.
+            The loop, and so every CAN interface it drives, is ticking below its rate. Data recorded now is sampled less
+            often than it should be, and the arms track their commands less tightly.
           </span>
           <Steps
             steps={[
@@ -107,31 +118,41 @@ export function Errors({ glance, onShow }: { glance: Glance; onShow: (actuator: 
           badge={`${Math.round(camera.worst.achieved_fps ?? 0)} of ${camera.worst.fps} fps · ${camera.dropped.toLocaleString('en-US')} dropped`}
         >
           <span>
-            Frames are being lost between the camera and the machine. Episodes recorded now have gaps in their video.
+            Frames are being lost between the camera and the robot&apos;s computer. Episodes recorded now have gaps in
+            their video.
           </span>
           <Steps
             steps={[
               'Stop recording',
               'Tighten the screw-lock camera cable',
-              'Use a USB 3 port on the machine',
+              'Use a USB 3 port on the robot’s computer',
               'Deactivate, then Activate again',
             ]}
           />
         </Problem>
       )}
       {quest !== null && (
-        <Problem title="The Quest headset is not driving the arms" badge="quest">
-          <span className="rounded-sm bg-card px-3 py-2 font-mono text-xs leading-[18px] text-bad-ink">{quest}</span>
-          <span>
-            Check that the headset is on and plugged in over USB, and that USB debugging is allowed on it. Its checks
-            retry by themselves every few seconds.
+        <Problem
+          title={quest.stopped ? 'Quest teleop stopped' : 'The Quest headset is not driving the arms'}
+          badge="quest"
+        >
+          <span className="rounded-sm bg-card px-3 py-2 font-mono text-xs leading-[18px] text-bad-ink">
+            {quest.text}
           </span>
+          {quest.stopped ? (
+            <span>The arms hold where they were. To drive again, Deactivate, then Activate again.</span>
+          ) : (
+            <span>
+              Check that the headset is on and plugged in over USB, and that USB debugging is allowed on it. Its checks
+              retry by themselves every few seconds.
+            </span>
+          )}
         </Problem>
       )}
       <Section title="Events">
         <ErrorNote error={events.error} />
         <ul className="flex max-h-64 flex-col overflow-y-auto rounded-[12px] border border-line text-sm">
-          {[...(events.value ?? [])].reverse().map((event) => (
+          {runsOf(events.value ?? []).map(({ event, count }) => (
             <li
               key={`${event.t_ns}-${event.kind}`}
               className={cn(
@@ -142,7 +163,10 @@ export function Errors({ glance, onShow }: { glance: Glance; onShow: (actuator: 
             >
               <span className="shrink-0 font-mono text-xs leading-5 text-muted">{clock(event.at)}</span>
               <span className="w-16 shrink-0 font-mono text-xs leading-5 text-muted">{event.kind}</span>
-              <span className="min-w-0">{event.message}</span>
+              <span className="min-w-0">
+                {event.message}
+                {count > 1 && <span className="text-muted"> ×{count}</span>}
+              </span>
             </li>
           ))}
           {events.value?.length === 0 && <li className="px-3 py-2 text-muted">No events since the backend started.</li>}
@@ -152,7 +176,7 @@ export function Errors({ glance, onShow }: { glance: Glance; onShow: (actuator: 
       <Section title="Backend log">
         <ErrorNote error={logs.error} />
         <pre className="max-h-80 overflow-auto rounded-[12px] bg-ink px-3.5 py-3 font-mono text-xs leading-[19px] whitespace-pre-wrap text-[#d6d6d2]">
-          {(logs.value ?? []).map((line) => (
+          {[...logLines].reverse().map((line) => (
             <span
               key={`${line.at}-${line.message}`}
               className={cn(
@@ -212,7 +236,7 @@ function HwFault({ fault }: { fault: string }) {
   const steps = [
     'Support the arms: bringing the robot down after a fault turns the torque off where they stand, with no dehome.',
     'Deactivate.',
-    'Fix what the message names: a cable, a CAN adapter, the power to the motors.',
+    'Fix what the message names: a cable, a CAN interface, the power to the motors.',
     'Activate again: the readiness check names what still does not answer.',
   ]
   return (

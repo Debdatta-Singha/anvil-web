@@ -28,11 +28,12 @@ from .models import Event, StreamTopic
 
 # The topics a client asks a rate of, and the one it switches on or off.
 TOPICS = {
-    "state": "the loop's latest: q, qd, tau, drive status (by name, and whether each is a fault), temperatures and "
-    "the winding cutoff each drive reads (null where it did not say), the actuators a guard or a joint limit clamped "
-    "on the last tick (clamped) and on any tick since the active controller was activated (clamped_since_activation), "
-    "the commanded positions, the active controller and how far its gains have ramped (gain_ramp, 0 to 1, null while "
-    "no controller is active), achieved_hz and late_us; t_ns is the hw stamp",
+    "state": "the loop's latest: q, qd, tau, drive status (by name, and whether each is a fault), temperatures and the "
+    "winding cutoff each drive reads (null where it did not say), each actuator's jaw opening in meters (grip_m, null "
+    "for all but a gripper's motor), the actuators a guard or a joint limit clamped on the last tick (clamped) and on "
+    "any tick since the active controller was activated (clamped_since_activation), the commanded positions, the "
+    "active controller and how far its gains have ramped (gain_ramp, 0 to 1, null while no controller is active), "
+    "achieved_hz and late_us; t_ns is the hw stamp",
     "robot": "the robot's status, as GET /robot gives it, who drives among it; t_ns is the hw stamp, null while the "
     "robot is down",
     "driver": "the attached driver's status, as GET /driver gives it in status; null while none is attached",
@@ -83,6 +84,10 @@ def state(snapshot: anvil.control.Snapshot, num_actuators: int) -> dict[str, Any
     """The `state` topic's data: the robot's actuators of the loop's latest. A trace outlives the controller that ticked
     it, so the last tick's clamps are only the active controller's."""
     trace = snapshot.trace if snapshot.active is not None else None
+    grip_m: list[float | None] = [None] * num_actuators
+    for arm in snapshot.arms:
+        if arm.gripper is not None:
+            grip_m[arm.gripper.actuator] = arm.gripper.opening_m
     return {
         "q": snapshot.q[:num_actuators],
         "qd": snapshot.qd[:num_actuators],
@@ -92,6 +97,7 @@ def state(snapshot: anvil.control.Snapshot, num_actuators: int) -> dict[str, Any
         "temp_mos_c": snapshot.temp_mos_c[:num_actuators],
         "temp_rotor_c": snapshot.temp_rotor_c[:num_actuators],
         "temp_rotor_cutoff_c": snapshot.temp_rotor_cutoff_c[:num_actuators],
+        "grip_m": grip_m,
         "q_commanded": [motor_cmd.position for motor_cmd in snapshot.robot_command.actuators[:num_actuators]],
         "active": snapshot.active,
         "gain_ramp": None if snapshot.trace is None else snapshot.trace.gain_ramp,

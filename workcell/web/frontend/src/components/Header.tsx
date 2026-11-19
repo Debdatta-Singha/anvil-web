@@ -6,7 +6,7 @@ import { call, client } from '@/api/client'
 import { faultOf, useEventLog, useRobot } from '@/api/robot'
 import { useConnected } from '@/api/stream'
 import { BoxAddress } from '@/components/BoxAddress'
-import { GlobalControls } from '@/components/GlobalControls'
+import { BarLine } from '@/components/GlobalControls'
 import { RecordingBadge } from '@/components/RecordingBadge'
 import { RobotButtons } from '@/components/RobotRun'
 import { jointLabel } from '@/pages/control/glance'
@@ -32,7 +32,7 @@ export function FaultIndicator() {
       to="/info?view=errors"
       title={title}
       data-testid="fault"
-      className="flex h-9 items-center gap-2 rounded-sm bg-bad px-3 text-sm font-semibold text-white hover:bg-bad-ink hover:text-white"
+      className="flex h-9 shrink-0 items-center gap-2 rounded-sm bg-bad px-3 text-sm font-semibold whitespace-nowrap text-white hover:bg-bad-ink hover:text-white"
     >
       <TriangleAlert className="size-4" />
       {fault !== null ? 'Fault' : `${drives.length} drive ${drives.length === 1 ? 'fault' : 'faults'}`}
@@ -54,7 +54,7 @@ export function Version() {
   }, [])
   if (version === null) return null
   return (
-    <span className="font-mono text-[11px] leading-4 text-muted" title="The anvil release on this machine">
+    <span className="font-mono text-[11px] leading-4 text-muted" title="The anvil release on the robot’s computer">
       v{version}
     </span>
   )
@@ -64,7 +64,10 @@ export function Version() {
 function ConnectionChip() {
   const connected = useConnected()
   return (
-    <span className={chip} title={connected ? 'Connected to the machine' : 'Reconnecting to the machine…'}>
+    <span
+      className={chip}
+      title={connected ? 'Connected to the robot’s computer' : 'Reconnecting to the robot’s computer…'}
+    >
       {connected ? <Wifi className="size-4" /> : <WifiOff className="size-4 text-bad" />}
     </span>
   )
@@ -72,30 +75,33 @@ function ConnectionChip() {
 
 /**
  * The bar on top of the pages beside the command center and Settings: back to it on the left with the page's own
- * controls, the robot and its own buttons on the right.
+ * controls, the robot and its own buttons on the right. The page's title and controls keep their line whole, the rest
+ * wrapping under them where it is short of room.
  */
 export function Header({ title, children }: { title: string; children?: ReactNode }) {
   return (
-    // Wraps in a narrow window, so the e-stop at its end stays on screen.
-    <header className="box-content flex min-h-16 shrink-0 items-center justify-between gap-3 border-b border-line bg-card pr-4 pl-2 max-sm:flex-wrap max-sm:py-2">
-      <div className="flex min-w-0 items-center gap-2">
-        <Link to="/" className="flex h-11 items-center gap-1.5 rounded-sm px-3 font-medium hover:bg-surface">
-          <ArrowLeft className="size-5" />
-          Home
-        </Link>
-        <span aria-hidden className="h-5.5 w-px bg-line-strong" />
-        <h1 className="truncate px-2 text-lg font-semibold">{title}</h1>
-        {children}
-      </div>
-      <div className="flex shrink-0 items-center gap-2 max-sm:flex-wrap max-sm:justify-end">
+    // As tall as the command center's bar, so the global controls sit where they sit there.
+    <header className="shrink-0 border-b border-line bg-card py-2.5 pr-4 pl-2">
+      <BarLine>
+        <div className="flex h-12 min-w-0 flex-auto items-center gap-2">
+          <Link
+            to="/"
+            className="flex h-11 shrink-0 items-center gap-1.5 rounded-sm px-3 font-medium whitespace-nowrap hover:bg-surface"
+          >
+            <ArrowLeft className="size-5" />
+            Command Center
+          </Link>
+          <span aria-hidden className="h-5.5 w-px shrink-0 bg-line-strong" />
+          <h1 className="truncate px-2 text-lg font-semibold">{title}</h1>
+          {children}
+        </div>
         <BoxAddress />
         <Version />
         <FaultIndicator />
         <RecordingBadge />
         <ConnectionChip />
         <RobotButtons compact />
-        <GlobalControls />
-      </div>
+      </BarLine>
     </header>
   )
 }

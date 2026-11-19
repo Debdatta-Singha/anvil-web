@@ -1,5 +1,6 @@
-import { OctagonPause, TriangleAlert } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { OctagonPause, Settings2, TriangleAlert } from 'lucide-react'
+import { type ReactNode, useEffect, useMemo, useState } from 'react'
+import { Link } from 'react-router'
 
 import { actionLabel, gapLabel, pairLabel, type NearCollision } from '@/api/collisions'
 import type { UrdfJoint } from '@/api/motors'
@@ -53,9 +54,9 @@ function useNowMs(ticking: boolean): number {
 }
 
 /**
- * What the collision stop holds the arms for and what each rule warns of, each with its gap, the rule's margin and
- * action, the arm its links are on, and how long it has held or warned. It keeps its place empty, saying so, while
- * nothing is near.
+ * Collisions, as one card: what the collision hold holds the arms for and what each rule warns of, each with its gap,
+ * the rule's margin and action, the arm its links are on, and how long it has held or warned; then the keep-out boxes,
+ * `keepOut`. It says so in a line while nothing is near.
  */
 export function CollisionsCard({
   collisions,
@@ -63,12 +64,14 @@ export function CollisionsCard({
   urdf,
   joints,
   saved,
+  keepOut,
 }: {
   collisions: NearCollision[]
   live: boolean
   urdf: string | undefined
   joints: UrdfJoint[] | undefined
   saved: WorkcellWire | null | undefined
+  keepOut: ReactNode
 }) {
   const arms = useMemo(
     () => (urdf === undefined || joints === undefined ? new Map<string, string>() : linkArms(urdf, joints)),
@@ -88,14 +91,21 @@ export function CollisionsCard({
       data-testid="collisions"
       className="flex w-full shrink-0 flex-col gap-1.5 rounded-md border border-line px-3.5 py-3"
     >
-      <span className="mb-0.5 flex items-center gap-1.5 text-xs font-semibold text-muted">
-        Collisions <ExperimentalBadge />
+      <span className="mb-0.5 flex items-center justify-between text-xs font-semibold text-muted">
+        <span className="flex items-center gap-1.5">
+          Collisions <ExperimentalBadge />
+        </span>
+        <Link
+          to="/settings?tab=collisions"
+          className="-my-2 -mr-2 flex h-8 items-center gap-1.5 rounded-sm px-2 text-xs hover:bg-surface hover:text-ink"
+        >
+          <Settings2 className="size-3.5" />
+          Configure
+        </Link>
       </span>
       {collisions.length === 0 && (
         <span className="text-[13px] leading-[18px] text-muted">
-          {live
-            ? 'Nothing near: the collision stop holds nothing and no rule warns.'
-            : 'Watched while the robot is active.'}
+          {live ? 'Nothing close' : 'Checked while the robot is active'}
         </span>
       )}
       {collisions.map((near) => {
@@ -125,6 +135,7 @@ export function CollisionsCard({
           </div>
         )
       })}
+      {keepOut}
     </div>
   )
 }

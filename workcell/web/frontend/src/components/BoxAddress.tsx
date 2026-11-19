@@ -29,7 +29,7 @@ export function BoxAddress() {
         className="flex h-9 shrink-0 cursor-pointer items-center gap-2 rounded-sm px-2.5 text-sm font-medium whitespace-nowrap text-ink-2 hover:bg-surface data-[state=open]:bg-surface max-sm:hidden"
       >
         <Laptop className="size-4" />
-        <span className="hidden min-[1280px]:inline">{LABEL}</span>
+        <span className="hidden min-[1366px]:inline">{LABEL}</span>
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Content

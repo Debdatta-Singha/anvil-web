@@ -31,7 +31,7 @@ export function Internet({
   return (
     <StepLayout
       title="Connect to the internet"
-      lead="The Devbox uses the internet to download software updates. You can continue without it and connect later."
+      lead="The robot’s computer uses the internet to download software updates. You can continue without it and connect later."
       actions={<NextButton onClick={onNext} />}
     >
       <div
@@ -47,11 +47,13 @@ export function Internet({
         <Globe className="size-6 shrink-0" />
         <div className="flex flex-1 flex-col gap-0.5">
           <span className="text-[17px] font-semibold">
-            {network === undefined ? 'Checking…' : online ? 'Online' : 'No internet'}
+            {network === undefined ? (error ? 'Not checked' : 'Checking…') : online ? 'Online' : 'No internet'}
           </span>
           <span className="text-sm text-muted">
             {network === undefined
-              ? 'Asking this machine what it is connected to.'
+              ? error
+                ? 'The robot’s computer did not say what it is connected to: see below.'
+                : 'Asking the robot’s computer what it is connected to.'
               : online
                 ? via?.kind === 'wifi'
                   ? `Through Wi-Fi${via.ssid ? ` “${via.ssid}”` : ''}.`
@@ -59,8 +61,8 @@ export function Internet({
                     ? 'Through Ethernet.'
                     : `Through ${network.default_route ?? 'the default route'}.`
                 : network.default_route
-                  ? 'This machine is on a network, but it does not reach the internet.'
-                  : 'Plug in Ethernet, or join Wi-Fi in the machine’s own settings, then check again.'}
+                  ? 'The robot’s computer is on a network, but it does not reach the internet.'
+                  : 'Plug in Ethernet, or join Wi-Fi in the robot’s computer’s own settings, then check again.'}
           </span>
         </div>
         <Button variant="quiet" size="sm" onClick={onCheck} disabled={checking}>

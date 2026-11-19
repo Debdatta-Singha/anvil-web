@@ -77,8 +77,11 @@ export function InfoTab({ glance, joints }: { glance: Glance; joints: UrdfJoint[
         <div className="m-auto flex max-w-100 flex-col items-center gap-3 p-6 text-center">
           <span className="text-xl font-semibold">No workcell chosen yet</span>
           <span className="text-[15px] text-muted">
-            Robot draws the workcell that is saved. Pick the robot and how you drive it with the mode button in the
-            header.
+            Robot draws the workcell that is saved. Choose the robot and its control first, in{' '}
+            <Link to="/settings?tab=setup" className="font-medium underline hover:text-ink">
+              Robot & control
+            </Link>
+            .
           </span>
           <Link to="/setup" className={buttonVariants({ variant: 'dark', size: 'md' })}>
             Open the setup guide

@@ -2,6 +2,7 @@
 call its own HTTP API as the agent's request would, and the SDK's docs, from the build the web app serves at
 `/sdk-docs/`, so an agent writes against the release installed here. As open as the API and that site."""
 
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -45,7 +46,13 @@ def server(docs: Path | None, app: ASGIApp) -> MCPServer:
     instructions = [ROBOT_INSTRUCTIONS.read_text()]
     if docs is not None:
         instructions.append((docs / INSTRUCTIONS).read_text())
+    # MCPServer sets the root logger up to print every library's INFO lines, a second copy of each of ours among them;
+    # the web app's console is `logs.keep`'s, so what it set up is undone.
+    root = logging.getLogger()
+    root_handlers, root_level = list(root.handlers), root.level
     mcp = MCPServer(name="anvil", instructions="\n\n".join(instructions))
+    root.handlers = root_handlers
+    root.setLevel(root_level)
     _Robot(app=app).add_to(mcp=mcp)
     if docs is not None:
         _docs_tools(mcp=mcp, docs=docs.resolve())
@@ -102,8 +109,9 @@ class _Robot:
         return await self._answer(ctx=ctx, method="GET", path="/robot")
 
     async def bring_up(self, sim: bool, ctx: Context) -> str:
-        """`POST /robot`: brings the robot up, in the sim with `sim` true, else on the real arms, which then hold where
-        they are and move as commanded. Nothing moves yet. Chooses between the two first, with `PUT /robot/sim`."""
+        """`POST /robot`, the page's Activate: brings the robot up, in the sim with `sim` true, else on the real arms,
+        which then hold where they are and move as commanded. Nothing moves yet. Chooses between the two first, with
+        `PUT /robot/sim`."""
         status = await self._call(ctx=ctx, method="GET", path="/robot")
         if status.json()["sim"] != sim:
             await self._call(ctx=ctx, method="PUT", path="/robot/sim", body={"sim": sim})
@@ -125,9 +133,9 @@ class _Robot:
         ctx: Context,
     ) -> str:
         """`POST /policy/command`: one command to the arms, for the controller it names. A `joint_trajectory` plays
-        through to rest. `ee_pose` and `joint` hold the arms once 100 ms old, so one barely moves them: a script sends
-        those at 10 Hz or more. A grip is absolute: send the `grip_m` `robot_status` reports to keep the gripper as it
-        is."""
+        through to rest. `ee_pose` and `joint` carry the arms all the way to the last command's target and hold there,
+        and ignore one that arrives older than 100 ms: a script sends small steps at 10 Hz or more. A grip is absolute:
+        send the `grip_m` `robot_status` reports to keep the gripper as it is."""
         return await self._answer(
             ctx=ctx, method="POST", path="/policy/command", body=command.model_dump(mode="json", exclude_unset=True)
         )
@@ -141,8 +149,8 @@ class _Robot:
         return await self._answer(ctx=ctx, method="POST", path="/robot/release")
 
     async def bring_down(self, ctx: Context) -> str:
-        """`DELETE /robot`: plays the homing run backwards to rest, then disables the drives. Answered at once;
-        `robot_status` says `down` once it is."""
+        """`DELETE /robot`, the page's Deactivate: plays the homing run backwards to rest, then disables the drives.
+        Answered at once; `robot_status` says `down` once it is."""
         return await self._answer(ctx=ctx, method="DELETE", path="/robot")
 
     async def open_cameras(self, ctx: Context) -> str:

@@ -165,7 +165,7 @@ export function GainRamp() {
       role="status"
       data-testid="gain-ramp"
       className={cn(
-        'pointer-events-none fixed bottom-5 left-1/2 z-40 flex w-[min(560px,calc(100vw-32px))] -translate-x-1/2 flex-col gap-2.5 rounded-lg border bg-card px-5 py-4 shadow-2xl transition-opacity ease-out',
+        'pointer-events-none flex w-[min(560px,calc(100vw-32px))] flex-col gap-2.5 rounded-lg border bg-card px-5 py-4 shadow-2xl transition-opacity ease-out',
         going ? 'border-accent/60' : 'border-ok/50',
         phase === 'fading' ? 'opacity-0' : 'opacity-100'
       )}

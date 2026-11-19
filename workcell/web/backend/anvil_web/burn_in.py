@@ -336,7 +336,7 @@ def robot_key(robot_config: anvil.workcell.RobotConfig) -> tuple[str, int]:
     """What picks a robot's sequences: its arms' variant and how many there are. Refused for a robot with leader
     arms, whose sequences are not written, or with arms of more than one variant."""
     if any(arm.role == anvil.workcell.Role.LEADER for arm in robot_config.arms):
-        message = "burn-in runs on follower arms only; Change mode to the Quest mode of this robot first"
+        message = "burn-in runs on follower arms only; choose Quest control of this robot in Robot & control first"
         raise ApiError(status_code=422, code="no_sequence", message=message)
     variants = {arm.description.variant for arm in robot_config.arms}
     if len(variants) != 1:
@@ -610,13 +610,14 @@ class BurnIn:
     def advance(self) -> bool:
         """A pose reached while running: counted, and the next one sent. False once the run is over."""
         self.pose_done()
-        self.pose_count += 1
-        if self.cycles is not None and self.pose_count >= self.cycles * len(self.targets):
+        # Counted on only once another pose is sent, so a finished run reports the last pose it reached.
+        if self.cycles is not None and self.pose_count + 1 >= self.cycles * len(self.targets):
             self.report(f"{self.cycles} cycles done")
             return False
         if self.duration_s is not None and self.run_s >= self.duration_s:
             self.report(f"{self.duration_s:g} s done")
             return False
+        self.pose_count += 1
         self.send_pose()
         return True
 
@@ -803,7 +804,7 @@ class BurnIns:
         """A new run's account, before the robot is taken for it, so a start that fails says so here too."""
         with self._lock:
             if self.running:
-                raise ApiError(status_code=409, code="busy", message="a burn-in is running; DELETE /burn-in first")
+                raise ApiError(status_code=409, code="busy", message="a burn-in is running; stop it first")
             self.running, self.run, self.error, self.mount = True, None, None, mount
             self.started_at = datetime.now(tz=UTC)
             self.lines.clear()
@@ -860,7 +861,7 @@ class BurnIns:
         a pause unless it is running or a resume while it is."""
         run = self.run
         if not self.running:
-            raise ApiError(status_code=409, code="no_burn_in", message="no burn-in is running; POST /burn-in first")
+            raise ApiError(status_code=409, code="no_burn_in", message="no burn-in is running; start one first")
         # Taken however far the start has got: the run checks for it before its first pose.
         if what == "stop":
             self._stop.set()

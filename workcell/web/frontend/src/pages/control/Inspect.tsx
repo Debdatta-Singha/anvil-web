@@ -21,17 +21,9 @@ import { OutcomeBanner } from './EpisodeOutcome'
 import { annotationTime, useAnnotations } from './episodeAnnotations'
 import { ExportLeRobot } from './ExportLeRobot'
 import { jointShort } from './glance'
-import {
-  episodeLine,
-  leadCamera,
-  minutes,
-  type Playback,
-  sampleAt,
-  STEP_S,
-  useInspection,
-  usePlayback,
-} from './inspection'
+import { episodeLine, leadCamera, type Playback, sampleAt, STEP_S, useInspection, usePlayback } from './inspection'
 import { RobotReplay } from './RobotReplay'
+import { clockText } from './time'
 
 // three.js and the URDF loader are most of the page's weight; only the 3D view needs them.
 const ReplayScene = lazy(() => import('./ReplayScene'))
@@ -100,7 +92,7 @@ export function Inspect({
   const duration = inspection.value?.duration_s ?? 0
   const playback = usePlayback(duration)
   const { t_s } = playback
-  const [highlighted, setHighlighted] = useState<string | null>(null)
+  const [highlighted, setHighlighted] = useState<number | null>(null)
   const [chosenCamera, setChosenCamera] = useState<string | null>(null)
 
   const recorded = inspection.value?.cameras ?? []
@@ -124,12 +116,13 @@ export function Inspect({
     const time = annotationTime(annotation)
     return time === null ? [] : [time]
   })
+  const interventions = inspection.value?.interventions ?? []
 
   return (
     <div className="flex flex-col gap-3">
       <OutcomeBanner episode={episode} onChanged={sessions.reload} />
       <span className="text-[15px] text-muted" data-testid="episode-line">
-        {episodeLine(episode, duration)}
+        {episodeLine(episode, duration, interventions.length)}
       </span>
       {inspection.error !== null && <ErrorNote error={inspection.error} />}
       {inspection.value === undefined && inspection.error === null && (
@@ -151,7 +144,7 @@ export function Inspect({
               )}
               {big && (
                 <span className="absolute top-2.5 left-2.5 rounded-sm bg-ink/60 px-2 py-0.5 font-mono text-xs text-white">
-                  {big.toUpperCase()} · {minutes(t_s)}
+                  {big.toUpperCase()} · {clockText(t_s)}
                 </span>
               )}
             </div>
@@ -191,7 +184,7 @@ export function Inspect({
               ))}
             </div>
           )}
-          <Scrubber playback={playback} duration_s={duration} marks={marks} />
+          <Scrubber playback={playback} duration_s={duration} marks={marks} interventions={interventions} />
           <div className="flex flex-col gap-4 lg:flex-row">
             <div className="flex min-w-0 flex-1 flex-col gap-3">
               <span className="text-sm font-semibold">Joint angles</span>
@@ -203,13 +196,15 @@ export function Inspect({
                     label={armLabel(saved, arm.arm).replace(/ arm$/, '').toUpperCase()}
                     inspection={inspection.value as Schemas['EpisodeInspection']}
                     t_s={t_s}
+                    interventions={interventions}
                     highlighted={highlighted}
-                    onHighlight={(joint) => setHighlighted(highlighted === joint ? null : joint)}
+                    onHighlight={(actuator) => setHighlighted(highlighted === actuator ? null : actuator)}
                   />
                 ))}
               </div>
               <span className="text-xs text-muted">
                 Tap a joint to highlight it. The gripper is in the recording but not plotted.
+                {interventions.length > 0 && ' Shaded spans are interventions, where teleop took over from the policy.'}
               </span>
             </div>
             <div className="flex w-full shrink-0 flex-col gap-3 lg:w-96">
@@ -241,7 +236,7 @@ export function Inspect({
           className="px-2 text-sm font-medium text-muted hover:text-ink"
           download
         >
-          Download .mcap
+          Download
         </a>
         {!episode.compressed && <CompressEpisode episode={episode} />}
         <DeleteEpisode episode={episode} onDeleted={onDeleted}>
@@ -252,9 +247,23 @@ export function Inspect({
   )
 }
 
-/** Play or pause, the scrubber with each annotation marked where it is pinned, and where it stands of how long. */
-export function Scrubber({ playback, duration_s, marks }: { playback: Playback; duration_s: number; marks: number[] }) {
+/**
+ * Play or pause, the scrubber with each annotation marked where it is pinned and each intervention under the time it
+ * spans, and where it stands of how long.
+ */
+export function Scrubber({
+  playback,
+  duration_s,
+  marks,
+  interventions,
+}: {
+  playback: Playback
+  duration_s: number
+  marks: number[]
+  interventions: Schemas['Intervention'][]
+}) {
   const { t_s, playing } = playback
+  const along = (time: number) => `${(Math.min(Math.max(time, 0), duration_s) / duration_s) * 100}%`
   return (
     <div className="flex items-center gap-3">
       <Button variant="dark" size="icon" aria-label={playing ? 'Pause' : 'Play'} onClick={playback.toggle}>
@@ -277,12 +286,21 @@ export function Scrubber({ playback, duration_s, marks }: { playback: Playback; 
               key={at}
               aria-hidden
               className="pointer-events-none absolute -top-2 h-2 w-0.5 -translate-x-1/2 rounded-full bg-ink"
-              style={{ left: `${(Math.min(Math.max(time, 0), duration_s) / duration_s) * 100}%` }}
+              style={{ left: along(time) }}
+            />
+          ))}
+        {duration_s > 0 &&
+          interventions.map(({ start_s, end_s }) => (
+            <span
+              key={start_s}
+              aria-hidden
+              className="pointer-events-none absolute -bottom-2 h-1.5 min-w-1 rounded-full bg-hold"
+              style={{ left: along(start_s), right: `calc(100% - ${along(end_s)})` }}
             />
           ))}
       </div>
       <span className="w-24 text-right font-mono text-sm">
-        {minutes(t_s)} / {minutes(duration_s)}
+        {clockText(t_s)} / {clockText(duration_s)}
       </span>
     </div>
   )
@@ -326,6 +344,7 @@ function JointPlot({
   label,
   inspection,
   t_s,
+  interventions,
   highlighted,
   onHighlight,
 }: {
@@ -333,8 +352,9 @@ function JointPlot({
   label: string
   inspection: Schemas['EpisodeInspection']
   t_s: number
-  highlighted: string | null
-  onHighlight: (joint: string) => void
+  interventions: Schemas['Intervention'][]
+  highlighted: number | null
+  onHighlight: (actuator: number) => void
 }) {
   const { t_s: times, q_rad } = inspection
   const duration = inspection.duration_s || 1
@@ -357,12 +377,23 @@ function JointPlot({
           role="img"
           aria-label={`${arm.arm} joint angles over the episode`}
         >
-          {arm.joints.map(({ actuator, joint }, index) => (
+          {interventions.map(({ start_s, end_s }) => (
+            <rect
+              key={start_s}
+              x={x(start_s)}
+              width={x(end_s) - x(start_s)}
+              y={0}
+              height={PLOT_HEIGHT}
+              className="fill-hold"
+              fillOpacity={0.25}
+            />
+          ))}
+          {arm.joints.map(({ actuator }, index) => (
             <polyline
               key={actuator}
               fill="none"
-              stroke={highlighted === joint ? HIGHLIGHT : (GRAYS[index] ?? GRAYS.at(-1))}
-              strokeWidth={highlighted === joint ? 3 : 1.6}
+              stroke={highlighted === actuator ? HIGHLIGHT : (GRAYS[index] ?? GRAYS.at(-1))}
+              strokeWidth={highlighted === actuator ? 3 : 1.6}
               vectorEffect="non-scaling-stroke"
               points={times
                 .map((time, sample) => `${x(time)},${y((q_rad[sample]?.[actuator] ?? 0) * DEGREES)}`)
@@ -385,12 +416,12 @@ function JointPlot({
           <button
             key={actuator}
             type="button"
-            onClick={() => onHighlight(joint)}
+            onClick={() => onHighlight(actuator)}
             aria-label={`Highlight ${joint}`}
-            aria-pressed={highlighted === joint}
+            aria-pressed={highlighted === actuator}
             className={cn(
               'flex cursor-pointer flex-col items-start rounded-[8px] px-1.5 py-1',
-              highlighted === joint ? 'bg-[#fff1ea]' : 'bg-surface'
+              highlighted === actuator ? 'bg-[#fff1ea]' : 'bg-surface'
             )}
           >
             <span className="text-[11px] font-semibold text-muted">{jointShort(joint)}</span>

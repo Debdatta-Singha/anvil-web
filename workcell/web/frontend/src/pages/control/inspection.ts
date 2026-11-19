@@ -5,15 +5,10 @@ import { sizeText, storedLabel } from '@/api/teleop'
 import type { WorkcellWire } from '@/api/workcell'
 
 import { useLoaded } from '../robot-info/data'
-import { agoText } from './time'
+import { clockText, whenText } from './time'
 
 // How far playing moves each step, and the frame times asked for: the backend reads each from the file.
 export const STEP_S = 0.1
-
-export function minutes(seconds: number): string {
-  const whole = Math.max(0, Math.floor(seconds))
-  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`
-}
 
 /** The index of the last sample at or before `t_s`, the first before it starts. */
 export function sampleAt(times: number[], t_s: number): number {
@@ -27,10 +22,14 @@ export function sampleAt(times: number[], t_s: number): number {
   return low
 }
 
-/** What the episode is, in a line: its session, length, age, size and how it is stored. */
-export function episodeLine(episode: Schemas['Episode'], duration_s: number): string {
-  const age = agoText(episode.recorded_at ?? episode.modified_at)
-  return `${episode.session} · ${minutes(duration_s)} · ${age} · ${sizeText(episode.size_bytes)}, ${storedLabel(episode).toLowerCase()}`
+/**
+ * What the episode is, in a line: its length, how often teleop took over, when, size and how it is stored; its session
+ * heads it wherever it shows.
+ */
+export function episodeLine(episode: Schemas['Episode'], duration_s: number, interventions: number): string {
+  const when = whenText(episode.recorded_at ?? episode.modified_at)
+  const taken = interventions === 0 ? '' : ` · ${interventions} intervention${interventions === 1 ? '' : 's'}`
+  return `${clockText(duration_s)}${taken} · ${when} · ${sizeText(episode.size_bytes)}, ${storedLabel(episode).toLowerCase()}`
 }
 
 /** Where an episode's Inspect page is. */

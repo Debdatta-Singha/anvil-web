@@ -22,6 +22,8 @@ export function InfoTip({ label, children, className }: { label?: string; childr
         <Popover.Content
           align="start"
           sideOffset={6}
+          // Left where it is, focus keeps moving on with Tab rather than sitting in the tip.
+          onOpenAutoFocus={(event) => event.preventDefault()}
           className="z-50 max-w-80 rounded-lg border border-line bg-card p-3.5 text-sm leading-5 text-ink-2 shadow-xl"
         >
           {children}
