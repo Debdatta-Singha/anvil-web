@@ -51,7 +51,7 @@ export function RobotView({
   const { urdf, preferences } = useHealth()
   const labels = useArmLabels(saved, motors)
   const { collisions } = useCollisions({ follow: true, read: saved !== null && saved !== undefined })
-  const keepOut = useKeepOut(collisions?.boxes, robot)
+  const keepOut = useKeepOut(collisions, robot)
   // A fault selects its joint until the operator picks another.
   const faulted = motors.find((motor) => {
     const motorHealth = glance.health.get(motor.actuator)

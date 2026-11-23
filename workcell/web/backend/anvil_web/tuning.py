@@ -6,6 +6,7 @@ and whichever way round. Where arms of a kind, or arms carrying a gripper, are t
 holds its own, by name, over the preset's."""
 
 import json
+from collections.abc import Callable
 from typing import Any
 
 import anvil.control
@@ -42,8 +43,17 @@ def load() -> TuningStore:
     return config.load_preferences().tuning
 
 
-def save(store: TuningStore) -> None:
-    config.update_preferences(change=lambda preferences: preferences.model_copy(update={"tuning": store}))
+def edit[T](change: Callable[[TuningStore], T]) -> tuple[TuningStore, T]:
+    """Makes `change` to the store as saved now, read and saved as one change to the preferences, so of two edits at
+    once each keeps the other's; a refusal `change` raises saves nothing. The store saved, and what `change` gave."""
+    returned: list[T] = []
+
+    def changed(preferences: config.Preferences) -> config.Preferences:
+        store = preferences.tuning.model_copy(deep=True)
+        returned.append(change(store))
+        return preferences.model_copy(update={"tuning": store})
+
+    return config.update_preferences(change=changed).tuning, returned[0]
 
 
 def profile(store: TuningStore, profile_id: int) -> TuningProfile:
@@ -51,7 +61,7 @@ def profile(store: TuningStore, profile_id: int) -> TuningProfile:
     found = next((one for one in store.profiles if one.id == profile_id), None)
     if found is None:
         message = f"no tuning profile {profile_id}; Settings > Gains & speeds lists the ones there are"
-        raise ApiError(status_code=404, code="no_profile", message=message)
+        raise ApiError(status_code=404, code="not_found", message=message)
     return found
 
 
@@ -60,7 +70,7 @@ def arm_preset(store: TuningStore, preset_id: int) -> ArmPreset:
     found = next((one for one in store.arm_presets if one.id == preset_id), None)
     if found is None:
         message = f"no arm preset {preset_id}; Settings > Gains & speeds lists the ones there are"
-        raise ApiError(status_code=404, code="no_arm_preset", message=message)
+        raise ApiError(status_code=404, code="not_found", message=message)
     return found
 
 
@@ -69,7 +79,7 @@ def gripper_preset(store: TuningStore, preset_id: int) -> GripperPreset:
     found = next((one for one in store.gripper_presets if one.id == preset_id), None)
     if found is None:
         message = f"no gripper preset {preset_id}; Settings > Gains & speeds lists the ones there are"
-        raise ApiError(status_code=404, code="no_gripper_preset", message=message)
+        raise ApiError(status_code=404, code="not_found", message=message)
     return found
 
 
@@ -80,9 +90,12 @@ def gains_for(preset: ArmPreset, arm: anvil.workcell.ArmConfig) -> ArmKindGains 
     return held.get((variant, role, arm.name)) or held.get((variant, role, None))
 
 
-def unfit(preset: ArmPreset, workcell: anvil.workcell.WorkcellConfig) -> str | None:
-    """Why `preset` cannot be applied to `workcell`'s arms, `None` when it can: an arm of a kind it holds no gains
-    for, or of another number of joints than it holds gains for."""
+def unfit(preset: ArmPreset, workcell: anvil.workcell.WorkcellConfig, controllers: list[str]) -> str | None:
+    """Why `preset` cannot be applied to `workcell`'s robot, which holds `controllers`, `None` when it can: its
+    controller is not among them, or an arm is of a kind it holds no gains for, or of another number of joints than it
+    holds gains for."""
+    if preset.controller not in controllers:
+        return f"this robot holds no {preset.controller} controller; it holds {', '.join(controllers)}"
     for arm in workcell.robot.arms:
         kind = arm_kind(arm)
         gains = gains_for(preset=preset, arm=arm)
@@ -96,53 +109,90 @@ def unfit(preset: ArmPreset, workcell: anvil.workcell.WorkcellConfig) -> str | N
     return None
 
 
+def refuse_unfit(
+    profile: TuningProfile, preset: ArmPreset, workcell: anvil.workcell.WorkcellConfig, controllers: list[str]
+) -> None:
+    """Refuses `profile`, made of `preset`, for `workcell` when `preset` does not fit its robot, which holds
+    `controllers`."""
+    reason = unfit(preset=preset, workcell=workcell, controllers=controllers)
+    if reason is not None:
+        message = f"the {profile.name} profile does not fit this robot: {reason}"
+        raise ApiError(status_code=422, code="profile_doesnt_fit", message=message)
+
+
 def gripper_fits(preset: GripperPreset, workcell: anvil.workcell.WorkcellConfig) -> bool:
     return any(gripper_of(arm) == preset.gripper for arm in workcell.robot.arms)
 
 
-def view(store: TuningStore, workcell: anvil.workcell.WorkcellConfig) -> TuningProfiles:
-    """Every profile and preset, judged against `workcell`'s arms, each preset with the profiles made with it."""
+def view(store: TuningStore, workcell: anvil.workcell.WorkcellConfig | None, controllers: list[str]) -> TuningProfiles:
+    """Every profile and preset, judged against `workcell`'s robot, which holds `controllers`, each preset with the
+    profiles made with it; judged against nothing with no workcell."""
     return TuningProfiles(
+        judged=workcell is not None,
         profiles=[
-            TuningProfileView(
-                **one.model_dump(),
-                unfit=unfit(preset=arm_preset(store=store, preset_id=one.arm_preset), workcell=workcell),
-                active=store.active.get(one.controller) == one.id,
-            )
-            for one in store.profiles
+            profile_view(store=store, profile=one, workcell=workcell, controllers=controllers) for one in store.profiles
         ],
         arm_presets=[
-            ArmPresetView(
-                **one.model_dump(),
-                unfit=unfit(preset=one, workcell=workcell),
-                profiles=[profile.id for profile in with_arm_preset(store=store, preset_id=one.id)],
-            )
+            arm_preset_view(store=store, preset=one, workcell=workcell, controllers=controllers)
             for one in store.arm_presets
         ],
         gripper_presets=[
-            GripperPresetView(
-                **one.model_dump(),
-                fits=gripper_fits(preset=one, workcell=workcell),
-                profiles=[profile.id for profile in with_gripper_preset(store=store, preset_id=one.id)],
-            )
-            for one in store.gripper_presets
+            gripper_preset_view(store=store, preset=one, workcell=workcell) for one in store.gripper_presets
         ],
     )
 
 
+def profile_view(
+    store: TuningStore,
+    profile: TuningProfile,
+    workcell: anvil.workcell.WorkcellConfig | None,
+    controllers: list[str],
+) -> TuningProfileView:
+    """`profile` judged against `workcell`'s robot, which holds `controllers`, and whether its controller is on it."""
+    arms = arm_preset(store=store, preset_id=profile.arm_preset)
+    return TuningProfileView(
+        **profile.model_dump(),
+        unfit=None if workcell is None else unfit(preset=arms, workcell=workcell, controllers=controllers),
+        active=store.active.get(profile.controller) == profile.id,
+    )
+
+
+def arm_preset_view(
+    store: TuningStore, preset: ArmPreset, workcell: anvil.workcell.WorkcellConfig | None, controllers: list[str]
+) -> ArmPresetView:
+    """`preset` judged against `workcell`'s robot, which holds `controllers`, with the profiles made with it."""
+    return ArmPresetView(
+        **preset.model_dump(),
+        unfit=None if workcell is None else unfit(preset=preset, workcell=workcell, controllers=controllers),
+        profiles=[profile.id for profile in with_arm_preset(store=store, preset_id=preset.id)],
+    )
+
+
+def gripper_preset_view(
+    store: TuningStore, preset: GripperPreset, workcell: anvil.workcell.WorkcellConfig | None
+) -> GripperPresetView:
+    """`preset` judged against `workcell`'s arms, with the profiles made with it."""
+    return GripperPresetView(
+        **preset.model_dump(),
+        fits=None if workcell is None else gripper_fits(preset=preset, workcell=workcell),
+        profiles=[profile.id for profile in with_gripper_preset(store=store, preset_id=preset.id)],
+    )
+
+
 def applied(
-    store: TuningStore, profile: TuningProfile, settings: Json, workcell: anvil.workcell.WorkcellConfig
+    store: TuningStore,
+    profile: TuningProfile,
+    settings: Json,
+    workcell: anvil.workcell.WorkcellConfig,
+    controllers: list[str],
 ) -> Json:
     """`settings`, a controller's as the SDK writes them, with `profile`'s arm preset's gains and speeds written over
     each arm's and its gripper preset's settings over each gripper the preset is for; refused for a profile whose arm
-    preset does not fit."""
+    preset does not fit the robot, which holds `controllers`."""
     arms = arm_preset(store=store, preset_id=profile.arm_preset)
-    reason = unfit(preset=arms, workcell=workcell)
-    if reason is not None:
-        message = f"the {profile.name} profile does not fit this robot: {reason}"
-        raise ApiError(status_code=422, code="profile_doesnt_fit", message=message)
+    refuse_unfit(profile=profile, preset=arms, workcell=workcell, controllers=controllers)
     grip = None if profile.gripper_preset is None else gripper_preset(store=store, preset_id=profile.gripper_preset)
-    # The settings carry one tuning per arm, null past the arms the controller drives.
+    # The settings carry one tuning per arm the controller drives.
     for arm, arm_tuning in zip(workcell.robot.arms, settings["tuning"], strict=False):
         if arm_tuning is None:
             continue
@@ -284,16 +334,13 @@ def unused(made_with: list[TuningProfile], what: str) -> None:
 
 def remember_active(controller: str, profile_id: int) -> None:
     """Keeps `profile_id` as the profile `controller` is on, which the next robot up starts it on."""
-    store = load()
-    store.active[controller] = profile_id
-    save(store)
+    edit(change=lambda store: store.active.update({controller: profile_id}))
 
 
 def forget_active(controller: str) -> None:
     """A retune by hand leaves `controller` on no profile, so the next robot up starts it on the workcell's tuning."""
-    store = load()
-    if store.active.pop(controller, None) is not None:
-        save(store)
+    if controller in load().active:
+        edit(change=lambda store: store.active.pop(controller, None))
 
 
 def apply_kept(
@@ -303,7 +350,8 @@ def apply_kept(
     `workcell`. One that was deleted, no longer fits or the controller refuses is forgotten, the controller left on the
     workcell's tuning, so a stale profile never keeps the robot down."""
     store = load()
-    for controller, profile_id in list(store.active.items()):
+    forgotten: dict[str, int] = {}
+    for controller, profile_id in store.active.items():
         handle = handles.get(controller)
         if handle is None:
             continue
@@ -312,9 +360,16 @@ def apply_kept(
         if gone is None:
             hub.event(kind="settings", message=f"the {controller} controller starts on the {found.name} profile")
             continue
-        del store.active[controller]
-        save(store)
+        forgotten[controller] = profile_id
         hub.event(kind="settings", message=f"the {controller} controller starts on the workcell's tuning: its {gone}")
+
+    def forget(saved: TuningStore) -> None:
+        for controller, profile_id in forgotten.items():
+            if saved.active.get(controller) == profile_id:
+                del saved.active[controller]
+
+    if forgotten:
+        edit(change=forget)
 
 
 def _kept_gone(
@@ -330,10 +385,18 @@ def _kept_gone(
     found_arms = next((one for one in store.arm_presets if one.id == found.arm_preset), None)
     if found_arms is None:
         return f"{found.name} profile's arm preset was deleted"
-    reason = unfit(preset=found_arms, workcell=workcell)
+    # The robot holds the controller `handle` is, the one the profile is for.
+    controllers = [found.controller]
+    reason = unfit(preset=found_arms, workcell=workcell, controllers=controllers)
     if reason is not None:
         return f"{found.name} profile no longer fits: {reason}"
-    settings = applied(store=store, profile=found, settings=json.loads(handle.settings_json()), workcell=workcell)
+    settings = applied(
+        store=store,
+        profile=found,
+        settings=json.loads(handle.settings_json()),
+        workcell=workcell,
+        controllers=controllers,
+    )
     try:
         handle.configure_json(settings=json.dumps(settings))
     except (ValueError, RuntimeError) as refused:

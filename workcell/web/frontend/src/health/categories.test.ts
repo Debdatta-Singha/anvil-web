@@ -86,10 +86,12 @@ function arm(name: string, role: 'follower' | 'leader') {
   return { name, bus: 'follower_l', role, side: null, description: { family: 'openyam', version: 1, joints: [] } }
 }
 
-const workcell = (cameras: unknown[], leaders = false): WorkcellWire => ({
-  robot: { arms: [arm('arm', 'follower'), ...(leaders ? [arm('leader', 'leader')] : [])] },
-  cameras,
-})
+// As much of a workcell as the categories read.
+const workcell = (cameras: unknown[], leaders = false) =>
+  ({
+    robot: { arms: [arm('arm', 'follower'), ...(leaders ? [arm('leader', 'leader')] : [])] },
+    cameras,
+  }) as unknown as WorkcellWire
 
 function judged(changes: Partial<Glance>, input: Partial<HealthInput> = {}) {
   const all = categoriesOf({
@@ -98,6 +100,7 @@ function judged(changes: Partial<Glance>, input: Partial<HealthInput> = {}) {
     canDropsRising: false,
     cameraDropsRising: false,
     disconnected: false,
+    lostPct: 5,
     ...input,
   })
   return (id: CategoryId) => all.find((category) => category.id === id)
@@ -162,6 +165,17 @@ describe('the health categories', () => {
     expect(control?.problems.map((problem) => problem.detail)).toEqual(['left gripper: J8 (slave 0x08) did not answer'])
   })
 
+  it('raise an urgent Control problem while motor protection cannot judge a motor', () => {
+    const why = 'left joint_2: its drive has not said the temperature its windings cut out at'
+    const unwatched = [{ actuator: 1, arm: 'left', joint: 'joint_2', why: 'winding_cutoff_unknown' }]
+    const blind = { ...up, protection: { unwatched, unwatched_why: why } } as RobotStatus
+    const control = judged({ robot: blind })('control')
+    expect(control?.tone).toBe('bad')
+    expect(control?.problems.map((problem) => [problem.key, problem.urgent, problem.detail])).toEqual([
+      ['control:protection-unwatched', true, why],
+    ])
+  })
+
   it('warn on Control while the robot runs with joint limits off', () => {
     expect(judged({ robot: up })('control')?.tone).toBe('good')
     const unlimited = { ...up, position_limits: false } as RobotStatus
@@ -223,7 +237,7 @@ describe('the health categories', () => {
 describe('the header tiles', () => {
   const tilesWith = (changes: Partial<Glance>) => {
     const input = { glance: glance(changes), canDrops: null, canDropsRising: false, cameraDropsRising: false }
-    const tiles = tilesOf(input.glance, categoriesOf({ ...input, disconnected: false }))
+    const tiles = tilesOf(input.glance, categoriesOf({ ...input, disconnected: false, lostPct: 5 }))
     return (id: string) => tiles.find((tile) => tile.id === id)
   }
   const shares = (window: 'episode' | '10s', can_good_pct: number | null) => ({
@@ -239,6 +253,8 @@ describe('the header tiles', () => {
     expect(judged({ robot: up, shares: shares('10s', 93.6) })('can')?.problems.map((problem) => problem.text)).toEqual([
       "Only 93.6% of the drives' CAN frames got through over the last 10 s",
     ])
+    // The bar is the operator's: the same loss is within one set looser.
+    expect(judged({ robot: up, shares: shares('10s', 93.6) }, { lostPct: 10 })('can')?.problems).toEqual([])
     const slow = { ...up, achieved_hz: 300 } as RobotStatus
     expect(tilesWith({ robot: slow })('can')).toMatchObject({ value: '300 Hz', tone: 'bad' })
   })

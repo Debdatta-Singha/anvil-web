@@ -11,11 +11,13 @@ workcell = anvil.workcell.WorkcellConfig.OPENYAM_V1_SINGLE
 robot = workcell.robot
 
 # The shipped levels, and one more for the sake of the sim, where no motor heats and the arm lifts nothing: park once a
-# motor has carried a fiftieth of its torque full scale for half a second, which the arm's own weight is enough for.
+# motor has carried a fiftieth of its torque full scale for half a second, which the arm's own weight is enough for. A
+# level lets go once the motor is `clear_share` under it, so that band is narrowed to sit under this one.
 limits = anvil.control.ProtectionLimits()
 limits.torque.levels.append(
     anvil.control.TorqueLevel(share=0.02, for_s=0.5, action=anvil.control.ProtectionAction.PARK)
 )
+limits.torque.clear_share = 0.01
 
 with anvil.sim.World(robot=robot, scene="lift") as world:
     hw = anvil.hw.SimHw(world=world)
@@ -29,7 +31,7 @@ with anvil.sim.World(robot=robot, scene="lift") as world:
         handle.play(trajectory=robot.home_trajectory(from_q=runtime.latest().q), timeout_s=30.0)
 
         # The watch judges; it is shown the loop ten times a second, beside whatever else the program does.
-        watch = anvil.control.MotorWatch(robot=robot, limits=limits)
+        watch = anvil.control.MotorWatch(limits=limits)
         status = watch.look(snapshot=runtime.latest())
         deadline_s = time.monotonic() + 10.0
         while status.action is None and time.monotonic() < deadline_s:

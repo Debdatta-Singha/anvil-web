@@ -137,7 +137,7 @@ export function MotorInfo({
   const registers = (details?.registers ?? []) as RegisterReading[]
   const byName = new Map(registers.map((register) => [register.name, register.value]))
   const mode = byName.get('control_mode')
-  const unavailable = error instanceof ApiError && error.code === 'robot_running'
+  const unavailable = error instanceof ApiError && error.code === 'robot_up'
 
   return (
     <DialogContent

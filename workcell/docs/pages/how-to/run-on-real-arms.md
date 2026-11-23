@@ -34,7 +34,11 @@ when [`Report.ok`][anvil.hw.Report.ok] is true:
   Anvil firmware, a motor answers where the arm has none, an arm's drives say it is the other side. The line says
   what was found, where, and what to do.
 - **missing**: a drive, bus or camera did not answer. By default that holds the run up too. To run without it, check
-  with `strict=False` and enable with `hw.enable(require_enabled=False)`; the arm comes up without that part.
+  with `strict=False` and enable with `hw.enable(require_enabled=False)`; the arm comes up without that part. A drive
+  that did not enable is not driven, as each snapshot's [`driven`][anvil.control.Snapshot.driven] says, and a trajectory
+  of the rest plays without it. An arm none of whose drives answered is a **fail** either way: there is no arm to bring
+  up. A gripper's drive is never required: one that did not answer is a **warn**, and the arm comes up without its
+  gripper.
 - **warn**: worth reading, and does not hold the run up.
 
 It does not matter what the CAN links are called. [`buses`][anvil.hw.buses] finds each arm on the link its drives
@@ -60,7 +64,7 @@ ends, in a `finally` so an exception cannot skip it.
 at the row the homing starts from, the pose the arm's description gives a limp arm to settle in.
 
 To stop the arms in place instead, [`Runtime.freeze`][anvil.control.Runtime.freeze] holds each joint where it is, with
-torque on, until a controller is activated again.
+torque on, and refuses every activation until [`Runtime.release`][anvil.control.Runtime.release].
 
 ## 5. When a drive drops out
 
@@ -68,7 +72,9 @@ A drive that loses power or faults stops reading `Enabled`, and one that goes un
 `CommunicationLoss` instead. By default the loop drives on: every other drive keeps following its controller, and the
 dropped drive's actuator says what it reads in each snapshot's `status_names` and `status_faults`, so a gripper that
 browns out leaves both arms working and says so. Its joint's position is the last one it reported, and a controller
-goes on using it.
+goes on using it; the snapshot's [`measured`][anvil.control.Snapshot.measured] reads `False` for it, as it does for a
+drive that has not answered since the robot came up, whose position is a zero nothing measured. While any actuator
+reads so, [`play`][anvil.control.JointTrajectoryHandle.play] refuses to run a trajectory from it.
 
 To stop instead, enable with `hw.enable(stop_on_dropout=True)`. Then the loop faults on the tick that finds a dropped
 drive and writes nothing more: every drive still answering holds its last command, torque on. From then on, every

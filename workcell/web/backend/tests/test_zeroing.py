@@ -22,7 +22,7 @@ class _FakeAuto:
     def __init__(self) -> None:
         self.polls = 0
         self.ended: str | None = None
-        # What committing does to J1, as the library reports it.
+        # What committing does to joint 1, as the library reports it.
         self.j1 = {"outcome": "zeroed"}
         # Whether it let go of its bus, which nothing else can open until it does.
         self.closed = False
@@ -43,7 +43,7 @@ class _FakeAuto:
 
     def commit(self, kind: str) -> list[dict[str, Any]]:
         self.ended, self.kind = "commit", kind
-        return [{"motor": "J1", "outcome": self.j1}]
+        return [{"joint": "joint_1", "outcome": self.j1}]
 
     def hold(self) -> None:
         self.ended = "hold"
@@ -67,15 +67,15 @@ class _FakeBus:
         self,
         description: anvil.workcell.ArmDescription,
         side: str | None,  # noqa: ARG002  as the SDK's
-        motors: list[str] | None,
+        joints: list[str] | None,
     ) -> _FakeAuto:
-        _FakeBus.asked = {"variant": description.variant, "motors": motors}
+        _FakeBus.asked = {"variant": description.variant, "joints": joints}
         return self.run
 
     def stamp_version(self, description: anvil.workcell.ArmDescription) -> list[dict[str, Any]]:
         assert self.run.closed, "the run still held the bus the stamp opens"
         _FakeBus.stamped.append(description.variant)
-        return [{"motor": "J1", "outcome": "stamped", "from": 1}]
+        return [{"joint": "joint_1", "outcome": "stamped", "from": 1}]
 
 
 @pytest.fixture
@@ -113,7 +113,7 @@ def test_an_automatic_run_holds_the_robot_down_is_polled_once_started_and_gives_
     committed = client.post(f"{ZEROING}/commit")
     assert committed.status_code == 200, committed.text
     assert committed.json()["run"] is None
-    assert committed.json()["result"] == [{"motor": "J1", "outcome": {"outcome": "zeroed"}}]
+    assert committed.json()["result"] == [{"joint": "joint_1", "outcome": {"outcome": "zeroed"}}]
     assert _FakeBus.stamped == [], "a run against the saved build stamped the records"
     assert auto.ended == "commit"
     assert auto.kind == "working", "the page wrote the factory zero, which is the factory's alone"
@@ -175,11 +175,18 @@ def test_the_automatic_run_is_refused_on_a_unit_standing_tilted(client: TestClie
     assert auto.ended is None
 
 
+def test_an_arm_with_no_automatic_run_is_pointed_at_the_route_of_the_hand_sweep(client: TestClient) -> None:
+    """The library's own refusal, carried by its kind through the SDK: the route is the web layer's to name."""
+    refused = client.get(f"{ZEROING}/plan", params={"variant": "openarm/v1", "joints": ["joint_1"]})
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["message"].endswith('POST /zeroing {"run": "sweep"} (Hand sweep)')
+
+
 def test_a_mount_switch_zeroes_j1_alone_against_the_build_the_arm_becomes(client: TestClient, auto: _FakeAuto) -> None:
-    body = {"arm": _arm(client=client), "interface": "can0", "run": "auto", "motors": ["J1"], "version": 2}
+    body = {"arm": _arm(client=client), "interface": "can0", "run": "auto", "joints": ["joint_1"], "version": 2}
     begun = client.post(ZEROING, json=body)
     assert begun.status_code == 200, begun.text
-    assert _FakeBus.asked == {"variant": "openyam/v2", "motors": ["J1"]}
+    assert _FakeBus.asked == {"variant": "openyam/v2", "joints": ["joint_1"]}
     client.delete(ZEROING)
     assert auto.ended == "abort"
     assert _FakeBus.stamped == [], "a switch let go of stamped the records"
@@ -192,7 +199,7 @@ def test_a_mount_switch_stamps_the_records_as_it_commits_only_once_j1_is_zeroed(
     """Records stamped over a J1 left as it was would have detection read the new mount off an arm zeroed as the old
     one, a quarter turn off; stamped apart from the zero, an interrupted switch leaves the two disagreeing."""
     auto.j1 = j1
-    body = {"arm": _arm(client=client), "interface": "can0", "run": "auto", "motors": ["J1"], "version": 2}
+    body = {"arm": _arm(client=client), "interface": "can0", "run": "auto", "joints": ["joint_1"], "version": 2}
     assert client.post(ZEROING, json=body).status_code == 200
     committed = client.post(f"{ZEROING}/commit")
     assert committed.status_code == 200, committed.text
@@ -201,12 +208,19 @@ def test_a_mount_switch_stamps_the_records_as_it_commits_only_once_j1_is_zeroed(
 
 
 def test_the_workcell_saved_as_another_version_keeps_everything_else(client: TestClient) -> None:
+    """The grippers too, as changed: each is a unit of its own, the same on either build, a leader's handle among
+    them."""
+    leader_follower = anvil.workcell.WorkcellConfig.presets()["OPENYAM_V1_SINGLE_LEADER_FOLLOWER"]
+    leader_follower.robot.arms[0].description.gripper.kp = 0.2
+    leader_follower.save(path=config.WORKCELL_PATH)
     before = client.get("/api/v1/workcell").json()
     saved = client.put("/api/v1/workcell/version", json={"version": 2})
     assert saved.status_code == 200, saved.text
     after = client.get("/api/v1/workcell").json()
-    assert [arm["description"]["version"] for arm in after["robot"]["arms"]] == [2]
+    assert [arm["description"]["version"] for arm in after["robot"]["arms"]] == [2, 2]
     assert after["robot"]["arms"][0]["description"]["joints"][0]["limits_deg"] == [-150.0, 180.0]
+    grippers = [[arm["description"]["gripper"] for arm in wire["robot"]["arms"]] for wire in (before, after)]
+    assert grippers[1] == grippers[0]
     for wire in (before, after):
         for arm in wire["robot"]["arms"]:
             del arm["description"]

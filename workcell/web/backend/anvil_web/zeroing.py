@@ -15,12 +15,13 @@ import logging
 import math
 import threading
 import time
-from contextlib import ExitStack
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime
 from typing import Any
 
 import anvil.workcell
-from anvil.hw import DamiaoBus, DamiaoMotor, ZeroAuto, ZeroLimitSweep
+from anvil.hw import DamiaoBus, DamiaoMotor, NoAutoRunError, ZeroAuto, ZeroLimitSweep
 
 from . import config
 from .models import ApiError, ZeroingStatus
@@ -30,6 +31,21 @@ logger = logging.getLogger(__name__)
 
 # How often a hand sweep is read for the page.
 SWEEP_POLL_S = 0.1
+
+
+@contextmanager
+def api_words() -> Iterator[None]:
+    """Says the library's zeroing refusals in the API's words: a link the host lacks as unreachable rather than a
+    route not found, and the sweep a refused automatic run points to as the route that runs it."""
+    try:
+        yield
+    except anvil.NotFoundError as error:
+        raise ApiError(status_code=503, code="unreachable", message=str(error)) from error
+    except NoAutoRunError as error:
+        message = f'{error}: POST /zeroing {{"run": "sweep"}} (Hand sweep)'
+        raise ApiError(status_code=422, code="refused", message=message) from error
+    except anvil.InvalidArgumentError as error:
+        raise ApiError(status_code=422, code="refused", message=str(error)) from error
 
 
 def _arm(workcell: anvil.workcell.WorkcellConfig, name: str) -> tuple[int, anvil.workcell.ArmConfig]:
@@ -70,28 +86,31 @@ def zero_in_place(
     robot: Robot, workcell: anvil.workcell.WorkcellConfig, arm: str, interface: str | None, kind: str
 ) -> Any:  # noqa: ANN401  the library's own report
     """Gives every joint of `arm` that answers where its description puts it the zero `kind` names, `working` where it
-    stands or `restore` back to its factory zero, and saves it."""
-    with robot.held_down(doing=f"the {arm} arm is being zeroed"):
+    stands or `restore` back to its factory zero, and saves it; refused when no joint answers."""
+    with robot.held_down(doing=f"the {arm} arm is being zeroed"), api_words():
         index, arm_config = _arm(workcell=workcell, name=arm)
-        bus = DamiaoBus(interface=_interface(workcell=workcell, index=index, interface=interface))
-        binding = bus.bind(description=arm_config.description)
-        if binding["stopped_by"] is not None:
-            message = f"{bus.interface} stopped accepting frames: {binding['stopped_by']}"
-            raise ApiError(status_code=422, code="refused", message=message)
-        outcomes = []
-        for joint in binding["joints"]:
-            if joint["answered"] != joint["master"]:
-                outcomes.append({"motor": joint["motor"], "outcome": "unanswered", "answered": joint["answered"]})
-                continue
-            motor = DamiaoMotor(slave_id=joint["slave"], master_id=joint["master"])
-            outcomes.append({"motor": joint["motor"], **bus.zero(motor=motor, kind=kind)})
-        return outcomes
+        with DamiaoBus(interface=_interface(workcell=workcell, index=index, interface=interface)) as bus:
+            binding = bus.bind(description=arm_config.description)
+            if binding["stopped_by"] is not None:
+                message = f"{bus.interface} stopped accepting frames: {binding['stopped_by']}"
+                raise ApiError(status_code=422, code="refused", message=message)
+            if all(joint["answered"] != joint["master"] for joint in binding["joints"]):
+                message = f"nothing answers on {bus.interface}; check the {arm} arm is powered"
+                raise ApiError(status_code=422, code="refused", message=message)
+            outcomes = []
+            for joint in binding["joints"]:
+                if joint["answered"] != joint["master"]:
+                    outcomes.append({"joint": joint["joint"], "outcome": "unanswered", "answered": joint["answered"]})
+                    continue
+                motor = DamiaoMotor(slave_id=joint["slave"], master_id=joint["master"])
+                outcomes.append({"joint": joint["joint"], **bus.zero(motor=motor, kind=kind)})
+            return outcomes
 
 
 def _zeroed_j1(result: list[dict[str, Any]]) -> bool:
-    """Whether a commit's report zeroed J1: an automatic run reports it under `outcome`, a sweep under `zeroed`."""
+    """Whether a commit's report zeroed joint 1: an automatic run reports it under `outcome`, a sweep under `zeroed`."""
     return any(
-        entry["motor"] == "J1" and (entry.get("outcome") or entry.get("zeroed") or {}).get("outcome") == "zeroed"
+        entry["joint"] == "joint_1" and (entry.get("outcome") or entry.get("zeroed") or {}).get("outcome") == "zeroed"
         for entry in result
     )
 
@@ -142,7 +161,7 @@ class Zeroing:
         arm: str,
         interface: str | None,
         run: str,
-        motors: list[str] | None,
+        joints: list[str] | None,
         allow_missing: bool,
         version: int | None = None,
     ) -> None:
@@ -151,7 +170,9 @@ class Zeroing:
         stamps it into the arm's records when the run commits."""
         with self._lock:
             if self._run is not None:
-                message = f"a {self.status().run} of {self._arm} is under way; finish or abort it first"
+                message = (
+                    f"a {self.status().run} of {self._arm} is under way; POST /zeroing/commit or DELETE /zeroing first"
+                )
                 raise ApiError(status_code=409, code="busy", message=message)
             if run == "auto":
                 _refuse_tilted(workcell=workcell)
@@ -164,17 +185,18 @@ class Zeroing:
                 )
             )
             try:
-                index, arm_config = _arm(workcell=workcell, name=arm)
-                link = _interface(workcell=workcell, index=index, interface=interface)
-                bus = DamiaoBus(interface=link)
-                side = None if arm_config.side is None else str(arm_config.side)
-                description = _description(arm_config=arm_config, version=version)
-                if run == "sweep":
-                    self._run = bus.zero_limit_sweep(
-                        description=description, allow_missing=allow_missing, side=side, motors=motors
-                    )
-                else:
-                    self._run = bus.zero_auto(description=description, side=side, motors=motors)
+                with api_words():
+                    index, arm_config = _arm(workcell=workcell, name=arm)
+                    link = _interface(workcell=workcell, index=index, interface=interface)
+                    bus = DamiaoBus(interface=link)
+                    side = None if arm_config.side is None else str(arm_config.side)
+                    description = _description(arm_config=arm_config, version=version)
+                    if run == "sweep":
+                        self._run = bus.zero_limit_sweep(
+                            description=description, allow_missing=allow_missing, side=side, joints=joints
+                        )
+                    else:
+                        self._run = bus.zero_auto(description=description, side=side, joints=joints)
             except BaseException:
                 held.close()
                 raise
@@ -200,19 +222,19 @@ class Zeroing:
         with self._lock:
             self._auto().hold()
 
-    def commit(self, motor: str | None) -> None:
+    def commit(self, joint: str | None) -> None:
         """Zeroes what is ready: one joint of a sweep that carries on, else the whole run, which ends with every motor
-        disabled and lets the robot come up again. A run against another version that zeroed J1 stamps that version into
-        the arm's records before letting the robot up; one that did not zero J1 stamps nothing."""
+        disabled and lets the robot come up again. A run against another version that zeroed joint 1 stamps that version
+        into the arm's records before letting the robot up; one that did not zero joint 1 stamps nothing."""
         with self._lock:
             run = self._run
             if run is None:
                 raise ApiError(status_code=409, code="no_run", message="nothing is being zeroed")
-            if motor is not None:
+            if joint is not None:
                 if not isinstance(run, ZeroLimitSweep):
                     message = "only a sweep zeroes one joint at a time; commit the automatic run whole"
                     raise ApiError(status_code=422, code="refused", message=message)
-                self._result = [run.commit_joint(motor=motor, kind="working")]
+                self._result = [run.commit_joint(joint=joint, kind="working")]
                 return
             self._poll_off()
             self._result = run.commit(kind="working")
@@ -224,14 +246,16 @@ class Zeroing:
             finally:
                 self._end()
 
-    def abort(self) -> None:
-        """Lets the arm go wherever it is, every motor disabled, zeroing nothing. The automatic run's arm falls."""
+    def abort(self) -> bool:
+        """Lets the arm go wherever it is, every motor disabled, zeroing nothing. The automatic run's arm falls. `False`
+        with no run to let go of."""
         with self._lock:
             if self._run is None:
-                return
+                return False
             self._poll_off()
             self._run.abort()
             self._end()
+        return True
 
     def close(self) -> None:
         """As the backend shuts down: an automatic run that has started is held where the arm stands and left so, its

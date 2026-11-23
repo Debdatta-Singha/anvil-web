@@ -124,7 +124,7 @@ export function camerasOf(picks: CameraPick[], modeOf: (device: string) => Schem
       role: pick.role,
       link: pick.link,
       lens: pick.lens,
-      ...(pick.controls === undefined ? {} : { controls: pick.controls }),
+      controls: pick.controls ?? {},
     }))
 }
 

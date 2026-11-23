@@ -23,6 +23,7 @@ import anvil.workcell
 
 from . import config
 from .models import ApiError, CameraStatus
+from .sim import Sim
 
 # How long a reader waits for a frame before asking again, or before a single frame is called missing.
 FRAME_TIMEOUT_S = 1.0
@@ -46,6 +47,10 @@ class Cameras:
         # Whether they are the robot's links rendered in the sim's world rather than the devices.
         self._in_sim = in_sim
         self._lock = threading.Lock()
+        # Taken across closing cameras and opening them, before `_lock` and never by a reader: a device is free only
+        # once closed, so what replaces it waits for that, and one whose sim stopped answering holds up no route but
+        # another open or close.
+        self._turnover = threading.Lock()
         # The cameras open, whether or not each still delivers: what a viewer or a recording reads.
         self.cameras: dict[str, anvil.camera.Camera] | None = None
         # What opened each open camera, one per camera since each opens alone, with the config it was opened from.
@@ -77,18 +82,22 @@ class Cameras:
             self._holders -= 1
             self._close_later()
 
-    def hold_for_episode(self) -> dict[str, anvil.camera.Camera] | None:
+    def hold_for_episode(self) -> tuple[dict[str, anvil.camera.Camera] | None, dict[str, str]]:
         """Holds the cameras open for an episode and hands over the ones open, which stay as they are until
-        `release_episode`."""
+        `release_episode`, and why each the workcell states that did not open did not, by name."""
         self.hold()
         self.open()
         with self._lock:
             self._recording = True
-            return self.cameras
+            return self.cameras, {name: reason for name, (_, reason) in self._unopened.items()}
 
     def release_episode(self) -> None:
+        """Lets go of the episode's hold; a camera change saved while it read them applies now."""
         with self._lock:
             self._recording = False
+        # The episode is over whether or not they open again, as when the sim is gone; the next open says why.
+        with contextlib.suppress(anvil.Error):
+            self.follow()
         self.release()
 
     def _close_later(self) -> None:
@@ -104,13 +113,15 @@ class Cameras:
         self._linger.start()
 
     def _close_unheld(self) -> None:
-        with self._lock:
-            # A timer that fired as it was replaced waits here for the lock, and is no longer the one to close them.
-            if threading.current_thread() is not self._linger:
-                return
-            self._linger = None
-            if self._holders == 0:
-                self._close()
+        with self._turnover:
+            with self._lock:
+                # A timer that fired as it was replaced waits here for the lock, and is no longer the one to close them.
+                if threading.current_thread() is not self._linger or self._holders > 0:
+                    return
+                self._linger = None
+                closing = [opened for opened, _ in self._opened.values()]
+                self._opened, self._unopened, self._rates, self.cameras = {}, {}, {}, None
+            _close(closing=closing)
 
     def open(self) -> list[CameraStatus]:
         """Opens every camera the workcell states that is not open already, from its robot stood in the sim when the
@@ -119,42 +130,65 @@ class Cameras:
         or that the workcell now states otherwise, is opened again, and one it no longer states is closed, so asking
         again is how a camera plugged in late, or back in, is picked up. While an episode reads them, nothing changes.
         Opened with nobody holding them, they close `LINGER_S` later."""
+        self._open()
         with self._lock:
-            self._open()
             self._close_later()
         return self.status()
 
     def follow(self) -> None:
         """Opens the open cameras again from where they come from now, the sim's world or the devices, so none is left
         rendering a world being closed; none is opened while none is open."""
-        with self._lock:
-            if self.cameras is not None:
-                self._open()
+        if self.cameras is not None:
+            self._open()
 
     def _open(self) -> None:
-        """`open`, holding the lock."""
-        if self._recording:
-            return
-        workcell, sim = self._workcell(), config.SIM_WORLD if self._in_sim() else None
-        standing = None if sim is None else workcell.robot.to_json()
-        wanted = {camera.name: camera for camera in workcell.cameras}
-        going = [
-            name
-            for name, (opened, camera_config) in self._opened.items()
-            if wanted.get(name) != camera_config or opened[name].error() is not None or standing != self._standing
-        ]
-        # Out of what readers find before it is closed, so none takes a reader of a camera being closed.
-        self.cameras = {name: camera for name, camera in (self.cameras or {}).items() if name not in going}
-        for name in going:
-            opened, _ = self._opened.pop(name)
-            self._rates.pop(name, None)
-            opened.close()
-        self._standing = standing
+        """`open`. What goes is closed outside the lock, since one whose sim stopped answering takes as long to close as
+        the sim takes to answer, and before what replaces it opens, since a device is free only once closed: the
+        turnover lock keeps another open or close from coming between."""
+        with self._turnover:
+            workcell, sim = self._workcell(), config.SIM_WORLD if self._in_sim() else None
+            standing = None if sim is None else workcell.robot.to_json()
+            wanted = {camera.name: camera for camera in workcell.cameras}
+            with self._lock:
+                if self._recording:
+                    return
+                going = [
+                    name
+                    for name, (opened, camera_config) in self._opened.items()
+                    if wanted.get(name) != camera_config
+                    or opened[name].error() is not None
+                    or standing != self._standing
+                ]
+                # Out of what readers find before it is closed, so none takes a reader of a camera being closed.
+                self.cameras = {name: camera for name, camera in (self.cameras or {}).items() if name not in going}
+                closing = [self._opened.pop(name)[0] for name in going]
+                for name in going:
+                    self._rates.pop(name, None)
+                self._standing = standing
+            _close(closing=closing)
+            with self._lock:
+                if not self._recording:
+                    self._open_missing(workcell=workcell, sim=sim, wanted=wanted)
+
+    def _open_missing(
+        self,
+        workcell: anvil.workcell.WorkcellConfig,
+        sim: Sim | None,
+        wanted: dict[str, anvil.workcell.CameraConfig],
+    ) -> None:
+        """Opens each camera `wanted` that is not open, holding the lock."""
         missing = [camera for name, camera in wanted.items() if name not in self._opened]
         unopened: dict[str, tuple[anvil.workcell.CameraConfig, str]] = {}
         if missing:
-            # Stood only for a camera to render it: a world takes most of a second to start.
-            world = None if sim is None else sim.world(robot=workcell.robot)
+            try:
+                # Stood only for a camera to render it: a world takes most of a second to start.
+                world = None if sim is None else sim.world(robot=workcell.robot)
+            except anvil.Error as error:
+                self._unopened = {
+                    camera.name: (camera, f"the sim's world did not set up: {error}") for camera in missing
+                }
+                self.cameras = {name: opened[name] for name, (opened, _) in self._opened.items()}
+                raise
             # All at once: each waits for its first frame, about a second for a UVC camera.
             with ThreadPoolExecutor(max_workers=len(missing)) as pool:
                 opened_alone = list(
@@ -180,11 +214,6 @@ class Cameras:
         self._unopened = unopened
         self._opened = {name: self._opened[name] for name in wanted if name in self._opened}
         self.cameras = {name: opened[name] for name, (opened, _) in self._opened.items()}
-
-    def _close(self) -> None:
-        opened, self._opened, self._unopened, self._rates, self.cameras = self._opened, {}, {}, {}, None
-        for cameras, _ in opened.values():
-            cameras.close()
 
     def status(self) -> list[CameraStatus]:
         """Every camera the last open was asked for: each open one, delivering or with why it stopped, and each that
@@ -224,13 +253,16 @@ class Cameras:
         return counted
 
     def frame(self, name: str) -> bytes:
-        """The camera `name`'s next frame, as its JPEG, opening the cameras for it when none holds them."""
+        """The camera `name`'s next frame, as its JPEG, opening it when it is not open or has stopped. Its newest is
+        taken while no older than `FRAME_TIMEOUT_S`, else the next it sends."""
         self.hold()
         try:
-            if self.cameras is None:
+            if _stopped(camera=(self.cameras or {}).get(name)):
                 self.open()
             with self.camera(name=name).reader() as reader:
                 frame = reader.frame(timeout_s=FRAME_TIMEOUT_S)
+                if frame is not None and time.monotonic_ns() - frame.stamps.published_ns > FRAME_TIMEOUT_S * 1e9:
+                    frame = reader.frame(timeout_s=FRAME_TIMEOUT_S)
         finally:
             self.release()
         if frame is None:
@@ -276,9 +308,25 @@ class Cameras:
         if cameras is None:
             raise ApiError(status_code=409, code="no_cameras", message="no cameras are open; open them first")
         if name not in cameras:
+            if (unopened := self._unopened.get(name)) is not None:
+                message = f"the {name} camera did not open: {unopened[1]}"
+                raise ApiError(status_code=503, code="camera_not_open", message=message)
             message = f"no {name} camera is open; the open ones are {', '.join(cameras) or 'none'}"
-            raise ApiError(status_code=404, code="no_cameras", message=message)
+            raise ApiError(status_code=404, code="not_found", message=message)
         return cameras[name]
+
+
+def _close(closing: list[anvil.camera.Cameras]) -> None:
+    for cameras in closing:
+        cameras.close()
+
+
+def _stopped(camera: anvil.camera.Camera | None) -> bool:
+    """Whether `camera` is none, or has stopped or been closed, as one is on another thread as it is read."""
+    try:
+        return camera is None or camera.error() is not None
+    except RuntimeError:
+        return True
 
 
 def _open_alone(

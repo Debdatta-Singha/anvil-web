@@ -461,7 +461,7 @@ function BoxEditor({
   const { glance, joints, urdf, preferences } = useHealth()
   const [mode, setMode] = useState<EditMode>('translate')
   const labels = useArmLabels(glance.saved, glance.motors)
-  const { keepOut } = useKeepOut(collisions.boxes, glance.robot)
+  const { keepOut } = useKeepOut(collisions, glance.robot)
   return (
     <div className="flex flex-col gap-2">
       <div className="relative h-[28rem] overflow-hidden rounded-md bg-[#f7f7f5]">

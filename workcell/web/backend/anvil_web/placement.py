@@ -7,7 +7,7 @@ import zipfile
 import anvil.recorder
 import anvil.workcell
 
-from .models import ApiError, ArmFingers, NearestPair, PlacedMount, Placement, PlacementChange
+from .models import ApiError, ArmFingers, MountChange, NearestPair, PlacedMount, Placement, PlacementChange
 
 # What the exported zip's top directory and the URDF in it are called.
 EXPORT_DIR = "anvil-workcell"
@@ -43,6 +43,17 @@ def placement(workcell: anvil.workcell.WorkcellConfig) -> Placement:
     )
 
 
+def _moved(mount: anvil.workcell.Mount, change: MountChange) -> anvil.workcell.Mount:
+    """`mount` with what `change` states of it, the rest as it was."""
+    return anvil.workcell.Mount(
+        prefix=mount.prefix,
+        xyz_m=mount.xyz_m if change.xyz_m is None else change.xyz_m,
+        yaw_rad=mount.yaw_rad if change.yaw_rad is None else change.yaw_rad,
+        roll_rad=mount.roll_rad if change.roll_rad is None else change.roll_rad,
+        pitch_rad=mount.pitch_rad if change.pitch_rad is None else change.pitch_rad,
+    )
+
+
 def placed(workcell: anvil.workcell.WorkcellConfig, change: PlacementChange) -> anvil.workcell.WorkcellConfig:
     """`workcell` with each mount `change` names moved and each arm it names carrying the finger set it names; a 422
     naming what it has for a mount or an arm it has none of, or a set the arm's gripper does not take."""
@@ -54,15 +65,7 @@ def placed(workcell: anvil.workcell.WorkcellConfig, change: PlacementChange) -> 
         message = f"the workcell has no mount {', '.join(map(repr, sorted(unknown)))}; its mounts are {prefixes}"
         raise ApiError(status_code=422, code="refused", message=message)
     robot_config.mounts = [
-        anvil.workcell.Mount(
-            prefix=mount.prefix,
-            xyz_m=moved[mount.prefix].xyz_m,
-            yaw_rad=moved[mount.prefix].yaw_rad,
-            roll_rad=moved[mount.prefix].roll_rad,
-            pitch_rad=moved[mount.prefix].pitch_rad,
-        )
-        if mount.prefix in moved
-        else mount
+        mount if mount.prefix not in moved else _moved(mount=mount, change=moved[mount.prefix])
         for mount in robot_config.mounts
     ]
     for arm_name, set_name in change.fingers.items():

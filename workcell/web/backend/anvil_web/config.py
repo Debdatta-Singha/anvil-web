@@ -1,5 +1,6 @@
 """Where the backend keeps what it saves, and its own preferences: what the operator last chose, not the SDK's."""
 
+import functools
 import importlib.metadata
 import json
 import logging
@@ -22,7 +23,7 @@ from pydantic import (
     model_serializer,
 )
 
-from .port import DEFAULT_PORT, PREFERENCES
+from .port import DEFAULT_PORT, MAX_PORT, MIN_PORT, PREFERENCES
 from .sim import Sim
 
 logger = logging.getLogger(__name__)
@@ -58,6 +59,14 @@ DEFAULT_PROJECTS_ROOT = ANVIL_ROOT / "projects"
 DEFAULT_GAIN_SLEW_S = 1.0
 MIN_GAIN_SLEW_S = 0.1
 MAX_GAIN_SLEW_S = 10.0
+# How far from the controller a kept Quest pivot may sit, either way, in meters: quest-teleop's `PIVOT_MAX_M` as it was
+# when version 3 began, which `_pivot_near_the_wrist` brings an older file's into.
+PIVOT_MAX_M = 0.5
+# The slowest a teleop driver sends its command: a controller holds a command older than 100 ms stale, so a slower one
+# would go stale between every two and the arms stutter.
+MIN_COMMAND_HZ = 10.0
+# The share of frames lost, percent, past which the header's health and an episode's data are called lossy.
+DEFAULT_LOST_PCT = 5.0
 # How near two of the robot's links may come while closing before the collision stop holds the arms: the library's own,
 # and up to a hand's width.
 DEFAULT_COLLISION_MARGIN_M = anvil.control.CollisionStop.DEFAULT_MARGIN_M
@@ -152,10 +161,13 @@ class CollisionRule(BaseModel, extra="forbid", json_schema_extra={"required": ["
     @model_serializer(mode="wrap")
     def _margin_left_out_at_its_default(self, handler: SerializerFunctionWrapHandler, info: SerializationInfo):  # noqa: ANN202  pydantic takes a return type as the rule's JSON schema
         """Leaves the margin out with the other defaults where it is its action's, which pydantic cannot see of a
-        default that hangs on the action, so a later release's default reaches it."""
+        default that hangs on the action, so a later release's default reaches it; and always states the action, whose
+        default differs between the rules that hold one, so a rule never reads back as another's."""
         dumped = handler(self)
-        if info.exclude_defaults and self.margin_m == default_margin_m(action=self.action):
-            dumped.pop("margin_m", None)
+        if info.exclude_defaults:
+            dumped["action"] = self.action.value if info.mode == "json" else self.action
+            if self.margin_m == default_margin_m(action=self.action):
+                dumped.pop("margin_m", None)
         return dumped
 
 
@@ -314,7 +326,8 @@ class Preferences(BaseModel, extra="forbid"):
     what it tints each link by, whether it draws the pose the arms are told to go to, a flash on each joint a guard or a
     limit clamps, each gripper's trail and which cameras' views with their live images, which coordinate frames the 3D
     views draw, and whether Inspect draws an episode's arms in 3D; whether the cameras' images are shown only on the
-    box's own screen, which only that screen changes; and what the header's health counts the frames lost over."""
+    box's own screen, which only that screen changes; what the header's health counts the frames lost over and the
+    share lost past which it warns; and the share of an episode's data lost past which the episode is marked lossy."""
 
     driver: str | None = None
     options: dict[str, Any] = {}
@@ -325,9 +338,8 @@ class Preferences(BaseModel, extra="forbid"):
     sim: bool = False
     # The scene the sim stands the robot in, one of `sim.offered_scenes()`, from the next Activate; none is its stand's.
     sim_scene: str | None = None
-    # Where `anvil-web serve` listens without a `--port`, which only `PUT /system/port` changes, restarting onto it: not
-    # one a user cannot bind, as one under 1024 is.
-    port: int = Field(default=DEFAULT_PORT, ge=1024, le=65535)
+    # Where `anvil-web serve` listens without a `--port`, which only `PUT /system/port` changes, restarting onto it.
+    port: int = Field(default=DEFAULT_PORT, ge=MIN_PORT, le=MAX_PORT)
     # Factories, so the OpenAPI schema does not carry the home of whoever generated it.
     episodes_root: Path = Field(default_factory=lambda: DEFAULT_EPISODES_ROOT)
     lerobot_exports_root: Path = Field(default_factory=lambda: DEFAULT_LEROBOT_EXPORTS_ROOT)
@@ -346,7 +358,9 @@ class Preferences(BaseModel, extra="forbid"):
     # The fields of the SDK's motor protection limits an operator set, laid over the shipped ones as a robot comes up,
     # and at once for one that is up; none is the shipped ones.
     motor_protection: dict[str, Any] | None = None
-    strict_start: bool = False
+    # Whether Activate waits for every drive but the grippers', every CAN interface and every camera to answer, rather
+    # than bringing the robot up without what did not.
+    strict_start: bool = True
     position_limits: bool = True
     # A link of one arm and one of another arm, or of the torso the arms stand on.
     self_collision: CollisionRule = CollisionRule()
@@ -377,6 +391,11 @@ class Preferences(BaseModel, extra="forbid"):
     view_frames: ViewFrames = ViewFrames()
     cameras_on_box_only: bool = False
     health_window: HealthWindow = HealthWindow.EPISODE
+    # The share of frames lost over the health window past which the header's CAN tile turns red and its camera tile
+    # yellow, percent.
+    health_lost_pct: float = Field(default=DEFAULT_LOST_PCT, ge=0, le=100)
+    # The share of an episode's joint or image data lost past which its dot turns from amber to red, percent.
+    episode_lost_pct: float = Field(default=DEFAULT_LOST_PCT, ge=0, le=100)
 
 
 class LinkRules(NamedTuple):
@@ -500,7 +519,75 @@ def _axis_locks_as_a_setting(saved: dict[str, Any]) -> dict[str, Any]:
     return saved
 
 
-STEPS: tuple[Callable[[dict[str, Any]], dict[str, Any]], ...] = (_axis_locks_as_a_setting,)
+def _pivot_near_the_wrist(saved: dict[str, Any]) -> dict[str, Any]:
+    """A Quest configuration's `pivot_m` is held to within 0.5 m of the controller, and one kept further out, which
+    swung the target past every arm and failed the robot on the first turn of the hand, reads as that bound on its side,
+    so the rest of the configuration still reads."""
+    for kept in saved.get("quest_configs", {}).values():
+        if isinstance(pivot_m := kept.get("pivot_m"), int | float):
+            kept["pivot_m"] = max(-PIVOT_MAX_M, min(pivot_m, PIVOT_MAX_M))
+    return saved
+
+
+def _refused_values_dropped(saved: dict[str, Any]) -> dict[str, Any]:
+    """The Quest configurations and the motor protection limits are checked closer, so of each one kept, a field whose
+    value a check now refuses is dropped, its shipped value holding: a protection level a motor at room temperature
+    would trip, say, or a Quest haptic burst that buzzes on for minutes. A teleop driver's chosen `command_hz` under
+    `MIN_COMMAND_HZ` is dropped the same way, its driver's default holding."""
+    quest_configs = saved.get("quest_configs", {})
+    for family, kept in quest_configs.items():
+        try:
+            shipped = json.loads(anvil.apps.QuestConfig.shipped(family=family).to_json())
+        except anvil.Error:
+            continue
+        quest_configs[family] = _readable(kept=kept, check=functools.partial(_quest_config_checked, shipped=shipped))
+    options = saved.get("options", {})
+    if isinstance(options.get("command_hz"), int | float) and options["command_hz"] < MIN_COMMAND_HZ:
+        del options["command_hz"]
+    if saved.get("motor_protection"):
+        saved["motor_protection"] = (
+            _readable(
+                kept=saved["motor_protection"],
+                check=lambda fields: anvil.control.ProtectionLimits.from_json(wire=json.dumps(fields)),
+            )
+            or None
+        )
+    return saved
+
+
+def _quest_config_checked(fields: dict[str, Any], shipped: dict[str, Any]) -> None:
+    anvil.apps.QuestConfig.from_saved(wire=json.dumps(shipped | fields)).validate()
+
+
+def _readable(kept: dict[str, Any], check: Callable[[dict[str, Any]], object]) -> dict[str, Any]:
+    """`kept` less the fields `check` refuses, dropped one at a time, each the first whose absence lets the rest read,
+    then, where no one field is to blame, each that does not read alone; none of it when that leaves nothing to drop."""
+
+    def reads(fields: dict[str, Any]) -> bool:
+        try:
+            check(fields)
+        except (anvil.Error, ValueError, TypeError):
+            return False
+        return True
+
+    fields = dict(kept)
+    while fields and not reads(fields=fields):
+        without = ({name: value for name, value in fields.items() if name != dropped} for dropped in fields)
+        if (rest := next((rest for rest in without if reads(fields=rest)), None)) is not None:
+            fields = rest
+            continue
+        alone = {name: value for name, value in fields.items() if reads(fields={name: value})}
+        fields = alone if len(alone) < len(fields) else {}
+    return fields
+
+
+def _checked_closer(saved: dict[str, Any]) -> dict[str, Any]:
+    """Version 2 to 3: a Quest pivot kept too far out reads as the bound, then whatever a closer check refuses is
+    dropped."""
+    return _refused_values_dropped(saved=_pivot_near_the_wrist(saved=saved))
+
+
+STEPS: tuple[Callable[[dict[str, Any]], dict[str, Any]], ...] = (_axis_locks_as_a_setting, _checked_closer)
 # The version of the preferences' format, saved beside them.
 PREFERENCES_VERSION = len(STEPS) + 1
 

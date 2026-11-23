@@ -14,7 +14,6 @@ import {
   loadProfiles,
   profilesOf,
   type ArmPreset,
-  type ControllerSettings,
   type GripperPreset,
   type TuningProfile,
 } from '@/api/tuning'
@@ -53,7 +52,8 @@ export function Profiles({
   live: boolean
   /** Why nothing may be switched or saved right now, `null` when it may: edits not yet applied, a call under way. */
   blocked: string | null
-  onApplied: (settings: ControllerSettings) => void
+  /** A profile was switched to: what the controller runs, if the robot is up, is to be read again. */
+  onApplied: () => void
 }) {
   const loaded = useLoaded(loadProfiles)
   const { reload } = loaded
@@ -84,11 +84,10 @@ export function Profiles({
     })
   const switchTo = (profile: TuningProfile) =>
     run(`switch ${profile.id}`, async () => {
-      const settings = await call(
+      await call(
         client.POST('/api/v1/tuning/profiles/{profile_id}/apply', { params: { path: { profile_id: profile.id } } })
       )
-      // With the robot down nothing runs: the profile is kept for the next Activate.
-      if (settings !== null) onApplied(settings as ControllerSettings)
+      onApplied()
     })
   const patchProfile = (
     profile: TuningProfile,
@@ -228,7 +227,7 @@ export function Profiles({
               name={preset.name}
               tag={gripperLabel(preset.gripper)}
               line={gripperPresetLine(preset)}
-              unfit={preset.fits ? null : `No arm here carries the ${gripperLabel(preset.gripper)}`}
+              unfit={preset.fits !== false ? null : `No arm here carries the ${gripperLabel(preset.gripper)}`}
               usedBy={preset.profiles.map(nameOf)}
               busy={busy}
               runningWhy={runningWhy}
@@ -331,7 +330,7 @@ function ProfileRow({
             {gripperPresets.map((preset) => (
               <option key={preset.id} value={preset.id}>
                 {preset.name}
-                {preset.fits ? '' : ' (not for this robot)'}
+                {preset.fits !== false ? '' : ' (not for this robot)'}
               </option>
             ))}
           </select>
@@ -694,7 +693,7 @@ function NewProfile({
   onMade: () => void
 }) {
   const fittingArms = armPresets.filter((preset) => preset.unfit === null)
-  const fittingGrippers = gripperPresets.filter((preset) => preset.fits)
+  const fittingGrippers = gripperPresets.filter((preset) => preset.fits !== false)
   const [name, setName] = useState('')
   const [arm, setArm] = useState<number | null>(active?.arm_preset ?? fittingArms[0]?.id ?? null)
   const [gripper, setGripper] = useState<number | null>(active?.gripper_preset ?? fittingGrippers[0]?.id ?? null)

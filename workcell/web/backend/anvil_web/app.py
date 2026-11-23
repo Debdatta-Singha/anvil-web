@@ -4,11 +4,14 @@ Every route is a plain `def`, which FastAPI runs on its threadpool, so the event
 """
 
 import asyncio
+import errno
 import functools
 import hashlib
 import importlib.metadata
+import itertools
 import json
 import logging
+import math
 import mimetypes
 import os
 import platform
@@ -17,7 +20,8 @@ import socket
 import threading
 import time
 from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
+from http import HTTPStatus
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import quote
@@ -26,18 +30,23 @@ import anvil
 import anvil.apps
 import anvil.control
 import anvil.hw
+import anvil.kinematics
 import anvil.recorder
 import anvil.sim
 import anvil.workcell
 from anvil._telemetry import track
 from anvil.apps import QUEST_BUTTONS
 from anvil.camera import CameraControl, Mode, VideoDevice
-from fastapi import APIRouter, Body, FastAPI, Query, Request, Response, WebSocket
+from fastapi import APIRouter, Body, FastAPI, HTTPException, Query, Request, Response, WebSocket
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.routing import APIRoute
 from fastapi.staticfiles import StaticFiles
 from packaging.version import Version
 from pydantic import ValidationError
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.routing import Match, Route
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from . import (
     agent_mcp,
@@ -53,12 +62,14 @@ from . import (
     logs,
     motors,
     network,
+    origin,
     placement,
     policy,
     projects,
     protection,
     reach,
     recorder,
+    sdk_schemas,
     service,
     sim_view,
     software,
@@ -78,11 +89,12 @@ from .headset import Headset
 from .lerobot import Exporter
 from .live import Live
 from .models import (
-    Activate,
+    NOT_UP,
     AnnotationPresetEdit,
     ApiError,
     ArmPresetCreate,
     ArmPresetPatch,
+    ArmPresetView,
     BetaRelease,
     BurnInStart,
     BurnInStatus,
@@ -90,6 +102,7 @@ from .models import (
     CameraStatus,
     CollisionBox,
     Collisions,
+    ControllerChoice,
     ControllerStatus,
     Dataset,
     DatasetExportStart,
@@ -107,15 +120,16 @@ from .models import (
     EpisodeInspection,
     EpisodeOutcome,
     ErrorBody,
+    ErrorCode,
     Event,
     FaultReplay,
-    ForceFeedback,
     GloveModeChange,
     GloveSide,
     GlovesStatus,
     GoodShares,
     GripperPresetCreate,
     GripperPresetPatch,
+    GripperPresetView,
     HardwareReport,
     HeadsetStatus,
     Homing,
@@ -156,6 +170,8 @@ from .models import (
     SessionInfo,
     SessionRename,
     SimChoice,
+    SimPick,
+    SimPicked,
     SoftwareStatus,
     SoftwareUpdate,
     StreamTopic,
@@ -163,6 +179,7 @@ from .models import (
     TuningProfileCreate,
     TuningProfilePatch,
     TuningProfiles,
+    TuningProfileView,
     UrdfJoint,
     Viewer,
     WebPort,
@@ -174,7 +191,8 @@ from .models import (
 )
 from .port import saved_port
 from .recorder import Recording
-from .robot import Guards, Robot, load_workcell, merge_patch
+from .robot import CONTROLLERS, Guards, Robot, held_controllers, load_workcell, merge_patch
+from .sdk_schemas import ControllerSettings, ForceFeedback, Workcell
 from .shares import Shares
 from .sim import offered_scenes
 
@@ -248,6 +266,12 @@ fault_replays = FaultReplays(robot=robot)
 cameras_private = threading.Event()
 releases = software.Software()
 
+
+def _bytes(media_type: str) -> dict[int | str, dict[str, Any]]:
+    """The 200 of a route answering with bytes of `media_type`, as OpenAPI documents it rather than as JSON."""
+    return {200: {"content": {media_type: {}}}}
+
+
 # The `anvil` failures a client can act on, each with the status and code it is answered with.
 _ANSWERED: tuple[tuple[type[anvil.Error], int, str], ...] = (
     (anvil.NotFoundError, 404, "not_found"),
@@ -257,6 +281,16 @@ _ANSWERED: tuple[tuple[type[anvil.Error], int, str], ...] = (
     (anvil.TimedOutError, 504, "timed_out"),
 )
 
+# The most a request's body may hold: far over any JSON the API takes, a batch of recorded messages among it.
+MAX_BODY_BYTES = 4 * 2**20
+# The most each preference keyed by names a client chooses may hold as JSON, far over what a workcell names, so many
+# small patches cannot grow the preferences every route reads without bound.
+MAX_NAMED_PREFERENCE_BYTES = 64 * 2**10
+NAMED_PREFERENCES = ("options", "keep_out_rules", "glove_calibrations", "view_frustums")
+# How much of a number past a float's range a refusal quotes.
+MAX_SHOWN_NUMBER_CHARS = 24
+# What a DELETE answers where there was nothing there to stop or take away, beside what it answers where there was.
+NOTHING_THERE: dict[int | str, dict[str, Any]] = {204: {"description": "There was nothing there"}}
 # What a headset's outcome buttons say an episode went as.
 MARKS = {"mark_success": anvil.recorder.Outcome.SUCCESS, "mark_failure": anvil.recorder.Outcome.FAILURE}
 # What a headset's controller buttons switch their controller to: on, off, or the other way for `None`.
@@ -264,7 +298,9 @@ SWITCHES = {"controller_on": True, "controller_off": False, "toggle_controller":
 # Who a headset's take-over buttons hand the arms to: teleop, the policy, or the other for `None`.
 TAKE_OVERS = {"take_arms": Driving.TELEOP, "hand_back": Driving.POLICY, "take_over": None}
 # Why the policy routes have nothing to say: it exists once first handed the arms, which teleop-only never does.
-NO_POLICY = "the policy has not had the arms since the robot came up; hand them to it first"
+NO_POLICY = (
+    'the policy has not had the arms since the robot came up; PUT /driving {"by": "policy"} hands them to it first'
+)
 
 logger = logging.getLogger(__name__)
 
@@ -304,7 +340,10 @@ def _serve(request: str) -> None:
         _switch_quest(hand=anvil.apps.QuestHand(argument), on=SWITCHES[verb], by="its headset button", kind="headset")
     elif verb in TAKE_OVERS:
         if robot.policy is None:
-            message = "no policy drives to take over from; choose Policy with DAgger in Robot & control"
+            message = (
+                'no policy drives to take over from; PUT /driving {"by": "policy"} hands it the arms (Policy with '
+                "DAgger in Robot & control)"
+            )
             raise ApiError(status_code=409, code="no_policy", message=message)
         other = Driving.TELEOP if robot.driving == Driving.POLICY else Driving.POLICY
         robot.drive(by=TAKE_OVERS[verb] or other)
@@ -472,8 +511,70 @@ def _say_unclean_stop() -> None:
         config.RECORDING_MARKER_PATH.unlink()
 
 
+class _NotFiniteError(ValueError):
+    """A number in a request's JSON that is not finite, by the text it was written as."""
+
+
+def _finite(token: str) -> float:
+    number = float(token)
+    if not math.isfinite(number):
+        raise _NotFiniteError(token)
+    return number
+
+
+def _within_float(token: str) -> int:
+    # An integer no float holds is refused as 1e400 is; past Python's digit limit `int` refuses it itself.
+    try:
+        number = int(token)
+        float(number)
+    except (ValueError, OverflowError):
+        raise _NotFiniteError(token) from None
+    return number
+
+
+def _not_a_number(token: str) -> float:
+    raise _NotFiniteError(token)
+
+
+class _FiniteJsonRequest(Request):
+    """A request whose JSON body is refused, as a body that is not JSON is, where it holds `NaN`, `Infinity` or a
+    number, integer or not, past a float's range: Python reads them, but JSON has no such numbers and every check past
+    here takes them for finite ones."""
+
+    async def json(self) -> Any:  # noqa: ANN401  any JSON
+        body = await self.body()
+        try:
+            return json.loads(body, parse_float=_finite, parse_int=_within_float, parse_constant=_not_a_number)
+        except _NotFiniteError as error:
+            token = str(error)
+            shown = token if len(token) <= MAX_SHOWN_NUMBER_CHARS else f"{token[:MAX_SHOWN_NUMBER_CHARS]}…"
+            message = f"{shown} is not a finite number, and JSON has no other kind; give a finite one"
+            text = body.decode(errors="replace")
+            raise json.JSONDecodeError(message, text, text.find(token)) from None
+
+
+class _FiniteJsonRoute(APIRoute):
+    """A route that reads its body as `_FiniteJsonRequest` does."""
+
+    def get_route_handler(self) -> Callable[[Request], Any]:
+        handler = super().get_route_handler()
+
+        async def handle(request: Request) -> Response:
+            return await handler(_FiniteJsonRequest(scope=request.scope, receive=request.receive))
+
+        return handle
+
+
 app = FastAPI(title="anvil", version=importlib.metadata.version("anvil-web"), lifespan=_lifespan)
-api = APIRouter(prefix="/api/v1")
+# Every refusal and failure has the one body, whatever the status.
+api = APIRouter(
+    prefix="/api/v1",
+    route_class=_FiniteJsonRoute,
+    responses={
+        "4XX": {"model": ErrorBody, "description": "Refused: `code` says why, `message` what to do"},
+        "5XX": {"model": ErrorBody, "description": "Failed: `code` says where, `message` what happened"},
+    },
+)
 # The robot and the docs over MCP, for a coding agent.
 AGENT_MCP = agent_mcp.server(docs=DOCS, app=app)
 
@@ -501,18 +602,146 @@ def _refused(_request: Request, error: Exception) -> JSONResponse:
     return JSONResponse(status_code=status_code, content=body.model_dump(mode="json", exclude_none=True))
 
 
-@app.exception_handler(Exception)
 def _internal(_request: Request, error: Exception) -> JSONResponse:
     """Anything else is a bug here, said with its message rather than swallowed."""
-    body = ErrorBody(code="internal", message=f"{type(error).__name__}: {error}")
+    body = ErrorBody(code=ErrorCode.INTERNAL, message=f"{type(error).__name__}: {error}")
     return JSONResponse(status_code=500, content=body.model_dump(mode="json", exclude_none=True))
+
+
+class _AnsweringBugs:
+    """Answers what a request raised that no handler maps, a bug, as a 500 with its message, logging it with its
+    traceback for `errors` to report. Starlette's own catch-all raises it on after answering, and uvicorn then closes
+    the connection a client sends its next request on."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self._app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self._app(scope, receive, send)
+            return
+        started = False
+
+        async def sending(message: Message) -> None:
+            nonlocal started
+            started = started or message["type"] == "http.response.start"
+            await send(message)
+
+        try:
+            await self._app(scope, receive, sending)
+        except Exception as error:
+            # Half an answer cannot become another; the connection goes as Starlette's would.
+            if started:
+                raise
+            logger.exception("%s %s failed", scope["method"], scope["path"])
+            await _internal(_request=Request(scope=scope), error=error)(scope, receive, send)
+
+
+class _HeadersSent(Exception):  # noqa: N818  not an error: how a HEAD stops its GET once the headers are out
+    """Stops the GET a HEAD runs once its headers are sent, before a body is made."""
+
+
+class _Head:
+    """Answers HEAD on every path that takes GET, the page's among them, as GET with no body; FastAPI registers GET
+    alone. The GET is stopped as its headers go out, so a streamed body, an archive's tar, is never read."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self._app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope["method"] != "HEAD":
+            await self._app(scope, receive, send)
+            return
+
+        async def headers_only(message: Message) -> None:
+            await send(message)
+            if message["type"] == "http.response.start":
+                await send({"type": "http.response.body", "body": b""})
+                raise _HeadersSent
+
+        with suppress(_HeadersSent):
+            await self._app({**scope, "method": "GET"}, receive, headers_only)
+
+
+class _Capped:
+    """Refuses a request whose body runs past `MAX_BODY_BYTES` with a 413 as the bytes arrive, before it is read whole:
+    every body the API takes is JSON a person or a program states, and one far bigger is a mistake or an attack."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self._app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self._app(scope, receive, send)
+            return
+        received_bytes = 0
+
+        async def capped() -> Message:
+            nonlocal received_bytes
+            message = await receive()
+            received_bytes += len(message.get("body", b""))
+            if received_bytes > MAX_BODY_BYTES:
+                detail = f"the body runs past {MAX_BODY_BYTES // 2**20} MiB; send less at once"
+                raise HTTPException(status_code=HTTPStatus.REQUEST_ENTITY_TOO_LARGE, detail=detail)
+            return message
+
+        await self._app(scope, capped, send)
+
+
+app.add_middleware(_AnsweringBugs)
+app.add_middleware(_Head)
+app.add_middleware(_Capped)
+
+# Starlette's own refusals by status, each with the code it is answered with; any other status it refuses with is a
+# request it could not read.
+_STARLETTE_CODES = {404: ErrorCode.NOT_FOUND, 405: ErrorCode.METHOD_NOT_ALLOWED, 413: ErrorCode.TOO_LARGE}
+
+
+@app.exception_handler(StarletteHTTPException)
+def _http_error(request: Request, error: StarletteHTTPException) -> JSONResponse:
+    """What Starlette refuses before a route runs, a method the path does not take or a body it cannot parse, in the
+    shape every other error has. A 405 allows every method some route takes the path by, where Starlette names only
+    the first route's."""
+    code = _STARLETTE_CODES.get(error.status_code, ErrorCode.BAD_REQUEST)
+    body = ErrorBody(code=code, message=f"{request.method} {request.url.path}: {error.detail}")
+    headers = error.headers
+    if error.status_code == HTTPStatus.METHOD_NOT_ALLOWED:
+        allowed = _allowed(scope=request.scope)
+        if not allowed:
+            # An API path no route takes by any method, which only the page's caught.
+            body = ErrorBody(
+                code=ErrorCode.NOT_FOUND, message=f"no route {request.url.path}; the API's routes are at /docs"
+            )
+            return JSONResponse(
+                status_code=HTTPStatus.NOT_FOUND, content=body.model_dump(mode="json", exclude_none=True)
+            )
+        headers = {**(headers or {}), "Allow": ", ".join(allowed)}
+    return JSONResponse(
+        status_code=error.status_code, content=body.model_dump(mode="json", exclude_none=True), headers=headers
+    )
+
+
+def _allowed(scope: Scope) -> list[str]:
+    """The methods some route takes `scope`'s path by, HEAD wherever GET is; the page's GET only off the API's paths."""
+    path = scope["path"]
+    on_api = path == "/api" or path.startswith("/api/")
+    methods: set[str] = set()
+    # The API's own, which the app holds as one router.
+    for route in [*app.routes, *api.routes]:
+        if not isinstance(route, Route) or (on_api and route.endpoint is get_page):
+            continue
+        if route.matches(scope)[0] != Match.NONE:
+            methods |= route.methods or set()
+    if "GET" in methods:
+        methods.add("HEAD")
+    return sorted(methods)
 
 
 @app.exception_handler(RequestValidationError)
 def _invalid(_request: Request, error: RequestValidationError) -> JSONResponse:
     # Each error's place starts with the part of the request it is in: the body, the query, the path.
     errors = [{**said, "loc": said["loc"][1:]} for said in error.errors()]
-    body = ErrorBody(code="refused", message=_validation_text(errors=errors))
+    body = ErrorBody(code=ErrorCode.REFUSED, message=_validation_text(errors=errors))
     return JSONResponse(status_code=422, content=body.model_dump(mode="json", exclude_none=True))
 
 
@@ -524,6 +753,9 @@ def _validation_text(errors: Sequence[Mapping[str, Any]]) -> str:
         field = ".".join(str(part) for part in error["loc"]) or "the body"
         if error["type"] == "extra_forbidden":
             said.append(f"{field} is not a field of this request")
+            continue
+        if error["type"] == "json_invalid":
+            said.append(f"the body is not JSON at character {error['loc'][-1]}: {error['ctx']['error']}")
             continue
         if error["type"] == "missing":
             said.append(f"{field} is missing")
@@ -551,7 +783,10 @@ def get_robot_fault_replay() -> FaultReplay | None:
 @api.post("/robot")
 def post_robot() -> RobotStatus:
     """Brings the robot up: the readiness check on metal, the drives enabled and the loop started under `joint`,
-    holding where the arms are, each controller on the tuning profile it was last switched to. Nothing moves."""
+    holding where the arms are, each controller on the tuning profile it was last switched to. Nothing moves. With
+    strict start on, as it is unless turned off, a drive, CAN interface or camera that does not answer refuses it with
+    `readiness_failed`, a gripper's drive aside; off, the robot comes up without what did not answer, which is never
+    driven and holds no motion of the rest up."""
     _refuse_while_updating()
     # Lit up to tell an arm by a page that closed before turning them off: bringing the robot up is the end of that.
     enabled.release()
@@ -568,7 +803,9 @@ def put_robot_sim(body: SimChoice) -> RobotStatus:
     Only while the robot is down: up, it stays on what it came up on. Open cameras follow at once, and choosing the
     drives closes the sim's world, which is set up again as Activate or a camera next wants it."""
     if robot.phase != Phase.DOWN:
-        message = f"the robot is {robot.phase}, on what it came up on; deactivate it before switching"
+        message = f"the robot is {robot.phase}, on what it came up on; switch once it is down"
+        if robot.phase != Phase.STOPPING:
+            message = f"the robot is {robot.phase}, on what it came up on; DELETE /robot (Deactivate) before switching"
         raise ApiError(status_code=409, code="robot_up", message=message)
     with robot.held_down(doing="the robot is being switched between the sim and the hardware"):
         if body.sim != robot.sim:
@@ -578,15 +815,16 @@ def put_robot_sim(body: SimChoice) -> RobotStatus:
             if not body.sim:
                 config.SIM_WORLD.close()
             on = "in the sim" if body.sim else "on the hardware"
-            hub.event(kind="settings", message=f"Activate brings the robot up {on} now")
+            hub.event(kind="settings", message=f"POST /robot (Activate) brings the robot up {on} now")
     return robot.status()
 
 
 @api.get("/robot/sim/scenes")
 def get_robot_sim_scenes() -> list[str]:
     """The scenes the sim can stand the robot in, by name, which the preferences' `sim_scene` chooses from for the next
-    Activate: the workbench scenes the sim ships; a `sim_scene` of `null` stands a robot on its stand."""
-    return offered_scenes()
+    Activate: the workbench scenes the sim ships, to a workcell whose robot has a stand, the robot's while it is up,
+    else the saved one's; a `sim_scene` of `null` stands a robot on its stand."""
+    return offered_scenes(robot=(robot.workcell or load_workcell()).robot)
 
 
 @api.post("/robot/sim/window", status_code=204)
@@ -607,6 +845,42 @@ def post_robot_sim_reset_props() -> None:
     _sim_world().reset_props()
 
 
+@api.get("/robot/sim/view", response_class=Response, responses=_bytes(media_type="image/jpeg"))
+def get_robot_sim_view(width_px: int = 768, height_px: int = 576) -> Response:
+    """One JPEG of the sim's world through its free camera, the view the Sim tab shows, from where
+    `PUT /robot/sim/free-camera` last put it. Only while the sim is chosen. A size outside 64 to 1920 by 64 to 1200 px
+    is rendered at the nearest inside it."""
+    jpeg = sim_view.snapshot(world=_sim_world(), width_px=width_px, height_px=height_px)
+    return Response(content=jpeg, media_type="image/jpeg")
+
+
+@api.get("/robot/sim/free-camera")
+def get_robot_sim_free_camera() -> anvil.sim.FreeCamera:
+    """Where the sim's free camera looks from. Only while the sim is chosen."""
+    return _sim_world().free_camera()
+
+
+@api.put("/robot/sim/free-camera")
+def put_robot_sim_free_camera(body: anvil.sim.FreeCamera) -> anvil.sim.FreeCamera:
+    """Moves the sim's free camera, the one the Sim tab orbits too. Only while the sim is chosen."""
+    sim_world = _sim_world()
+    sim_world.set_free_camera(free_camera=body)
+    return sim_world.free_camera()
+
+
+@api.post("/robot/sim/pick")
+def post_robot_sim_pick(body: SimPick) -> SimPicked | None:
+    """What the sim's free camera sees at a point of its picture, `null` where only sky is. Only while the sim is
+    chosen."""
+    sim_world = _sim_world()
+    picked = sim_world.pick(x_frac=body.x_frac, y_frac=body.y_frac, aspect_ratio=body.aspect_ratio)
+    if picked is None:
+        return None
+    in_world = anvil.kinematics.Pose(position=picked.point_m, orientation=(0.0, 0.0, 0.0, 1.0))
+    in_robot = sim_world.robot_pose.inverse().compose(other=in_world)
+    return SimPicked(body=picked.body, point_m=picked.point_m, robot_point_m=tuple(in_robot.position))
+
+
 def _sim_world() -> anvil.sim.World:
     """The sim's world, set up for the robot if nothing has yet; refused while the hardware is chosen."""
     if not robot.sim:
@@ -622,11 +896,13 @@ async def sim_view_socket(websocket: WebSocket) -> None:
     await sim_view.serve(websocket=websocket, world=_sim_world)
 
 
-@api.delete("/robot", status_code=202)
-def delete_robot(body: RobotDown | None = None) -> None:
+@api.delete("/robot", status_code=202, responses=NOTHING_THERE, response_model=None)
+def delete_robot(body: RobotDown | None = None) -> Response | None:
     """Brings the robot down: the homing run backwards to rest first unless `dehome` is false, then the loop stopped and
     the drives disabled. Answered at once; `GET /robot` says when it is down."""
-    robot.down(dehome=body is None or body.dehome)
+    if not robot.down(dehome=body is None or body.dehome):
+        return Response(status_code=204)
+    return None
 
 
 @api.post("/robot/home", status_code=202)
@@ -647,17 +923,18 @@ def post_dehome() -> None:
     robot.dehome()
 
 
-@api.post("/robot/activate")
-def post_activate(body: Activate) -> RobotStatus:
+@api.post("/robot/controller")
+def post_controller(body: ControllerChoice) -> RobotStatus:
     """Makes `controller` active, warm-started from what is on the wire, so nothing steps. Refused while a driver is
     attached."""
-    return robot.activate(controller=body.controller)
+    return robot.switch_controller(controller=body.controller)
 
 
 @api.post("/robot/estop")
-def post_estop() -> RobotStatus:
+async def post_estop() -> RobotStatus:
     """Freezes the arms where they are, whatever the robot is doing, torque on: a software stop, which the robot's own
     power switch is the hardware one beside. `POST /robot/release` goes on from there."""
+    # On the event loop, so slow routes holding every worker thread cannot queue the stop behind them.
     return robot.estop()
 
 
@@ -681,31 +958,33 @@ def get_controllers() -> list[ControllerStatus]:
 
 
 @api.get("/controllers/{controller}/settings")
-def get_settings(controller: str) -> Any:  # noqa: ANN401  the SDK's JSON, passed through
+def get_settings(controller: str) -> ControllerSettings:
+    """What `controller` runs now, as its settings type states it."""
     return robot.settings(controller=controller)
 
 
 @api.patch("/controllers/{controller}/settings")
-def patch_settings(controller: str, patch: Annotated[dict[str, Any], Body()]) -> Any:  # noqa: ANN401  the SDK's JSON
+def patch_settings(controller: str, patch: Annotated[dict[str, Any], Body()]) -> ControllerSettings:
     """A JSON merge-patch over the controller's settings, taken at once, its gains ramping there over the `gain_slew_s`
-    preference. The controller is then on no tuning profile."""
+    preference. The controller is then on no tuning profile. Refused for an arm's `guards.limits.position` or
+    `guards.gain_slew_ns` other than the `position_limits` and `gain_slew_s` preferences set: they alone change them."""
     merged = robot.configure(controller=controller, patch=patch)
     tuning.forget_active(controller=controller)
     return merged
 
 
 @api.post("/controllers/{controller}/settings/save")
-def post_settings_save(controller: str) -> Response:
+def post_settings_save(controller: str) -> Workcell:
     """Saves the tuning `controller` runs now into the saved workcell, which a robot brought up next runs: each chain
     joint's gains into that controller's section of its arm's tuning, the gravity corrections and the gripper's gains
     and assist, which every controller reads, onto the arm; `ee_pose`'s rest posture goes into its section's IK too,
     and its other IK parameters are not kept."""
     workcell = robot.save_settings(controller=controller)
-    return Response(content=workcell.to_json(), media_type="application/json")
+    return json.loads(workcell.to_json())
 
 
 @api.post("/controllers/{controller}/settings/reset")
-def post_settings_reset(controller: str) -> Any:  # noqa: ANN401  the SDK's JSON, passed through
+def post_settings_reset(controller: str) -> ControllerSettings:
     """Retunes the controller back to the workcell's tuning, which it came up with; it is then on no profile."""
     at_up = robot.reset_settings(controller=controller)
     tuning.forget_active(controller=controller)
@@ -714,168 +993,200 @@ def post_settings_reset(controller: str) -> Any:  # noqa: ANN401  the SDK's JSON
 
 @api.get("/tuning/profiles")
 def get_tuning_profiles() -> TuningProfiles:
-    """Every tuning profile and the arm and gripper presets they are made of, judged against the workcell the robot is
-    up with, else the saved one."""
-    return tuning.view(store=tuning.load(), workcell=robot.workcell or load_workcell())
+    """Every tuning profile and the arm and gripper presets they are made of, judged against the robot that is up,
+    else the saved workcell's: its arms and the controllers it holds. With no workcell saved, they are unjudged."""
+    return _tuning_view(store=tuning.load())
 
 
 @api.post("/tuning/profiles")
-def post_tuning_profile(body: TuningProfileCreate) -> TuningProfiles:
-    """Makes a profile of an arm preset and a gripper preset, to switch to; nothing is retuned until it is."""
-    store = tuning.load()
-    profile = tuning.add_profile(
-        store=store,
-        name=body.name,
-        controller=body.controller,
-        arm_preset_id=body.arm_preset,
-        gripper_preset_id=body.gripper_preset,
+def post_tuning_profile(body: TuningProfileCreate) -> TuningProfileView:
+    """Makes a profile of an arm preset and a gripper preset, to switch to, answering it; nothing is retuned until it
+    is."""
+    if body.controller not in CONTROLLERS:
+        message = f"there is no {body.controller} controller; a profile is one of {', '.join(CONTROLLERS)}'s"
+        raise ApiError(status_code=422, code="refused", message=message)
+    store, profile = tuning.edit(
+        change=lambda store: tuning.add_profile(
+            store=store,
+            name=body.name,
+            controller=body.controller,
+            arm_preset_id=body.arm_preset,
+            gripper_preset_id=body.gripper_preset,
+        )
     )
-    tuning.save(store)
     hub.event(kind="settings", message=f"the {profile.name} profile was made for the {body.controller} controller")
-    return tuning.view(store=store, workcell=robot.workcell or load_workcell())
+    return _profile_view(store=store, profile=profile)
 
 
 @api.patch("/tuning/profiles/{profile_id}")
-def patch_tuning_profile(profile_id: int, body: TuningProfilePatch) -> TuningProfiles:
-    store = tuning.load()
-    profile = tuning.profile(store=store, profile_id=profile_id)
-    if body.name is not None:
-        taken = [one.name for one in store.profiles if one.controller == profile.controller and one.id != profile.id]
-        tuning.unique_name(taken=taken, name=body.name)
-        profile.name = body.name
-    if body.arm_preset is not None:
-        arms = tuning.arm_preset(store=store, preset_id=body.arm_preset)
-        if arms.controller != profile.controller:
-            message = f"the {arms.name} arm preset is the {arms.controller} controller's, not {profile.controller}'s"
-            raise ApiError(status_code=422, code="refused", message=message)
-        profile.arm_preset = arms.id
-    if "gripper_preset" in body.model_fields_set:
-        if body.gripper_preset is not None:
-            tuning.gripper_preset(store=store, preset_id=body.gripper_preset)
-        profile.gripper_preset = body.gripper_preset
-    tuning.save(store)
+def patch_tuning_profile(profile_id: int, body: TuningProfilePatch) -> TuningProfileView:
+    """Changes the profile as `body` says, answering it as changed."""
+
+    def change(store: config.TuningStore) -> config.TuningProfile:
+        profile = tuning.profile(store=store, profile_id=profile_id)
+        if body.arm_preset is not None:
+            arms = tuning.arm_preset(store=store, preset_id=body.arm_preset)
+            if arms.controller != profile.controller:
+                message = (
+                    f"the {arms.name} arm preset is the {arms.controller} controller's, not {profile.controller}'s"
+                )
+                raise ApiError(status_code=422, code="refused", message=message)
+            # The profile a controller is on is applied again once saved, so one that would not fit is refused unsaved.
+            if robot.workcell is not None and store.active.get(profile.controller) == profile.id:
+                tuning.refuse_unfit(
+                    profile=profile, preset=arms, workcell=robot.workcell, controllers=robot.controllers
+                )
+            profile.arm_preset = arms.id
+        if body.name is not None:
+            taken = [
+                one.name for one in store.profiles if one.controller == profile.controller and one.id != profile.id
+            ]
+            tuning.unique_name(taken=taken, name=body.name)
+            profile.name = body.name
+        if "gripper_preset" in body.model_fields_set:
+            if body.gripper_preset is not None:
+                tuning.gripper_preset(store=store, preset_id=body.gripper_preset)
+            profile.gripper_preset = body.gripper_preset
+        return profile
+
+    store, profile = tuning.edit(change=change)
     # A new name alone changes no gain, so the controller on the profile is left as it is.
     if body.arm_preset is not None or "gripper_preset" in body.model_fields_set:
         _reapply(store=store, profiles=[profile])
     hub.event(kind="settings", message=f"the {profile.name} profile was changed")
-    return tuning.view(store=store, workcell=robot.workcell or load_workcell())
+    return _profile_view(store=store, profile=profile)
 
 
-@api.delete("/tuning/profiles/{profile_id}")
-def delete_tuning_profile(profile_id: int) -> TuningProfiles:
+@api.delete("/tuning/profiles/{profile_id}", status_code=204)
+def delete_tuning_profile(profile_id: int) -> None:
     """Deletes the profile; a controller on it stays tuned as it is, on no profile. Its presets are kept."""
-    store = tuning.load()
-    profile = tuning.profile(store=store, profile_id=profile_id)
-    store.profiles.remove(profile)
-    if store.active.get(profile.controller) == profile.id:
-        del store.active[profile.controller]
-    tuning.save(store)
+
+    def change(store: config.TuningStore) -> config.TuningProfile:
+        profile = tuning.profile(store=store, profile_id=profile_id)
+        store.profiles.remove(profile)
+        if store.active.get(profile.controller) == profile.id:
+            del store.active[profile.controller]
+        return profile
+
+    _, profile = tuning.edit(change=change)
     hub.event(kind="settings", message=f"the {profile.name} profile was deleted")
-    return tuning.view(store=store, workcell=robot.workcell or load_workcell())
 
 
 @api.post("/tuning/profiles/{profile_id}/apply")
-def post_tuning_profile_apply(profile_id: int) -> Any:  # noqa: ANN401  the SDK's JSON, passed through
+def post_tuning_profile_apply(profile_id: int) -> TuningProfileView:
     """Retunes the profile's controller to it, its gains ramping there over the `gain_slew_s` preference, and keeps
     it as the profile the controller is on, which the next robot up starts it on; with the robot down, only keeps it.
-    Refused for one that does not fit the robot's arms."""
-    return _apply_profile(profile_id=profile_id)
+    Answers the profile, now `active`, either way; `GET /controllers/{controller}/settings` reads what runs. Refused
+    for one that does not fit the robot."""
+    _apply_profile(profile_id=profile_id)
+    store = tuning.load()
+    return _profile_view(store=store, profile=tuning.profile(store=store, profile_id=profile_id))
 
 
 @api.post("/tuning/arm-presets")
-def post_arm_preset(body: ArmPresetCreate) -> TuningProfiles:
-    """Saves a preset of the arm gains and speeds the controller runs now. Refused while the robot is down."""
-    workcell = _running_workcell()
-    store = tuning.load()
-    added = tuning.add_arm_preset(
-        store=store,
-        name=body.name,
-        controller=body.controller,
-        settings=robot.settings(controller=body.controller),
-        workcell=workcell,
+def post_arm_preset(body: ArmPresetCreate) -> ArmPresetView:
+    """Saves a preset of the arm gains and speeds the controller runs now, answering it. Refused while the robot is
+    down."""
+    workcell, settings = _running_workcell(), robot.settings(controller=body.controller)
+    store, added = tuning.edit(
+        change=lambda store: tuning.add_arm_preset(
+            store=store, name=body.name, controller=body.controller, settings=settings, workcell=workcell
+        )
     )
-    tuning.save(store)
     hub.event(kind="settings", message=f"the {added.name} arm preset was saved from the {body.controller} controller")
-    return tuning.view(store=store, workcell=workcell)
+    return _arm_preset_view(store=store, preset=added)
 
 
 @api.patch("/tuning/arm-presets/{preset_id}")
-def patch_arm_preset(preset_id: int, body: ArmPresetPatch) -> TuningProfiles:
-    store = tuning.load()
-    preset = tuning.arm_preset(store=store, preset_id=preset_id)
-    if body.name is not None:
-        taken = [one.name for one in store.arm_presets if one.controller == preset.controller and one.id != preset.id]
-        tuning.unique_name(taken=taken, name=body.name)
-        preset.name = body.name
-    if body.capture:
-        settings = robot.settings(controller=preset.controller)
-        preset.arms = tuning.captured_arms(settings=settings, workcell=_running_workcell())
-    tuning.save(store)
+def patch_arm_preset(preset_id: int, body: ArmPresetPatch) -> ArmPresetView:
+    """Renames or recaptures the arm preset as `body` says, answering it as changed."""
+
+    def change(store: config.TuningStore) -> config.ArmPreset:
+        preset = tuning.arm_preset(store=store, preset_id=preset_id)
+        if body.name is not None:
+            taken = [
+                one.name for one in store.arm_presets if one.controller == preset.controller and one.id != preset.id
+            ]
+            tuning.unique_name(taken=taken, name=body.name)
+            preset.name = body.name
+        if body.capture:
+            settings = robot.settings(controller=preset.controller)
+            preset.arms = tuning.captured_arms(settings=settings, workcell=_running_workcell())
+        return preset
+
+    store, preset = tuning.edit(change=change)
     _reapply(store=store, profiles=tuning.with_arm_preset(store=store, preset_id=preset.id))
     hub.event(kind="settings", message=f"the {preset.name} arm preset was changed")
-    return tuning.view(store=store, workcell=robot.workcell or load_workcell())
+    return _arm_preset_view(store=store, preset=preset)
 
 
-@api.delete("/tuning/arm-presets/{preset_id}")
-def delete_arm_preset(preset_id: int) -> TuningProfiles:
+@api.delete("/tuning/arm-presets/{preset_id}", status_code=204)
+def delete_arm_preset(preset_id: int) -> None:
     """Deletes the arm preset; refused while a profile is made with it."""
-    store = tuning.load()
-    preset = tuning.arm_preset(store=store, preset_id=preset_id)
-    tuning.unused(made_with=tuning.with_arm_preset(store=store, preset_id=preset.id), what=f"the {preset.name} preset")
-    store.arm_presets.remove(preset)
-    tuning.save(store)
+
+    def change(store: config.TuningStore) -> config.ArmPreset:
+        preset = tuning.arm_preset(store=store, preset_id=preset_id)
+        made_with = tuning.with_arm_preset(store=store, preset_id=preset.id)
+        tuning.unused(made_with=made_with, what=f"the {preset.name} preset")
+        store.arm_presets.remove(preset)
+        return preset
+
+    _, preset = tuning.edit(change=change)
     hub.event(kind="settings", message=f"the {preset.name} arm preset was deleted")
-    return tuning.view(store=store, workcell=robot.workcell or load_workcell())
 
 
 @api.post("/tuning/gripper-presets")
-def post_gripper_preset(body: GripperPresetCreate) -> TuningProfiles:
-    """Saves a preset of the gripper settings the controller runs now. Refused while the robot is down."""
-    workcell = _running_workcell()
-    store = tuning.load()
-    added = tuning.add_gripper_preset(
-        store=store,
-        name=body.name,
-        settings=robot.settings(controller=body.controller),
-        workcell=workcell,
-        gripper=body.gripper,
+def post_gripper_preset(body: GripperPresetCreate) -> GripperPresetView:
+    """Saves a preset of the gripper settings the controller runs now, answering it. Refused while the robot is
+    down."""
+    workcell, settings = _running_workcell(), robot.settings(controller=body.controller)
+    store, added = tuning.edit(
+        change=lambda store: tuning.add_gripper_preset(
+            store=store, name=body.name, settings=settings, workcell=workcell, gripper=body.gripper
+        )
     )
-    tuning.save(store)
     hub.event(
         kind="settings", message=f"the {added.name} gripper preset was saved from the {body.controller} controller"
     )
-    return tuning.view(store=store, workcell=workcell)
+    return _gripper_preset_view(store=store, preset=added)
 
 
 @api.patch("/tuning/gripper-presets/{preset_id}")
-def patch_gripper_preset(preset_id: int, body: GripperPresetPatch) -> TuningProfiles:
-    store = tuning.load()
-    preset = tuning.gripper_preset(store=store, preset_id=preset_id)
-    if body.name is not None:
-        taken = [one.name for one in store.gripper_presets if one.gripper == preset.gripper and one.id != preset.id]
-        tuning.unique_name(taken=taken, name=body.name)
-        preset.name = body.name
-    if body.capture_from is not None:
-        settings = robot.settings(controller=body.capture_from)
-        captured = tuning.captured_gripper(settings=settings, workcell=_running_workcell(), gripper=preset.gripper)
-        preset.kp, preset.kd, preset.assist, preset.arms = (captured[field] for field in ("kp", "kd", "assist", "arms"))
-    tuning.save(store)
+def patch_gripper_preset(preset_id: int, body: GripperPresetPatch) -> GripperPresetView:
+    """Renames or recaptures the gripper preset as `body` says, answering it as changed."""
+    settings = None if body.capture_from is None else robot.settings(controller=body.capture_from)
+
+    def change(store: config.TuningStore) -> config.GripperPreset:
+        preset = tuning.gripper_preset(store=store, preset_id=preset_id)
+        if body.name is not None:
+            taken = [one.name for one in store.gripper_presets if one.gripper == preset.gripper and one.id != preset.id]
+            tuning.unique_name(taken=taken, name=body.name)
+            preset.name = body.name
+        if settings is not None:
+            captured = tuning.captured_gripper(settings=settings, workcell=_running_workcell(), gripper=preset.gripper)
+            fields = ("kp", "kd", "assist", "arms")
+            preset.kp, preset.kd, preset.assist, preset.arms = (captured[field] for field in fields)
+        return preset
+
+    store, preset = tuning.edit(change=change)
     _reapply(store=store, profiles=tuning.with_gripper_preset(store=store, preset_id=preset.id))
     hub.event(kind="settings", message=f"the {preset.name} gripper preset was changed")
-    return tuning.view(store=store, workcell=robot.workcell or load_workcell())
+    return _gripper_preset_view(store=store, preset=preset)
 
 
-@api.delete("/tuning/gripper-presets/{preset_id}")
-def delete_gripper_preset(preset_id: int) -> TuningProfiles:
+@api.delete("/tuning/gripper-presets/{preset_id}", status_code=204)
+def delete_gripper_preset(preset_id: int) -> None:
     """Deletes the gripper preset; refused while a profile is made with it."""
-    store = tuning.load()
-    preset = tuning.gripper_preset(store=store, preset_id=preset_id)
-    made_with = tuning.with_gripper_preset(store=store, preset_id=preset.id)
-    tuning.unused(made_with=made_with, what=f"the {preset.name} preset")
-    store.gripper_presets.remove(preset)
-    tuning.save(store)
+
+    def change(store: config.TuningStore) -> config.GripperPreset:
+        preset = tuning.gripper_preset(store=store, preset_id=preset_id)
+        made_with = tuning.with_gripper_preset(store=store, preset_id=preset.id)
+        tuning.unused(made_with=made_with, what=f"the {preset.name} preset")
+        store.gripper_presets.remove(preset)
+        return preset
+
+    _, preset = tuning.edit(change=change)
     hub.event(kind="settings", message=f"the {preset.name} gripper preset was deleted")
-    return tuning.view(store=store, workcell=robot.workcell or load_workcell())
 
 
 def _reapply(store: config.TuningStore, profiles: list[config.TuningProfile]) -> None:
@@ -888,63 +1199,114 @@ def _reapply(store: config.TuningStore, profiles: list[config.TuningProfile]) ->
             _apply_profile(profile_id=profile.id)
 
 
-def _apply_profile(profile_id: int) -> Any:  # noqa: ANN401  the SDK's JSON, passed through
+def _apply_profile(profile_id: int) -> None:
     """Retunes a profile's controller to it, on the path a click and a headset button share; with the robot down, keeps
-    it for the next robot up to start the controller on, `null` for the settings nothing runs."""
+    it for the next robot up to start the controller on."""
     store = tuning.load()
     profile = tuning.profile(store=store, profile_id=profile_id)
     if robot.workcell is None:
-        reason = tuning.unfit(
-            preset=tuning.arm_preset(store=store, preset_id=profile.arm_preset), workcell=load_workcell()
+        arms = tuning.arm_preset(store=store, preset_id=profile.arm_preset)
+        saved = load_workcell()
+        tuning.refuse_unfit(
+            profile=profile, preset=arms, workcell=saved, controllers=held_controllers(robot_config=saved.robot)
         )
-        if reason is not None:
-            message = f"the {profile.name} profile does not fit this robot: {reason}"
-            raise ApiError(status_code=422, code="profile_doesnt_fit", message=message)
         tuning.remember_active(controller=profile.controller, profile_id=profile.id)
         hub.event(
             kind="settings", message=f"the {profile.controller} controller will start on the {profile.name} profile"
         )
-        return None
+        return
     settings = tuning.applied(
         store=store,
         profile=profile,
         settings=robot.settings(controller=profile.controller),
         workcell=_running_workcell(),
+        controllers=robot.controllers,
     )
-    merged = robot.configure(controller=profile.controller, patch={"tuning": settings["tuning"]})
+    robot.configure(controller=profile.controller, patch={"tuning": settings["tuning"]})
     tuning.remember_active(controller=profile.controller, profile_id=profile.id)
     hub.event(kind="settings", message=f"the {profile.controller} controller switched to the {profile.name} profile")
-    return merged
+
+
+def _judging() -> tuple[anvil.workcell.WorkcellConfig | None, list[str]]:
+    """What a tuning is judged against: the workcell the robot is up with, else the saved one, else nothing, and the
+    controllers its robot holds."""
+    workcell = robot.workcell
+    if workcell is not None:
+        return workcell, robot.controllers
+    if not config.WORKCELL_PATH.exists():
+        return None, []
+    saved = load_workcell()
+    return saved, held_controllers(robot_config=saved.robot)
+
+
+def _tuning_view(store: config.TuningStore) -> TuningProfiles:
+    workcell, controllers = _judging()
+    return tuning.view(store=store, workcell=workcell, controllers=controllers)
+
+
+def _profile_view(store: config.TuningStore, profile: config.TuningProfile) -> TuningProfileView:
+    workcell, controllers = _judging()
+    return tuning.profile_view(store=store, profile=profile, workcell=workcell, controllers=controllers)
+
+
+def _arm_preset_view(store: config.TuningStore, preset: config.ArmPreset) -> ArmPresetView:
+    workcell, controllers = _judging()
+    return tuning.arm_preset_view(store=store, preset=preset, workcell=workcell, controllers=controllers)
+
+
+def _gripper_preset_view(store: config.TuningStore, preset: config.GripperPreset) -> GripperPresetView:
+    return tuning.gripper_preset_view(store=store, preset=preset, workcell=_judging()[0])
 
 
 def _running_workcell() -> anvil.workcell.WorkcellConfig:
     workcell = robot.workcell
     if workcell is None:
-        raise ApiError(status_code=409, code="no_robot", message="the robot is not up; Activate it first")
+        raise ApiError(status_code=409, code="no_robot", message=NOT_UP)
     return workcell
 
 
 @api.get("/workcell")
-def get_workcell() -> Response:
-    return Response(content=load_workcell().to_json(), media_type="application/json")
+def get_workcell() -> Workcell:
+    """The saved workcell, as `PUT /workcell` takes it; a 404 when none is saved."""
+    return json.loads(load_workcell().to_json())
 
 
 @api.put("/workcell")
-def put_workcell(wire: Annotated[dict[str, Any], Body()]) -> Response:
-    """Saves the workcell. Its robot comes up as saved on the next Activate, and is changed only while it is down, when
-    in the sim it stands in the world as saved at once; its cameras live apart from the robot, so ones open follow it
-    at once, opened and closed as it now says, unless an episode is reading them."""
-    workcell = anvil.workcell.WorkcellConfig.from_json(wire=json.dumps(wire))
-    if robot.phase not in {Phase.DOWN, Phase.FAILED} and workcell.robot != load_workcell().robot:
-        _refuse_while_up(doing="changing its arms")
-    workcell.save(path=config.WORKCELL_PATH)
-    # A robot saved while down in the sim stands in its world at once, its lift at the height saved, and what watches
-    # the world before follows it into the next.
-    if robot.sim and robot.phase in {Phase.DOWN, Phase.FAILED} and config.SIM_WORLD.follow(robot=workcell.robot):
-        cameras.follow()
-    # The cameras open from the robot's workcell while it is up, closed or not now.
-    if robot.workcell is not None:
-        robot.workcell.cameras = workcell.cameras
+def put_workcell(wire: Annotated[Workcell, Body()]) -> Workcell:
+    """Saves the workcell, refused with nothing saved unless its robot composes and each camera rides on a link it has.
+    Its robot comes up as saved on the next Activate, and is changed only while it is down, when in the sim it stands in
+    the world as saved at once, or a `fault` event says why it did not; its cameras live apart from the robot, so ones
+    open follow it at once, opened and closed as it now says, unless an episode is reading them; and a robot up takes
+    its keep-out boxes from the collision stop's next look, a box gone taking its rule with it."""
+    workcell = anvil.workcell.WorkcellConfig.from_json(wire=json.dumps(wire), strict=True)
+    with robot.saving_workcell():
+        if robot.phase not in {Phase.DOWN, Phase.FAILED} and workcell.robot != load_workcell().robot:
+            _refuse_while_up(doing="changing its robot")
+        workcell.save(path=config.WORKCELL_PATH)
+        # A box gone takes its rule with it, so a new box of its name starts from the default.
+        names = {box.name for box in workcell.keep_out}
+        preferences = config.update_preferences(
+            change=lambda current: current.model_copy(
+                update={
+                    "keep_out_rules": {name: rule for name, rule in current.keep_out_rules.items() if name in names}
+                }
+            )
+        )
+        # A robot saved while down in the sim stands in its world at once, its lift at the height saved, and what
+        # watches the world before follows it into the next. The workcell is saved by then, so a sim that cannot is
+        # said, not refused: the next Activate stands it again.
+        if robot.sim and robot.phase in {Phase.DOWN, Phase.FAILED}:
+            try:
+                followed = config.SIM_WORLD.follow(robot=workcell.robot)
+            except anvil.Error as error:
+                followed = False
+                hub.event(kind="fault", message=f"the sim did not stand the saved workcell's robot: {error}")
+            if followed:
+                cameras.follow()
+        # The cameras open from the robot's workcell while it is up, closed or not now.
+        if robot.workcell is not None:
+            robot.workcell.cameras = workcell.cameras
+        robot.set_collisions(keep_out=workcell.keep_out, preferences=preferences)
     if cameras.cameras is not None and not recording.recording:
         cameras.open()
     hub.event(kind="settings", message="the workcell was saved")
@@ -961,12 +1323,13 @@ def put_workcell(wire: Annotated[dict[str, Any], Body()]) -> Response:
             "keep_out_boxes": len(workcell.keep_out),
         },
     )
-    return Response(content=workcell.to_json(), media_type="application/json")
+    return json.loads(workcell.to_json())
 
 
 @api.get("/collisions")
 def get_collisions() -> Collisions:
-    """What happens as the arms close on themselves and on each of the saved workcell's keep-out boxes."""
+    """What happens as the arms close on themselves and on each of the saved workcell's keep-out boxes, and whether
+    collision avoidance, still experimental, lets the rules act at all."""
     workcell, preferences = load_workcell(), config.load_preferences()
     return Collisions(
         self_collision=preferences.self_collision,
@@ -980,6 +1343,7 @@ def get_collisions() -> Collisions:
             )
             for keep_out in workcell.keep_out
         ],
+        collision_avoidance=preferences.collision_avoidance,
     )
 
 
@@ -988,72 +1352,83 @@ def put_collisions(collisions: Collisions) -> Collisions:
     """Saves the keep-out boxes into the workcell, in place of the ones it had, and what happens as the arms close on
     each and on themselves into the preferences; a box gone takes its rule with it. A robot up takes them from the
     collision stop's next look, with nothing else about it changed."""
-    workcell = load_workcell()
-    workcell.keep_out = [
-        anvil.workcell.KeepOutBox(name=box.name, center_m=box.center_m, size_m=box.size_m) for box in collisions.boxes
-    ]
-    workcell.save(path=config.WORKCELL_PATH)
     rules = {box.name: box.rule for box in collisions.boxes}
-    preferences = config.update_preferences(
-        change=lambda current: current.model_copy(
-            update={
-                "self_collision": collisions.self_collision,
-                "within_arm_collision": collisions.within_arm_collision,
-                "keep_out_rules": rules,
-            }
+    with robot.saving_workcell():
+        workcell = load_workcell()
+        workcell.keep_out = [
+            anvil.workcell.KeepOutBox(name=box.name, center_m=box.center_m, size_m=box.size_m)
+            for box in collisions.boxes
+        ]
+        workcell.save(path=config.WORKCELL_PATH)
+        preferences = config.update_preferences(
+            change=lambda current: current.model_copy(
+                update={
+                    "self_collision": collisions.self_collision,
+                    "within_arm_collision": collisions.within_arm_collision,
+                    "keep_out_rules": rules,
+                }
+            )
         )
-    )
-    robot.set_collisions(keep_out=workcell.keep_out, preferences=preferences)
+        robot.set_collisions(keep_out=workcell.keep_out, preferences=preferences)
     boxes = len(collisions.boxes)
     hub.event(
         kind="settings",
         message=f"the collision settings were saved: the robot itself and {boxes} keep-out box"
         f"{'' if boxes == 1 else 'es'}",
     )
-    return collisions
+    return get_collisions()
 
 
 @api.post("/workcell/check")
-def post_workcell_check(wire: Annotated[dict[str, Any], Body()]) -> anvil.hw.Report:
+def post_workcell_check(wire: Annotated[Workcell, Body()]) -> anvil.hw.Report:
     """The readiness check of the workcell given, as `PUT /workcell` takes it, without saving it: whether this hardware
     fits a preset before it is chosen. Holds the robot down while it reads the buses."""
-    return hardware.check(robot=robot, workcell=anvil.workcell.WorkcellConfig.from_json(wire=json.dumps(wire)))
+    return hardware.check(
+        robot=robot, workcell=anvil.workcell.WorkcellConfig.from_json(wire=json.dumps(wire), strict=True)
+    )
 
 
 @api.put("/workcell/version")
-def put_workcell_version(body: WorkcellVersion) -> Response:
+def put_workcell_version(body: WorkcellVersion) -> Workcell:
     """Saves the workcell with each arm rebuilt as `version` of its family, the shipped description of that build in
-    place of the one it had, keeping an external gripper bolted on: what switching an OpenYAM's mount makes it.
+    place of the one it had, keeping the gripper it carries: what switching an OpenYAM's mount makes it.
     Everything else about the workcell stays. Refused while the robot is up."""
-    _refuse_while_up(doing="switching its arms' version")
-    workcell = load_workcell()
-    if workcell.robot.urdf is not None:
-        message = "the workcell stands its own URDF, which carries the arms' build; edit it to change their version"
-        raise ApiError(status_code=422, code="refused", message=message)
-    for arm in workcell.robot.arms:
-        rebuilt = anvil.workcell.ArmDescription.shipped(variant=f"{arm.description.family}/v{body.version}")
-        if isinstance(arm.description.gripper, anvil.workcell.ExternalGripper):
-            rebuilt.gripper = arm.description.gripper
-        arm.description = rebuilt
-    workcell.save(path=config.WORKCELL_PATH)
+    with robot.saving_workcell():
+        _refuse_while_up(doing="switching its arms' version")
+        workcell = load_workcell()
+        if workcell.robot.urdf is not None:
+            message = "the workcell stands its own URDF, which carries the arms' build; edit it to change their version"
+            raise ApiError(status_code=422, code="refused", message=message)
+        for arm in workcell.robot.arms:
+            rebuilt = anvil.workcell.ArmDescription.shipped(variant=f"{arm.description.family}/v{body.version}")
+            # The shipped run, its grips opened to the same share of the gripper kept, read off the arm with none,
+            # since the grips it ships with may open past that gripper.
+            rebuilt.gripper, rebuilt.home = arm.description.gripper, None
+            rebuilt.home = rebuilt.shipped_home()
+            arm.description = rebuilt
+        workcell.save(path=config.WORKCELL_PATH)
     hub.event(kind="settings", message=f"the workcell's arms were saved as {workcell.robot.variant}")
-    return Response(content=workcell.to_json(), media_type="application/json")
+    return json.loads(workcell.to_json())
 
 
 @api.post("/workcell/swap")
-def post_workcell_swap() -> Response:
+def post_workcell_swap() -> Workcell:
     """Swaps the buses of a two-sided workcell's arms, for arms whose drives' records do not place them. Refused while
     the robot is up."""
-    _refuse_while_up(doing="swapping its arms' CAN interfaces")
-    workcell = load_workcell()
-    arms = workcell.robot.arms
-    if len(arms) != 2 or any(arm.side is None for arm in arms):  # noqa: PLR2004  a pair is two
-        message = f"a swap is between two arms with sides, and this workcell has {workcell.robot!r}"
-        raise ApiError(status_code=422, code="refused", message=message)
-    arms[0].bus, arms[1].bus = arms[1].bus, arms[0].bus
-    workcell.save(path=config.WORKCELL_PATH)
+    with robot.saving_workcell():
+        _refuse_while_up(doing="swapping its arms' CAN interfaces")
+        workcell = load_workcell()
+        arms = workcell.robot.arms
+        sided = sum(arm.side is not None for arm in arms)
+        if len(arms) != 2 or sided != 2:  # noqa: PLR2004  a pair is two
+            message = (
+                f"a swap is between two arms with sides, and this workcell has {len(arms)} arm(s), {sided} with sides"
+            )
+            raise ApiError(status_code=422, code="refused", message=message)
+        arms[0].bus, arms[1].bus = arms[1].bus, arms[0].bus
+        workcell.save(path=config.WORKCELL_PATH)
     hub.event(kind="settings", message="the workcell's arms swapped CAN interfaces")
-    return Response(content=workcell.to_json(), media_type="application/json")
+    return json.loads(workcell.to_json())
 
 
 @api.get("/workcell/camera-links")
@@ -1080,12 +1455,12 @@ def get_workcell_presets() -> list[PresetShape]:
 
 
 @api.get("/workcell/presets/{name}")
-def get_workcell_preset(name: str) -> Response:
+def get_workcell_preset(name: str) -> Workcell:
     """The preset's wire JSON, as `PUT /workcell` takes it."""
-    return Response(content=_preset(name=name).to_json(), media_type="application/json")
+    return json.loads(_preset(name=name).to_json())
 
 
-@api.get("/workcell/presets/{name}/urdf")
+@api.get("/workcell/presets/{name}/urdf", response_class=Response, responses=_bytes(media_type="text/xml"))
 def get_workcell_preset_urdf(name: str) -> Response:
     """The preset's robot as `GET /workcell/urdf` gives the saved one's, for a page drawing a workcell before it is
     saved."""
@@ -1116,12 +1491,13 @@ def _preset(name: str) -> anvil.workcell.WorkcellConfig:
     presets = _presets()
     if name not in presets:
         message = f"no {name} preset; the presets are {', '.join(presets)}"
-        raise ApiError(status_code=404, code="refused", message=message)
+        raise ApiError(status_code=404, code="not_found", message=message)
     return presets[name]
 
 
-@api.get("/workcell/urdf")
+@api.get("/workcell/urdf", response_class=Response, responses=_bytes(media_type="text/xml"))
 def get_workcell_urdf() -> Response:
+    """The saved workcell's robot as one URDF, its units and their grippers composed."""
     return Response(content=load_workcell().robot.composed_urdf(), media_type="text/xml")
 
 
@@ -1132,21 +1508,23 @@ def get_workcell_placement() -> Placement:
     return placement.placement(workcell=load_workcell())
 
 
-@api.put("/workcell/placement")
-def put_workcell_placement(change: PlacementChange) -> Placement:
+@api.patch("/workcell/placement")
+def patch_workcell_placement(change: PlacementChange) -> Placement:
     """Moves the units and swaps the fingers `change` names in the saved workcell, while the robot is down."""
-    _refuse_while_up(doing="moving its units or swapping their fingers")
-    workcell = placement.placed(workcell=load_workcell(), change=change)
-    workcell.save(path=config.WORKCELL_PATH)
+    with robot.saving_workcell():
+        _refuse_while_up(doing="moving its units or swapping their fingers")
+        workcell = placement.placed(workcell=load_workcell(), change=change)
+        workcell.save(path=config.WORKCELL_PATH)
     hub.event(kind="settings", message="the workcell's placement was saved")
     return placement.placement(workcell=workcell)
 
 
 def _refuse_while_up(doing: str) -> None:
     """Refuses a change to the saved robot while one is up: what the collision stop and the controllers stand the arms
-    by is the workcell the robot came up with, so a robot up would run one workcell while the page drew another."""
+    by is the workcell the robot came up with, so a robot up would run one workcell while the page drew another. Asked
+    holding `robot.saving_workcell()`, so none comes up between this and the save."""
     if robot.phase not in {Phase.DOWN, Phase.FAILED}:
-        message = f"the robot is {robot.phase}; Deactivate it before {doing}"
+        message = f"the robot is {robot.phase}; DELETE /robot (Deactivate) before {doing}"
         raise ApiError(status_code=409, code="robot_up", message=message)
 
 
@@ -1191,14 +1569,15 @@ def _standing() -> list[float]:
 
 def _taught(change: Callable[[anvil.workcell.WorkcellConfig], anvil.workcell.WorkcellConfig]) -> Homing:
     """Makes `change` to the saved workcell's homing run, saves it, and has the robot up home through it."""
-    workcell = change(load_workcell())
-    workcell.save(path=config.WORKCELL_PATH)
-    robot.take_homing(workcell=workcell)
+    with robot.saving_workcell():
+        workcell = change(load_workcell())
+        workcell.save(path=config.WORKCELL_PATH)
+        robot.take_homing(workcell=workcell)
     hub.event(kind="settings", message="the workcell's homing run was saved")
     return homing.homing(workcell=workcell)
 
 
-@api.get("/workcell/export")
+@api.get("/workcell/export", response_class=Response, responses=_bytes(media_type="application/zip"))
 def get_workcell_export() -> Response:
     """The saved workcell's robot as it stands, a zip of its composed URDF and every mesh it names beside it, for a
     program off the box: a simulator, a viewer, a planner."""
@@ -1261,11 +1640,15 @@ def get_workcell_urdf_tcp_links() -> list[str]:
     return [arm.tcp_link for arm in load_workcell().robot.layout().arms]
 
 
-@api.get("/workcell/urdf/files/{filename:path}")
+@api.get(
+    "/workcell/urdf/files/{filename:path}",
+    response_class=Response,
+    responses=_bytes(media_type="application/octet-stream"),
+)
 def get_workcell_urdf_file(filename: str, request: Request) -> Response:
     """A mesh `GET /workcell/urdf` draws, by the filename it gives, its path in the descriptions tree, e.g.
-    `arms/openarm/v2/meshes/link1.stl`: the bytes the SDK carries, so the box needs no description tree. Revalidated by
-    its ETag, since a mesh changes only with an update."""
+    `arms/openarm/v2/meshes/body_link0_aluminium.obj`: the bytes the SDK carries, so the box needs no description
+    tree. Revalidated by its ETag, since a mesh changes only with an update."""
     etag = _mesh_etags.get(filename)
     if etag is not None and request.headers.get("if-none-match") == etag:
         return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "no-cache"})
@@ -1282,9 +1665,11 @@ def get_workcell_urdf_file(filename: str, request: Request) -> Response:
 
 @api.get("/drivers")
 def get_drivers() -> list[DriverInfo]:
-    """Every driver, judged against the workcell the robot is up with, else the saved one."""
+    """Every driver, judged against the workcell the robot is up with, else the saved one. Each attaches only to a
+    robot that is up, the first of its preconditions while it is not."""
     workcell = robot.workcell or load_workcell()
     robot_status = robot.status()
+    up = [] if robot_status.phase == Phase.UP else [NOT_UP]
     drivers = []
     for module in DRIVERS.values():
         reasons = module.fits(workcell=workcell)
@@ -1294,7 +1679,7 @@ def get_drivers() -> list[DriverInfo]:
                 title=module.TITLE,
                 fits=not reasons,
                 reasons=reasons,
-                preconditions=module.preconditions(robot_status=robot_status),
+                preconditions=up + module.preconditions(robot_status=robot_status),
                 options_schema=module.Options.model_json_schema(),
             )
         )
@@ -1311,15 +1696,17 @@ def put_driver(body: DriverAttach) -> DriverState:
 def get_driver() -> DriverState:
     # Each read once: a detach between them clears the fields one by one, and this sees a half-cleared driver.
     driver, module, options = robot.driver, robot.driver_module, robot.driver_options
-    if driver is None or module is None:
-        message = "no driver is attached; Activate to attach the mode's driver"
-        raise ApiError(status_code=404, code="no_driver", message=message)
-    return DriverState(name=module.NAME, options=options, status=driver.status())
+    driver_status = None if driver is None or module is None else driver.status()
+    if driver_status is None or module is None:
+        return DriverState(name=None, options={}, status={})
+    return DriverState(name=module.NAME, options=options, status=driver_status)
 
 
-@api.delete("/driver")
-def delete_driver() -> None:
-    robot.detach_driver()
+@api.delete("/driver", responses=NOTHING_THERE, response_model=None)
+def delete_driver() -> Response | None:
+    if not robot.detach_driver():
+        return Response(status_code=204)
+    return None
 
 
 @api.post("/driver/replay-check")
@@ -1327,7 +1714,11 @@ def post_driver_replay_check(body: episode_replay.Options) -> ReplayCheck:
     """What attaching the episode replay driver with `body` would do, before anything moves: the plan, a warning where
     the robot is not the physical one the episode was recorded on, and every refusal the attach would meet."""
     return episode_replay.check(
-        options=body, robot_config=robot.robot_config, robot_status=robot.status(), readiness=robot.readiness
+        options=body,
+        robot_config=robot.robot_config,
+        robot_status=robot.status(),
+        readiness=robot.readiness,
+        recording=recording,
     )
 
 
@@ -1337,12 +1728,13 @@ def post_policy_command(
         policy.JointTarget | policy.EePoseTarget | policy.TrajectoryTarget, Body(discriminator="controller")
     ],
 ) -> None:
-    """One command from the policy, for the controller it names, made active when it is not. Stream `ee_pose` and
-    `joint` at 10 Hz or faster, since one older than 100 ms holds the arms; a `joint_trajectory` is sent once. Refused
-    as `teleop_driving` while teleop has the arms, as `nothing_driving` while nothing does, after the e-stop's Release
-    say, and as `no_policy` before the policy is first handed them. A command with `relative_to_t_ns` moves by deltas
-    from the recent `state` the stream sent with that `t_ns`."""
-    _refuse_estopped()
+    """One command from the policy, for the controller it names, made active when it is not. `ee_pose` and `joint`
+    carry the arms all the way to the last command's target and hold there, so a client streams small steps at 10 Hz
+    or faster for a path; a `joint_trajectory` is sent once. Refused as `teleop_driving` while teleop has the arms, as
+    `nothing_driving` while nothing does, after the e-stop's Release say, and as `no_policy` before the policy is first
+    handed them. A command with `relative_to_t_ns` moves by deltas from the recent `state` the stream sent with that
+    `t_ns`."""
+    _refuse_stopped(then='PUT /driving {"by": "policy"} hands the policy the arms again')
     robot_policy = robot.policy
     if robot_policy is None:
         raise ApiError(status_code=409, code="no_policy", message=NO_POLICY)
@@ -1372,7 +1764,7 @@ def put_policy(body: policy.PolicyNaming) -> None:
 @api.get("/policy")
 def get_policy() -> PolicyState:
     """Who has the arms, and what the policy has sent: a policy's commands move them while `driving` is
-    `policy`."""
+    `policy`. Before the policy is first handed the arms, the robot up or not, nothing sent."""
     return _policy()
 
 
@@ -1386,10 +1778,17 @@ def put_driving(body: DrivingChange) -> PolicyState:
 
 
 def _policy() -> PolicyState:
-    state = robot.policy_state()
-    if state is None:
-        raise ApiError(status_code=409, code="no_policy", message=NO_POLICY)
-    return state
+    """The policy's side, or before it first had the arms, its idle state: nothing sent, nothing refused."""
+    idle = PolicyState(
+        driving=robot.driving,
+        client=robot.policy_client,
+        controller=None,
+        commands=0,
+        blocked=0,
+        since_last_sent_s=None,
+        paused=False,
+    )
+    return robot.policy_state() or idle
 
 
 @api.post("/driver/keyboard", status_code=204)
@@ -1398,18 +1797,25 @@ def post_driver_keyboard(keyboard_input: keyboard.KeyboardInput) -> None:
     10 Hz or faster while any is: they last 300 ms after the last say, so a page that stops saying stops the arm."""
     driver = robot.driver
     if not isinstance(driver, keyboard.Keyboard):
-        message = "Web controls are not on; choose them in Robot & control, then Activate"
+        message = (
+            'the keyboard driver is not attached; PUT /driver {"name": "keyboard"} first (Keyboard & Mouse, in Robot '
+            "& control)"
+        )
         raise ApiError(status_code=409, code="no_keyboard_driver", message=message)
-    _refuse_estopped()
+    _refuse_stopped(then='PUT /driver {"name": "keyboard"} attaches the keyboard again')
+    if robot.driving == Driving.POLICY:
+        message = 'the policy drives the arms; PUT /driving {"by": "teleop"} hands them back to the keyboard'
+        raise ApiError(status_code=409, code="policy_driving", message=message)
     driver.input(keyboard_input=keyboard_input)
 
 
-def _refuse_estopped() -> None:
-    """Refuses a driver's input while the e-stop holds the arms, saying so rather than the pause it shares with a
-    motion."""
+def _refuse_stopped(then: str) -> None:
+    """Refuses a driver's or the policy's input while the e-stop holds the arms or the robot has failed, saying so
+    rather than the pause they share with a motion, and `then`, what gives them the arms again after Release."""
     if robot.phase == Phase.ESTOPPED:
-        message = f"{robot.error}, then Activate to drive again"
-        raise ApiError(status_code=409, code="estopped", message=message)
+        raise ApiError(status_code=409, code="estopped", message=f"{robot.error}, then {then}")
+    if robot.phase == Phase.FAILED:
+        raise ApiError(status_code=409, code="failed", message=f"the robot stopped: {robot.error}")
 
 
 @api.get("/quest")
@@ -1425,18 +1831,21 @@ def post_quest() -> HeadsetStatus:
     return headset.watch()
 
 
-@api.delete("/quest")
-def delete_quest() -> None:
-    headset.unwatch()
+@api.delete("/quest", responses=NOTHING_THERE, response_model=None)
+def delete_quest() -> Response | None:
+    if not headset.unwatch():
+        return Response(status_code=204)
+    return None
 
 
 @api.get("/quest/config")
 def get_quest_config() -> QuestConfigView:
     driver, family = _quest_driver(), load_workcell().robot.arms[0].description.family
-    wire = quest.configured(family=family).to_json() if driver is None else driver.config_json()
+    attached_wire = None if driver is None else driver.config_json()
+    wire = quest.configured(family=family).to_json() if attached_wire is None else attached_wire
     return QuestConfigView(
         family=family,
-        attached=driver is not None,
+        attached=attached_wire is not None,
         config=json.loads(wire),
         buttons=list(QUEST_BUTTONS),
         actions=[action.value for action in anvil.apps.QuestAction],
@@ -1447,35 +1856,37 @@ def get_quest_config() -> QuestConfigView:
 def patch_quest_config(patch: Annotated[dict[str, Any], Body()]) -> QuestConfigView:
     """A JSON merge-patch over the configuration `GET /quest/config` gives, kept for the family's next attach and
     taken at once by an attached Quest driver: the bindings edited with no robot up."""
-    view = get_quest_config()
-    return _take_quest_config(family=view.family, wire=json.dumps(merge_patch(target=view.config, patch=patch)))
+    family = load_workcell().robot.arms[0].description.family
+    return _take_quest_config(family=family, edit=lambda current: merge_patch(target=current, patch=patch))
 
 
 @api.delete("/quest/config")
 def delete_quest_config() -> QuestConfigView:
     """Puts the configuration back to the one shipped for the saved workcell's arm family, at once on an attached Quest
     driver and for the family's next attach; where the headset is listened for stays, as no page sets it."""
-    view = get_quest_config()
-    shipped = json.loads(anvil.apps.QuestConfig.shipped(family=view.family).to_json())
-    reset = _take_quest_config(family=view.family, wire=json.dumps({**shipped, "address": view.config["address"]}))
-    hub.event(kind="settings", message=f"the {view.family} Quest configuration was reset to the shipped one")
+    family = load_workcell().robot.arms[0].description.family
+    shipped = json.loads(anvil.apps.QuestConfig.shipped(family=family).to_json())
+    reset = _take_quest_config(family=family, edit=lambda current: {**shipped, "address": current["address"]})
+    hub.event(kind="settings", message=f"the {family} Quest configuration was reset to the shipped one")
     return reset
 
 
-def _take_quest_config(family: str, wire: str) -> QuestConfigView:
-    """Hands `wire` to an attached Quest driver, or checks it, and keeps it for `family`'s next attach."""
-    driver = _quest_driver()
-    try:
-        if driver is not None:
-            driver.set_config_json(wire=wire)
-        else:
-            quest_config = anvil.apps.QuestConfig.from_json(wire=wire)
+def _take_quest_config(family: str, edit: Callable[[dict[str, Any]], dict[str, Any]]) -> QuestConfigView:
+    """Hands what `edit` makes of the configuration in force to an attached Quest driver, or checks it, and keeps it for
+    `family`'s next attach, read and kept as one change to the preferences, so of two edits at once each keeps the
+    other's."""
+
+    def change(preferences: config.Preferences) -> config.Preferences:
+        driver = _quest_driver()
+        attached_wire = None if driver is None else driver.config_json()
+        current = quest.configured(family=family).to_json() if attached_wire is None else attached_wire
+        quest_config = anvil.apps.QuestConfig.from_json(wire=json.dumps(edit(json.loads(current))), strict=True)
+        if driver is None or not driver.set_config(quest_config=quest_config):
             # Checked here, as an attached driver checks it, so a configuration the next attach refuses is not kept.
             quest_config.validate()
-            quest.keep(family=family, quest_config=quest_config)
-    except TypeError as error:
-        message = f"not the Quest's config, as GET /quest/config gives it: {type(error).__name__} {error}"
-        raise ApiError(status_code=422, code="refused", message=message) from error
+        return quest.kept(preferences=preferences, family=family, quest_config=quest_config)
+
+    config.update_preferences(change=change)
     return get_quest_config()
 
 
@@ -1484,10 +1895,9 @@ def post_quest_feel(body: QuestFeel) -> None:
     """Plays one cue on one controller as its haptic is set, as the Settings page lets it be felt. Refused with no Quest
     driver attached, and by the driver with no headset connected that takes commands: a streamer older than 1.3.0."""
     driver = _quest_driver()
-    if driver is None:
-        message = "Quest teleop is not on; turn it on with Activate to feel a cue"
+    if driver is None or not driver.play(cue=body.cue, hand=body.hand):
+        message = 'the Quest driver is not attached; PUT /driver {"name": "quest"} first (Quest teleop)'
         raise ApiError(status_code=409, code="no_quest_driver", message=message)
-    driver.play(cue=body.cue, hand=body.hand)
 
 
 @api.get("/quest/enabled")
@@ -1524,7 +1934,7 @@ def _switch_quest(hand: anvil.apps.QuestHand, on: bool | None, by: str, kind: st
 def _gloves_shown() -> None:
     """Refuses a glove route while the gloves are not turned on among the experimental features."""
     if not config.load_preferences().udcap_gloves:
-        message = "the UDCap gloves are off; turn them on under Settings › Experimental"
+        message = 'the UDCap gloves are off; PATCH /preferences {"udcap_gloves": true} (Settings › Experimental)'
         raise ApiError(status_code=409, code="alpha_off", message=message)
 
 
@@ -1587,11 +1997,13 @@ def post_gloves_mount() -> GlovesStatus:
     """Sets each arm a RealHand was found on up as carrying it, as the hand's description gives it: its CAN ID and its
     mass, as the arm's external gripper. Refused while the robot is up."""
     _gloves_shown()
-    _refuse_while_up(doing="setting the arms up for the RealHand")
-    workcell = load_workcell()
-    changed = gloves.mount(workcell=workcell)
+    with robot.saving_workcell():
+        _refuse_while_up(doing="setting the arms up for the RealHand")
+        workcell = load_workcell()
+        changed = gloves.mount(workcell=workcell)
+        if changed:
+            workcell.save(path=config.WORKCELL_PATH)
     if changed:
-        workcell.save(path=config.WORKCELL_PATH)
         hub.event(kind="settings", message=f"{' and '.join(changed)} were set up as carrying the RealHand")
     return get_gloves()
 
@@ -1601,7 +2013,7 @@ def get_force_feedback() -> ForceFeedback:
     """The leaders' force feedback: as the robot up runs it, else what the next robot with leaders comes up with,
     whatever the workcell is now, so it is set before leaders are chosen."""
     if "leader_follower" in robot.controllers:
-        return ForceFeedback.model_validate(robot.settings(controller="leader_follower")["force_feedback"])
+        return robot.settings(controller="leader_follower")["force_feedback"]
     return leader_follower.kept()
 
 
@@ -1616,7 +2028,7 @@ def patch_force_feedback(patch: Annotated[dict[str, Any], Body()]) -> ForceFeedb
         return feedback
     settings = robot.configure(controller="leader_follower", patch={"force_feedback": patch})
     leader_follower.keep(patch=patch)
-    return ForceFeedback.model_validate(settings["force_feedback"])
+    return settings["force_feedback"]
 
 
 @api.get("/protection")
@@ -1632,17 +2044,22 @@ def patch_protection(patch: Annotated[dict[str, Any], Body()]) -> ProtectionView
     """A JSON merge-patch over the limits `GET /protection` gives, kept for every robot brought up next and taken at
     once by one that is up, every level starting over as not tripped; a field set to `null` goes back to the shipped
     one. `{"temperature": {"levels": []}}` watches no temperature."""
-    wire = json.dumps(merge_patch(target=get_protection().limits.model_dump(mode="json"), patch=patch))
-    limits = anvil.control.ProtectionLimits.from_json(wire=wire)
-    protection.keep(limits=limits)
-    robot.set_protection(limits=limits)
+
+    def change(preferences: config.Preferences) -> config.Preferences:
+        wire = json.dumps(merge_patch(target=get_protection().limits, patch=patch))
+        limits = anvil.control.ProtectionLimits.from_json(wire=wire, strict=True)
+        robot.set_protection(limits=limits)
+        return protection.kept(preferences=preferences, limits=limits)
+
+    config.update_preferences(change=change)
     hub.event(kind="settings", message="the motor protection levels were changed")
     return get_protection()
 
 
 @api.get("/engagement")
 def get_engagement() -> Engagement:
-    """Whether the followers mirror their leaders; refused for a robot without leaders."""
+    """Whether the followers mirror their leaders while the leader_follower controller is active; refused for a robot
+    without leaders."""
     return Engagement(engaged=robot.settings(controller="leader_follower")["engaged"])
 
 
@@ -1669,20 +2086,21 @@ def get_keyboard_config() -> KeyboardConfigView:
 @api.patch("/keyboard/config")
 def patch_keyboard_config(patch: Annotated[dict[str, Any], Body()]) -> KeyboardConfigView:
     """A JSON merge-patch over the configuration `GET /keyboard/config` gives, kept for the next attach and taken at
-    once by an attached keyboard driver: `{"bindings": {"i": "move_forward", "w": null}}` moves forward from W to I."""
-    wire = json.dumps(merge_patch(target=get_keyboard_config().config, patch=patch))
-    driver = _keyboard_driver()
-    try:
+    once by an attached keyboard driver: `{"bindings": {"i": "move_forward", "w": null}}` moves forward from W to I.
+    Read and kept as one change to the preferences, so of two patches at once each keeps the other's."""
+
+    def change(preferences: config.Preferences) -> config.Preferences:
+        wire = json.dumps(merge_patch(target=get_keyboard_config().config, patch=patch))
+        driver = _keyboard_driver()
+        keyboard_config = anvil.apps.KeyboardConfig.from_json(wire=wire, strict=True)
         if driver is not None:
-            driver.set_config_json(wire=wire)
+            driver.set_config(keyboard_config=keyboard_config)
         else:
-            keyboard_config = anvil.apps.KeyboardConfig.from_json(wire=wire)
             # Checked here, as an attached driver checks it, so a configuration the next attach refuses is not kept.
             keyboard_config.validate()
-            keyboard.keep(keyboard_config=keyboard_config)
-    except TypeError as error:
-        message = f"not the keyboard's config, as GET /keyboard/config gives it: {type(error).__name__} {error}"
-        raise ApiError(status_code=422, code="refused", message=message) from error
+        return keyboard.kept(preferences=preferences, keyboard_config=keyboard_config)
+
+    config.update_preferences(change=change)
     return get_keyboard_config()
 
 
@@ -1699,17 +2117,6 @@ def _quest_driver() -> quest.Quest | None:
 @api.get("/preferences")
 def get_preferences() -> config.Preferences:
     return config.load_preferences()
-
-
-@api.put("/preferences")
-def put_preferences(preferences: config.Preferences, request: Request) -> config.Preferences:
-    return _set_preferences(
-        change=lambda current: _checked(
-            preferences=preferences,
-            current=current,
-            on_the_box=_on_the_box(request),
-        )
-    )
 
 
 @api.patch("/preferences")
@@ -1765,25 +2172,49 @@ def _follow_preferences(preferences: config.Preferences) -> None:
 
 
 def _refuse_unknown_scene(chosen: str | None, current: str | None) -> None:
-    """Refuses a scene the sim does not offer, but the one saved already, which a release that dropped it keeps."""
-    if chosen not in {None, current, *offered_scenes()}:
-        message = f"the sim has no scene {chosen!r}; it has {', '.join(offered_scenes())}"
+    """Refuses a scene the sim does not offer the workcell, none while none is saved, but the one saved already, which a
+    release that dropped it keeps."""
+    workcell = robot.workcell or (load_workcell() if config.WORKCELL_PATH.is_file() else None)
+    offered = [] if workcell is None else offered_scenes(robot=workcell.robot)
+    if chosen not in {None, current, *offered}:
+        message = f"the sim has no scene {chosen!r} for this workcell; it has {', '.join(offered) or 'none'}"
         raise ApiError(status_code=422, code="refused", message=message)
 
 
 def _checked(preferences: config.Preferences, current: config.Preferences, on_the_box: bool) -> config.Preferences:
     """`preferences`, refused naming the drivers when it offers one there is not, but the one saved already, which a
-    release that dropped it keeps; when it changes the tuning profiles or
-    the annotation presets, which their own routes keep numbered, or the sim chosen, which `PUT /robot/sim` switches;
-    when it moves the episodes, the LeRobot exports or the projects anywhere but a directory on the box or pins a
-    session there is not; when a page off the box would change who sees the cameras, which would leave keeping them to
-    the box's screen meaning nothing."""
+    release that dropped it keeps; when it changes the tuning profiles or the annotation presets, which their own routes
+    keep numbered, the Quest's or the keyboard's configuration, the force feedback or the motor protection, which their
+    own routes check, or the sim chosen, which `PUT /robot/sim` switches; when it moves the episodes, the LeRobot
+    exports or the projects anywhere but a directory on the box it can read and write, or into one another, or moves
+    one a recording or an export is using, or pins a session there is not; when it grows a preference keyed by names
+    past `MAX_NAMED_PREFERENCE_BYTES`; when a page off the box would change who sees the cameras, which would leave
+    keeping them to the box's screen meaning nothing."""
     if preferences.driver not in {None, current.driver, *DRIVERS}:
         message = f"no {preferences.driver} driver; the drivers are {', '.join(DRIVERS)}"
         raise ApiError(status_code=422, code="refused", message=message)
-    if (preferences.tuning, preferences.annotation_presets) != (current.tuning, current.annotation_presets):
-        message = "tuning and annotation_presets are changed through /tuning and /annotation-presets, not here"
+    # Each by its field and the route that changes it.
+    owned = {
+        ("tuning", "/tuning"): (preferences.tuning, current.tuning),
+        ("annotation_presets", "/annotation-presets"): (preferences.annotation_presets, current.annotation_presets),
+        ("quest_configs", "/quest/config"): (preferences.quest_configs, current.quest_configs),
+        ("keyboard_config", "/keyboard/config"): (preferences.keyboard_config, current.keyboard_config),
+        ("force_feedback", "/force-feedback"): (preferences.force_feedback, current.force_feedback),
+        ("motor_protection", "/protection"): (preferences.motor_protection, current.motor_protection),
+    }
+    if changed := [f"{field} is changed through {route}" for (field, route), (new, was) in owned.items() if new != was]:
+        message = f"{'; '.join(changed)}, not here"
         raise ApiError(status_code=422, code="refused", message=message)
+    for field in NAMED_PREFERENCES:
+        named = preferences.model_dump(mode="json", include={field})[field]
+        if named == current.model_dump(mode="json", include={field})[field]:
+            continue
+        if (size_bytes := len(json.dumps(named))) > MAX_NAMED_PREFERENCE_BYTES:
+            message = (
+                f"{field} would hold {size_bytes} bytes of JSON, past the {MAX_NAMED_PREFERENCE_BYTES} it may; set "
+                f"the entries no longer used to null"
+            )
+            raise ApiError(status_code=422, code="refused", message=message)
     if preferences.sim != current.sim:
         message = "sim is changed through PUT /robot/sim, which switches the robot over, not here"
         raise ApiError(status_code=422, code="refused", message=message)
@@ -1791,19 +2222,7 @@ def _checked(preferences: config.Preferences, current: config.Preferences, on_th
     if preferences.port != current.port:
         message = "port is changed through PUT /system/port, which restarts the web app onto it, not here"
         raise ApiError(status_code=422, code="refused", message=message)
-    # Each by the name the page gives it.
-    folders = {
-        "episodes": (preferences.episodes_root, current.episodes_root),
-        "LeRobot exports": (preferences.lerobot_exports_root, current.lerobot_exports_root),
-        "projects": (preferences.projects_root, current.projects_root),
-    }
-    for name, (folder, was) in folders.items():
-        if folder != was and not (folder.is_absolute() and folder.is_dir()):
-            message = (
-                f"{str(folder)!r} is not a folder on the robot's computer, so it cannot be the {name} folder; give the "
-                "full path of one already there, starting with /"
-            )
-            raise ApiError(status_code=422, code="refused", message=message)
+    _check_folders(preferences=preferences, current=current)
     if preferences.pinned_session not in {None, current.pinned_session}:
         recorder.session_named(root=preferences.episodes_root, name=preferences.pinned_session)
     if preferences.cameras_on_box_only != current.cameras_on_box_only and not on_the_box:
@@ -1813,6 +2232,56 @@ def _checked(preferences: config.Preferences, current: config.Preferences, on_th
         )
         raise ApiError(status_code=403, code="cameras_private", message=message)
     return preferences
+
+
+def _check_folders(preferences: config.Preferences, current: config.Preferences) -> None:
+    """Refuses `preferences` moving the episodes, the LeRobot exports or the projects anywhere but a directory on the
+    box the web app can read and write, or into one another, or moving one a recording or an export is using."""
+    # Each by the name the page gives it, with its default, which is made on first use and so may not be there yet.
+    folders = {
+        "episodes": (preferences.episodes_root, current.episodes_root, config.DEFAULT_EPISODES_ROOT),
+        "LeRobot exports": (
+            preferences.lerobot_exports_root,
+            current.lerobot_exports_root,
+            config.DEFAULT_LEROBOT_EXPORTS_ROOT,
+        ),
+        "projects": (preferences.projects_root, current.projects_root, config.DEFAULT_PROJECTS_ROOT),
+    }
+    for name, (folder, was, default) in folders.items():
+        if folder not in {was, default} and not (
+            folder.is_absolute() and folder.is_dir() and os.access(path=folder, mode=os.R_OK | os.W_OK | os.X_OK)
+        ):
+            message = (
+                f"{str(folder)!r} is not a folder on the robot's computer that the web app can read and write, so it "
+                f"cannot be the {name} folder; give the full path of one already there that it can, starting with /"
+            )
+            raise ApiError(status_code=422, code="refused", message=message)
+    if any(folder != was for folder, was, _default in folders.values()):
+        _refuse_nested(folders={name: folder for name, (folder, _was, _default) in folders.items()})
+    if preferences.episodes_root != current.episodes_root:
+        if recording.recording or recording.starting:
+            message = "an episode is being recorded into the episodes folder; move it once the recording stops"
+            raise ApiError(status_code=409, code="already_recording", message=message)
+        exporter.refuse_reading(within=current.episodes_root, doing="move the episodes folder")
+    if preferences.lerobot_exports_root != current.lerobot_exports_root and exporter.exporting is not None:
+        message = (
+            f"the LeRobot dataset {exporter.exporting} is being exported into the LeRobot exports folder; move it once "
+            "the export is done"
+        )
+        raise ApiError(status_code=409, code="exporting", message=message)
+
+
+def _refuse_nested(folders: dict[str, Path]) -> None:
+    """Refuses `folders`, each by the name the page gives it, where one is another or inside it: a session listed among
+    the episodes would be a dataset or a project, and deleting one would delete the other."""
+    for (name, folder), (other_name, other) in itertools.combinations(folders.items(), 2):
+        resolved, other_resolved = folder.resolve(), other.resolve()
+        if resolved.is_relative_to(other_resolved) or other_resolved.is_relative_to(resolved):
+            message = (
+                f"the {name} folder {str(folder)!r} and the {other_name} folder {str(other)!r} overlap; give each a "
+                "folder of its own, neither inside the other"
+            )
+            raise ApiError(status_code=422, code="refused", message=message)
 
 
 def _on_the_box(request: Request | WebSocket) -> bool:
@@ -1855,7 +2324,7 @@ def get_camera_modes(device: str) -> list[Mode]:
     return anvil.camera.modes(device=device)
 
 
-@api.get("/cameras/devices/frame")
+@api.get("/cameras/devices/frame", response_class=Response, responses=_bytes(media_type="image/jpeg"))
 def get_camera_device_frame(device: str, request: Request) -> Response:
     """One JPEG of what `device` sees, so a camera can be told apart before it is named; it is opened for the frame
     unless the workcell has it open."""
@@ -1883,15 +2352,17 @@ async def cameras_socket(websocket: WebSocket) -> None:
     await camera_stream.serve(websocket=websocket, cameras=cameras, private=private)
 
 
-@api.get("/cameras/{name}/frame")
+@api.get("/cameras/{name}/frame", response_class=Response, responses=_bytes(media_type="image/jpeg"))
 def get_camera_frame(name: str, request: Request) -> Response:
     _refuse_cameras(request)
     return Response(content=cameras.frame(name=name), media_type="image/jpeg")
 
 
 @api.post("/recording", status_code=202)
-def post_recording(body: RecordingStart | None = None) -> None:
+def post_recording(body: RecordingStart | None = None) -> RecordingStatus:
+    """Starts recording, `starting` until the episode opens; a `recording` event says when it has, or why it did not."""
     _start_recording(body=body or RecordingStart())
+    return recording.status()
 
 
 @api.get("/recording")
@@ -1910,7 +2381,7 @@ def get_live_layout() -> JSONResponse:
     Foxglove; refused while it is not serving."""
     layout = live.layout()
     if layout is None:
-        message = "the live view is not serving; turn it on in Settings and bring the robot up"
+        message = live.status().error or "the live view is not serving; turn it on in Settings and bring the robot up"
         raise ApiError(status_code=409, code="not_serving", message=message)
     headers = {"Content-Disposition": 'attachment; filename="anvil-live.foxglove-layout.json"'}
     return JSONResponse(content=layout, headers=headers)
@@ -1922,10 +2393,15 @@ def get_shares() -> GoodShares:
     return _shares(snapshot=robot.snapshot())
 
 
-@api.delete("/recording")
-def delete_recording(body: RecordingStop | None = None) -> anvil.recorder.RecorderStats:
+@api.delete("/recording", response_model=anvil.recorder.RecorderStats, responses=NOTHING_THERE)
+def delete_recording(body: RecordingStop | None = None) -> anvil.recorder.RecorderStats | Response:
     body = body or RecordingStop()
-    return recording.stop(discard=body.discard, outcome=body.outcome, note=body.note)
+    try:
+        return recording.stop(discard=body.discard, outcome=body.outcome, note=body.note)
+    except ApiError as refused:
+        if refused.body.code != ErrorCode.NOT_RECORDING:
+            raise
+    return Response(status_code=204)
 
 
 @api.put("/recording/channels", status_code=204)
@@ -1946,11 +2422,9 @@ def get_recording_channels() -> list[RecordingChannel]:
 def post_recording_messages(body: LoggedMessages) -> None:
     """Writes each message into the episode being recorded, in order, on a channel `PUT /recording/channels` declared;
     taken and dropped while nothing records, so a program can post all the time. A message without `t_ns` is stamped as
-    the web app received it."""
-    received_ns = time.monotonic_ns()
+    the web app writes it."""
     for message in body.messages:
-        t_ns = received_ns if message.t_ns is None else message.t_ns
-        recording.log(topic=message.topic, message=message.data, t_ns=t_ns)
+        recording.log(topic=message.topic, message=message.data, t_ns=message.t_ns)
 
 
 @api.get("/sessions")
@@ -1967,7 +2441,7 @@ def post_sessions(body: SessionCreate) -> SessionInfo:
         root=preferences.episodes_root, name=body.name, task=body.task, operator=body.operator
     )
     if body.pin:
-        _pin(name=session.name)
+        recording.pin(name=session.name)
     return _session_info(name=session.name)
 
 
@@ -1976,53 +2450,42 @@ def post_session_pin(name: str) -> SessionInfo:
     """Where a recording that names no session goes from now on, the headset's record buttons included."""
     preferences = config.load_preferences()
     recorder.session_named(root=preferences.episodes_root, name=name)
-    _pin(name=name)
+    recording.pin(name=name)
     return _session_info(name=name)
 
 
 @api.post("/sessions/{name}/rename")
 def post_session_rename(name: str, body: SessionRename) -> SessionInfo:
     """Renames the session, its directory with it, stopping a compression in it first; one pinned stays pinned under
-    its new name. Refused while an episode is being recorded into it, and for a name another session has."""
+    its new name. Refused while an episode is being recorded into it or exported from it, and for a name another
+    session has."""
     root = config.load_preferences().episodes_root
+    exporter.refuse_reading(within=root / name, doing="rename it")
     with compressor.set_aside(within=root / name):
         recording.rename_session(root=root, name=name, new_name=body.name)
-    config.update_preferences(
-        change=lambda preferences: (
-            preferences.model_copy(update={"pinned_session": body.name})
-            if preferences.pinned_session == name
-            else preferences
-        )
-    )
     return _session_info(name=body.name)
 
 
 @api.delete("/sessions/{name}", status_code=204)
 def delete_session(name: str) -> None:
     """Deletes the session and every episode in it, stopping a compression in it first; refused while one is being
-    recorded into it. One pinned is unpinned, so a recording that names no session goes into a new one."""
+    recorded into it or exported from it. One pinned is unpinned, so a recording that names no session goes into a new
+    one."""
     root = config.load_preferences().episodes_root
+    exporter.refuse_reading(within=root / name, doing="delete it")
     with compressor.set_aside(within=root / name):
         recording.remove_session(root=root, name=name)
-    config.update_preferences(
-        change=lambda preferences: (
-            preferences.model_copy(update={"pinned_session": None})
-            if preferences.pinned_session == name
-            else preferences
-        )
-    )
 
 
-@api.delete("/sessions/{name}/episodes/last")
-def delete_session_last_episode(name: str) -> Discarded:
+@api.delete("/sessions/{name}/episodes/last", response_model=Discarded, responses=NOTHING_THERE)
+def delete_session_last_episode(name: str) -> Discarded | Response:
     root = config.load_preferences().episodes_root
+    exporter.refuse_reading(within=root / name, doing="delete its newest episode")
     with compressor.set_aside(within=root / name):
-        return Discarded(episode=recording.discard_last(root=root, name=name))
-
-
-def _pin(name: str) -> None:
-    config.update_preferences(change=lambda preferences: preferences.model_copy(update={"pinned_session": name}))
-    hub.event(kind="recording", message=f"recording goes into {name}")
+        discarded = recording.discard_last(root=root, name=name)
+    if discarded is None:
+        return Response(status_code=204)
+    return Discarded(index=int(discarded))
 
 
 def _session_info(name: str) -> SessionInfo:
@@ -2032,7 +2495,9 @@ def _session_info(name: str) -> SessionInfo:
 @api.get("/episodes")
 def get_episodes() -> list[Episode]:
     root = config.load_preferences().episodes_root
-    return recorder.episodes(root=root, compressing=compressor.compressing, queued=compressor.queued(root=root))
+    # Queued first: one that starts compressing in between is then listed as both, never as neither.
+    queued = compressor.queued(root=root)
+    return recorder.episodes(root=root, compressing=compressor.compressing, queued=queued)
 
 
 @api.get("/episodes/disk")
@@ -2040,7 +2505,7 @@ def get_episodes_disk() -> Disk:
     return recorder.disk(root=config.load_preferences().episodes_root)
 
 
-@api.get("/episodes/archive", response_class=StreamingResponse)
+@api.get("/episodes/archive", response_class=StreamingResponse, responses=_bytes(media_type="application/x-tar"))
 def get_episodes_archive(
     session: Annotated[list[str] | None, Query()] = None, episode: Annotated[list[str] | None, Query()] = None
 ) -> StreamingResponse:
@@ -2063,9 +2528,15 @@ def get_episodes_archive(
     )
 
 
-@api.get("/episodes/{session}/{index}.mcap")
+@api.get(
+    "/episodes/{session}/{index}.mcap",
+    response_class=FileResponse,
+    responses=_bytes(media_type="application/octet-stream"),
+)
 def get_episode_mcap(session: str, index: int) -> FileResponse:
-    path = recorder.episode_path(root=config.load_preferences().episodes_root, session=session, index=index)
+    path = recording.finished(
+        path=recorder.episode_path(root=config.load_preferences().episodes_root, session=session, index=index)
+    )
     return FileResponse(path=path, media_type="application/octet-stream", filename=f"{session}-{path.name}")
 
 
@@ -2075,9 +2546,11 @@ def get_episode_inspection(session: str, index: int) -> EpisodeInspection:
     return inspection.inspect(path=recording.finished(path=path))
 
 
-@api.get("/episodes/{session}/{index}/inspect/frame")
+@api.get(
+    "/episodes/{session}/{index}/inspect/frame", response_class=Response, responses=_bytes(media_type="image/jpeg")
+)
 def get_episode_inspection_frame(
-    session: str, index: int, camera: str, request: Request, t_s: Annotated[float, Query(ge=0.0)] = 0.0
+    session: str, index: int, camera: str, request: Request, t_s: Annotated[float, Query(ge=0.0, le=1e9)] = 0.0
 ) -> Response:
     """The JPEG of `camera`'s first frame at or after `t_s` seconds from its first in the episode."""
     _refuse_cameras(request)
@@ -2088,7 +2561,9 @@ def get_episode_inspection_frame(
 
 @api.get("/episodes/{session}/{index}/annotations")
 def get_episode_annotations(session: str, index: int) -> list[EpisodeAnnotation]:
-    path = recorder.episode_path(root=config.load_preferences().episodes_root, session=session, index=index)
+    path = recording.finished(
+        path=recorder.episode_path(root=config.load_preferences().episodes_root, session=session, index=index)
+    )
     first_ns = inspection.first_tick_ns(path=path)
     return [
         EpisodeAnnotation(
@@ -2104,7 +2579,9 @@ def get_episode_annotations(session: str, index: int) -> list[EpisodeAnnotation]
 def put_episode_annotations(session: str, index: int, body: list[EpisodeAnnotation]) -> list[EpisodeAnnotation]:
     """Replaces what is said about the episode with `body`, written into its file, the ones before kept there as
     history. Refused for one being recorded or compressed."""
-    path = recorder.episode_path(root=config.load_preferences().episodes_root, session=session, index=index)
+    path = recording.finished(
+        path=recorder.episode_path(root=config.load_preferences().episodes_root, session=session, index=index)
+    )
     first_ns = inspection.first_tick_ns(path=path)
     if first_ns is None and any(said.t_s is not None for said in body):
         message = "the episode recorded no tick to pin an annotation to; say it of the whole episode, t_s null"
@@ -2128,7 +2605,7 @@ def put_episode_outcome(session: str, index: int, body: EpisodeOutcome) -> Episo
     """Relabels how the episode went, written into its file, the labels before kept there as history. Refused for one
     being recorded or compressed."""
     root = config.load_preferences().episodes_root
-    path = recorder.episode_path(root=root, session=session, index=index)
+    path = recording.finished(path=recorder.episode_path(root=root, session=session, index=index))
     with compressor.held(path=path):
         anvil.recorder.label(episode=path, outcome=body.outcome, note=body.note)
     return next(episode for episode in get_episodes() if (episode.session, episode.index) == (session, index))
@@ -2137,19 +2614,20 @@ def put_episode_outcome(session: str, index: int, body: EpisodeOutcome) -> Episo
 @api.post("/episodes/{session}/{index}/compress", status_code=202)
 def post_episode_compress(session: str, index: int) -> None:
     """Compresses the episode in place, its cameras' JPEGs to H.264: lossy, and it replaces the file for good. Refused
-    unless the robot is idle, and stopped, the episode left as it was, once it is not. A `recording` event says when it
-    is done, or why it was not."""
-    compressor.ask(
-        path=recorder.episode_path(root=config.load_preferences().episodes_root, session=session, index=index)
-    )
+    for one being recorded, cut off or compressed already, and unless the robot is idle, and stopped, the episode left
+    as it was, once it is not. A `recording` event says when it is done, or why it was not."""
+    path = recorder.episode_path(root=config.load_preferences().episodes_root, session=session, index=index)
+    compressor.ask(path=recorder.compressible(path=recording.finished(path=path)))
 
 
 @api.delete("/episodes/{session}/{index}")
 def delete_episode(session: str, index: int) -> None:
     """Deletes the episode and its layout, stopping its compression first if one is under way. Refused for the one
-    being recorded."""
-    path = recorder.episode_path(root=config.load_preferences().episodes_root, session=session, index=index)
-    recording.finished(path=path)
+    being recorded or exported."""
+    path = recording.not_recording(
+        path=recorder.episode_path(root=config.load_preferences().episodes_root, session=session, index=index)
+    )
+    exporter.refuse_reading(within=path, doing="delete it")
     with compressor.set_aside(within=path):
         path.unlink()
     anvil.recorder.layout_path(episode=path).unlink(missing_ok=True)
@@ -2178,8 +2656,8 @@ def _annotate(preset_id: int, kind: str) -> None:
     preset = next((preset for preset in presets if preset.id == preset_id), None)
     if preset is None:
         message = (
-            f"no annotation {preset_id}, since it was deleted; pin another, or bind a Quest button to another under "
-            "Settings › Quest › Buttons"
+            f"no annotation {preset_id}; pin another, or bind a Quest button to another with PATCH /quest/config "
+            "(Settings › Quest › Buttons)"
         )
         raise ApiError(status_code=404, code="not_found", message=message)
     where = recording.annotate(key=preset.key, value=preset.value)
@@ -2216,6 +2694,9 @@ def put_annotation_presets(body: list[AnnotationPresetEdit]) -> list[config.Anno
             seen.add((edit.key, edit.value))
             if edit.id is None:
                 edit_id, next_id = next_id, next_id + 1
+            elif any(preset.id == edit.id for preset in presets):
+                message = f"annotation {edit.id} is given twice; give each its own id, or leave the id out to add one"
+                raise ApiError(status_code=422, code="refused", message=message)
             elif edit.id in kept:
                 edit_id = edit.id
             else:
@@ -2238,18 +2719,28 @@ def get_lerobot_datasets() -> list[Dataset]:
 @api.post("/lerobot/datasets", status_code=202)
 def post_lerobot_datasets(body: DatasetExportStart) -> Dataset:
     """Exports every episode of each of `body.sessions` and each of `body.episodes` into a new LeRobot dataset on the
-    box, encoding their video: minutes of CPU. Refused unless the robot is idle, and canceled, nothing kept, once it is
-    not. A `lerobot` event says when it is done, or why it was not."""
+    box, encoding their video: minutes of CPU. An episode cut off by a crash is left out, as the `lerobot` event the
+    export starts with says. Refused unless the robot is idle, and canceled, nothing kept, once it is not. A `lerobot`
+    event says when it is done, or why it was not."""
     picked = recorder.picked(
         root=config.load_preferences().episodes_root,
         sessions=body.sessions,
         episodes=body.episodes,
         recording=recording.path,
     )
-    return Dataset(name=exporter.start(episodes=picked, codec=body.codec), exporting=True)
+    cut_off = [path for path in picked if not recorder.is_finished(path=path)]
+    if len(cut_off) == len(picked):
+        message = "every episode picked was cut off by a crash or a power cut, and none of them exports; pick others"
+        raise ApiError(status_code=422, code="unfinished", message=message)
+    name = exporter.start(episodes=[path for path in picked if path not in cut_off], codec=body.codec, cut_off=cut_off)
+    return Dataset(name=name, exporting=True)
 
 
-@api.get("/lerobot/datasets/{name}/archive", response_class=StreamingResponse)
+@api.get(
+    "/lerobot/datasets/{name}/archive",
+    response_class=StreamingResponse,
+    responses=_bytes(media_type="application/x-tar"),
+)
 def get_lerobot_dataset_archive(name: str) -> StreamingResponse:
     """The dataset as one tar of its directory, which LeRobot opens as it is once unpacked."""
     path = exporter.path(name=name)
@@ -2273,18 +2764,16 @@ def _start_recording(body: RecordingStart) -> None:
     """Records the loop and every open camera into the session `body` names, else the pinned one, else a new one,
     which is pinned so the next episode follows it."""
     runtime, workcell = robot.runtime, robot.workcell
+    if robot.phase == Phase.ESTOPPED:
+        message = "the robot is e-stopped; POST /robot/release (Release) first"
+        raise ApiError(status_code=409, code="estopped", message=message)
     if runtime is None or workcell is None or robot.phase not in {Phase.UP, Phase.HOMING, Phase.BURNING_IN}:
-        raise ApiError(status_code=409, code="no_robot", message="the robot is not up; Activate it first")
-    preferences = config.load_preferences()
-    name = body.name or preferences.pinned_session
-    if name is None:
-        name = anvil.recorder.Session(root=preferences.episodes_root).name
-        _pin(name=name)
+        raise ApiError(status_code=409, code="no_robot", message=NOT_UP)
     recording.start(
         workcell=workcell,
         runtime=runtime,
-        root=preferences.episodes_root,
-        name=name,
+        root=config.load_preferences().episodes_root,
+        name=body.name,
         task=body.task,
         operator=body.operator,
         drivers=robot.drivers_fields(),
@@ -2331,9 +2820,17 @@ def get_burn_in() -> BurnInStatus:
 @api.post("/burn-in", status_code=202)
 def post_burn_in(body: BurnInStart) -> None:
     """Starts a burn-in of the robot that is up, refused before anything moves for a sequence that does not fit it."""
+    if robot.phase == Phase.ESTOPPED:
+        raise ApiError(status_code=409, code="estopped", message=f"{robot.error}, then start the burn-in again")
+    if burn_ins.running:
+        raise ApiError(status_code=409, code="busy", message="a burn-in is running; stop it with DELETE /burn-in first")
     robot_config = robot.robot_config
     if robot_config is None or robot.phase != Phase.UP:
-        message = f"the robot is {robot.phase}; Activate it, and let any motion finish, first"
+        message = NOT_UP
+        if robot.phase in {Phase.STARTING, Phase.HOMING}:
+            message = f"the robot is {robot.phase}; start the burn-in once it is up"
+        if robot.phase == Phase.FAILED:
+            message = f"the robot stopped: {robot.error}"
         raise ApiError(status_code=409, code="no_robot", message=message)
     sequence = burn_in.sequence_for(robot_config=robot_config, mount=body.mount)
     if body.start_pose >= len(sequence.poses_deg):
@@ -2348,7 +2845,7 @@ def post_burn_in(body: BurnInStart) -> None:
                 robot_config=running_config,
                 sequence=sequence,
                 start=body,
-                failed=lambda: robot.phase in {Phase.ESTOPPED, Phase.FAILED},
+                stopped_by=lambda: robot.error if robot.phase in {Phase.ESTOPPED, Phase.FAILED} else None,
             ),
             abandon=burn_ins.abandon,
             stop=lambda: burn_ins.ask(what="stop"),
@@ -2370,25 +2867,36 @@ def post_burn_in_resume() -> None:
     burn_ins.ask(what="resume")
 
 
-@api.delete("/burn-in", status_code=202)
-def delete_burn_in() -> None:
+@api.delete("/burn-in", status_code=202, responses=NOTHING_THERE, response_model=None)
+def delete_burn_in() -> Response | None:
     """Ends the run at the next pass: the arms stop where they are and go straight back to rest."""
-    burn_ins.ask(what="stop")
+    if not burn_ins.ask(what="stop"):
+        return Response(status_code=204)
+    return None
 
 
 @api.get("/hardware")
-def get_hardware(configure_buses: bool = True) -> HardwareReport:
+def get_hardware() -> HardwareReport:
+    """The links and joints while the robot is up; while it is down, every CAN interface read as it stands, none
+    configured and a link lit by `PUT /hardware/enabled` left lit."""
+    return hardware.report(robot=robot, configure_buses=False)
+
+
+@api.post("/hardware/probe")
+def post_hardware_probe() -> HardwareReport:
+    """As `GET /hardware`, but while the robot is down every CAN interface is configured first and a lit link let go,
+    as an Activate does: a probe ends a link a closed page left on rather than waiting on it."""
     if robot.runtime is None:
-        # As for an up: a probe ends a lit link a closed page left on, rather than waiting on it.
         enabled.release()
-    return hardware.report(robot=robot, configure_buses=configure_buses)
+    return hardware.report(robot=robot, configure_buses=True)
 
 
 @api.put("/hardware/enabled", status_code=204)
 def put_hardware_enabled(body: EnableLink) -> None:
-    """Enables every motor on the link limp, lights green and holding nothing, letting go of any link enabled before;
-    the robot stays down until `DELETE`. Nothing moves."""
-    enabled.enable(robot=robot, interface=body.interface)
+    """Enables the link's motors limp, lights green and holding nothing, letting go of any link enabled before; the
+    robot stays down until `DELETE`. Nothing moves."""
+    motors = [anvil.hw.DamiaoMotor(slave_id=motor.slave, master_id=motor.master) for motor in body.motors]
+    enabled.enable(robot=robot, interface=body.interface, motors=motors)
 
 
 @api.delete("/hardware/enabled", status_code=204)
@@ -2413,10 +2921,12 @@ def post_zeroing_zero(body: ZeroInPlace) -> list[dict[str, Any]]:
 
 
 @api.get("/zeroing/plan")
-def get_zeroing_plan(variant: str, motors: Annotated[list[str] | None, Query()] = None) -> str:
-    """The automatic run's plan for the shipped `variant`, of the joints `motors` names or every one, one step per line
-    as `anvil.hw.ZeroAuto.plan` writes it: what the page shows an arm doing before it does it. Moves nothing."""
-    return anvil.hw.ZeroAuto.plan(description=anvil.workcell.ArmDescription.shipped(variant=variant), motors=motors)
+def get_zeroing_plan(variant: str, joints: Annotated[list[str] | None, Query()] = None) -> dict[str, Any]:
+    """The automatic run's plan for the shipped `variant`, of the joints `joints` names or every one, as
+    `anvil.hw.ZeroAuto.plan` returns it, its `steps` a list: what the page shows an arm doing before it does it. Moves
+    nothing."""
+    with zeroing.api_words():
+        return anvil.hw.ZeroAuto.plan(description=anvil.workcell.ArmDescription.shipped(variant=variant), joints=joints)
 
 
 @api.get("/zeroing")
@@ -2435,7 +2945,7 @@ def post_zeroing(body: ZeroingStart) -> ZeroingStatus:
         arm=body.arm,
         interface=body.interface,
         run=body.run,
-        motors=body.motors,
+        joints=body.joints,
         allow_missing=body.allow_missing,
         version=body.version,
     )
@@ -2458,14 +2968,15 @@ def post_zeroing_hold() -> ZeroingStatus:
 
 @api.post("/zeroing/commit")
 def post_zeroing_commit(body: ZeroingCommit | None = None) -> ZeroingStatus:
-    zeroings.commit(motor=None if body is None else body.motor)
+    zeroings.commit(joint=None if body is None else body.joint)
     return zeroings.status()
 
 
-@api.delete("/zeroing")
-def delete_zeroing() -> ZeroingStatus:
+@api.delete("/zeroing", response_model=ZeroingStatus, responses=NOTHING_THERE)
+def delete_zeroing() -> ZeroingStatus | Response:
     """Lets the arm go wherever it is, every motor disabled, zeroing nothing: an automatic run's arm falls."""
-    zeroings.abort()
+    if not zeroings.abort():
+        return Response(status_code=204)
     return zeroings.status()
 
 
@@ -2638,6 +3149,18 @@ def post_projects(body: ProjectCreate) -> Project:
 
 
 app.include_router(api)
+_fastapi_openapi = app.openapi
+
+
+def _openapi() -> dict[str, Any]:
+    """FastAPI's document, with the schemas of the SDK's own JSON its routes point at among its components."""
+    if app.openapi_schema is None:
+        app.openapi_schema = sdk_schemas.place(document=_fastapi_openapi())
+    return app.openapi_schema
+
+
+app.openapi = _openapi
+app.add_middleware(origin.SameOrigin)
 if DOCS is not None:
     app.mount("/sdk-docs", StaticFiles(directory=DOCS, html=True), name="sdk-docs")
 app.add_route("/mcp", agent_mcp.Endpoint(mcp=AGENT_MCP), include_in_schema=False)
@@ -2667,6 +3190,8 @@ def _page_file(file: Path, cache_control: str, request: Request) -> Response:
 def get_page(path: str, request: Request) -> Response:
     """A file of the frontend's build, else its index.html, which routes the path in the browser."""
     if path == "api" or path.startswith("api/"):
+        if _allowed(scope=request.scope):
+            raise StarletteHTTPException(status_code=HTTPStatus.METHOD_NOT_ALLOWED)
         raise ApiError(status_code=404, code="not_found", message=f"no route /{path}; the API's routes are at /docs")
     # Reached only while the docs are not built, since their mount is matched first. A 404, so the skill's install line
     # fails at `curl -f` rather than handing this page to `tar`.
@@ -2674,12 +3199,26 @@ def get_page(path: str, request: Request) -> Response:
         return HTMLResponse(content=DOCS_NOT_BUILT, status_code=404)
     if FRONTEND is None:
         return HTMLResponse(content=NOT_BUILT)
+    # A .gz the build wrote is how the file beside it is sent, as `_page_file` does, never a file of its own.
+    if path.endswith(".gz"):
+        message = f"{path} is not served on its own; ask for the file without .gz, which is sent gzipped when it can"
+        raise ApiError(status_code=404, code="not_found", message=message)
     file = (FRONTEND / path).resolve()
     if path.startswith("assets/"):
-        if not (file.is_file() and file.is_relative_to(FRONTEND)):
+        if not (_is_file(path=file) and file.is_relative_to(FRONTEND)):
             raise ApiError(status_code=404, code="not_found", message=f"the frontend's build has no {path}")
         # Vite names what it writes under assets/ by its content's hash, so a name always means the same bytes.
         return _page_file(file=file, cache_control="public, max-age=31536000, immutable", request=request)
-    if not (path and file.is_file() and file.is_relative_to(FRONTEND)):
+    if not (path and _is_file(path=file) and file.is_relative_to(FRONTEND)):
         file = FRONTEND / "index.html"
     return _page_file(file=file, cache_control="no-cache", request=request)
+
+
+def _is_file(path: Path) -> bool:
+    """Whether `path` is a file; not one for a name longer than the filesystem allows, which it refuses to look up."""
+    try:
+        return path.is_file()
+    except OSError as error:
+        if error.errno != errno.ENAMETOOLONG:
+            raise
+        return False

@@ -12,13 +12,16 @@ from pathlib import Path
 # 8000 that uvicorn, `http.server`, Django and mkdocs default to, which a customer's own server on the box would take.
 PREFERENCES = Path(".anvil") / "web.json"
 DEFAULT_PORT = 8026
+# The ports the web app may be moved to: not one a user cannot bind, as one under 1024 is.
+MIN_PORT = 1024
+MAX_PORT = 65535
 
 
 def saved_port(home: Path) -> int:
-    """The port saved in `home`'s preferences, else `DEFAULT_PORT`. Read on its own, so `anvil-web setup`, as root,
-    reads the one the service runs as."""
+    """The port saved in `home`'s preferences, else `DEFAULT_PORT`, also for one a hand edit left out of range. Read on
+    its own, so `anvil-web setup`, as root, reads the one the service runs as."""
     try:
         port = json.loads((home / PREFERENCES).read_text()).get("port", DEFAULT_PORT)
     except (OSError, ValueError, AttributeError):
         return DEFAULT_PORT
-    return port if isinstance(port, int) else DEFAULT_PORT
+    return port if type(port) is int and MIN_PORT <= port <= MAX_PORT else DEFAULT_PORT

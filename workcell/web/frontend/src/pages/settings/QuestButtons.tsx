@@ -20,7 +20,7 @@ import { useLoaded } from '../robot-info/data'
 import { AxisLockSetting } from './AxisLockSetting'
 import { NumberField } from './NumberField'
 import type { AnnotationPreset } from './Annotations'
-import { type HapticsWire, QuestHaptics } from './QuestHaptics'
+import { QuestHaptics } from './QuestHaptics'
 import { NoWorkcell } from './NoWorkcell'
 
 type View = Schemas['QuestConfigView']
@@ -147,19 +147,7 @@ export function QuestButtons({ saved }: { saved: WorkcellWire | null | undefined
     )
   }
 
-  const config = view.config as {
-    motion_frame: string
-    position_scale: number
-    velocity_ff: boolean
-    rigid: boolean
-    axis_locks: (string | null)[]
-    // The axes each arm keeps while locked; absent from an app that keeps them on its buttons instead.
-    axis_lock?: string[]
-    bindings: Record<string, string>
-    holds: Record<string, string>
-    hold_ns: number
-    haptics: HapticsWire
-  }
+  const config = view.config
   const followers = saved?.robot.arms.filter((arm) => arm.role === 'follower').length ?? 0
   const recordBound = [...Object.values(config.bindings), ...Object.values(config.holds)].some(
     (binding) => binding.startsWith('record_') || binding.startsWith('toggle_recording')
@@ -258,7 +246,7 @@ export function QuestButtons({ saved }: { saved: WorkcellWire | null | undefined
           {saved && (
             <AxisLockSetting
               saved={saved}
-              locks={config.axis_lock}
+              locks={config.axis_lock ?? undefined}
               held={config.axis_locks}
               busy={busy}
               onPatch={(name, body) => void patch(name, body)}

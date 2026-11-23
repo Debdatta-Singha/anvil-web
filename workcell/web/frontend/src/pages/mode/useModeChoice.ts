@@ -25,6 +25,19 @@ type Report = Schemas['Report']
 /** What the fit check of one candidate came to: the readiness report, or why the backend would not run it. */
 type CheckResult = { report: Report } | { refused: unknown }
 
+/** The robot and control a choice starts from, and whether a policy drives beside the control; a `null` control is the
+ * policy alone. */
+export interface Start {
+  robot: string | null
+  control: Control | null
+  policy?: boolean
+}
+
+/** Who drives, as `start` says it. */
+function drivesOf(start: Start | null): Drives {
+  return start?.control === null ? 'policy' : start?.policy === true ? 'both' : 'teleop'
+}
+
 // The presets, fetched once per page load: they are compiled into the SDK and do not change while it runs.
 let presetsOnce: Promise<Preset[]> | null = null
 
@@ -55,7 +68,7 @@ export function useModeChoice({
   heldFor,
 }: {
   current: Mode | null
-  initial: { robot: string | null; control: Control | null; policy?: boolean } | null
+  initial: Start | null
   currentSim: boolean
   initialSim: boolean
   saved: WorkcellWire | null
@@ -68,9 +81,7 @@ export function useModeChoice({
   const [robot, setRobot] = useState<string | null>(initial?.robot ?? null)
   // The teleop control, kept while the policy alone drives so choosing teleop again comes back to it.
   const [control, setControl] = useState<Control>(initial?.control ?? 'quest')
-  const [drives, setDrives] = useState<Drives>(
-    initial?.control === null ? 'policy' : initial?.policy === true ? 'both' : 'teleop'
-  )
+  const [drives, setDrives] = useState<Drives>(drivesOf(initial))
   const teleop = drives === 'policy' ? null : control
   // Whether a deployed policy runs with DAgger, kept while teleop drives, so choosing the policy picks it up again.
   const [keptDagger, setKeptDagger] = useState(false)
@@ -186,6 +197,13 @@ export function useModeChoice({
     })
   }
 
+  /** Starts the robot, control and drives over from `start`, as `initial` does: what a survey found, once it answers. */
+  function preselect(start: Start) {
+    setRobot(start.robot)
+    setControl(start.control ?? 'quest')
+    setDrives(drivesOf(start))
+  }
+
   const checking = robotDown && !sim && !held && key !== null && result === undefined
   const failed = !sim && result !== undefined && 'report' in result && !result.report.ok
 
@@ -195,6 +213,7 @@ export function useModeChoice({
     robots,
     chosenRobot,
     setRobot,
+    preselect,
     control,
     setControl,
     drives,
@@ -258,8 +277,9 @@ export function keptOver(placed: WorkcellWire, saved: WorkcellWire | null): Work
     return { ...placed, keep_out: keepOut, robot: { ...placed.robot, arms } }
   }
   // A mount is the robot's unit standing somewhere, told apart by the prefix its links take.
-  const mountsOf = (wire: WorkcellWire) => wire.robot.mounts as { prefix: string }[]
-  const mounts = mountsOf(placed).map((mount) => mountsOf(saved).find((one) => one.prefix === mount.prefix) ?? mount)
+  const mounts = placed.robot.mounts.map(
+    (mount) => saved.robot.mounts.find((one) => one.prefix === mount.prefix) ?? mount
+  )
   const robot = { ...placed.robot, urdf: saved.robot.urdf, mounts, lift_raised_m: saved.robot.lift_raised_m, arms }
   return { ...placed, keep_out: keepOut, robot }
 }

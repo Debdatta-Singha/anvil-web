@@ -1,12 +1,12 @@
-import { Check, Lightbulb, RotateCw } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
+import { ArrowRight, Check, ChevronDown, GripVertical, Lightbulb, RotateCw } from 'lucide-react'
+import { useEffect, useRef, useState, type PointerEvent } from 'react'
 
 import { call, client, type Schemas } from '@/api/client'
-import type { WorkcellWire } from '@/api/workcell'
+import { robotName, type WorkcellWire } from '@/api/workcell'
 import { ErrorNote } from '@/components/ErrorNote'
 import { Button } from '@/components/ui/Button'
 import { Spinner } from '@/components/ui/Spinner'
-import { useAction } from '@/lib/useAction'
 import { cn } from '@/lib/utils'
 import { armLabel } from '@/pages/robot-info/data'
 
@@ -14,21 +14,75 @@ import type { ArmLink, PlacedBy } from './armLinks'
 import { lifeStatus, type ArmLife } from './armsAlive'
 
 type HardwareReport = Schemas['HardwareReport']
+type Port = Schemas['SurveyedInterface']
 
-/** What filled an arm's port in, in a few words; `null` for someone. */
-const PLACED_BY: Record<PlacedBy, string> = {
-  records: 'From the motors’ records',
-  only: 'The only interface with motors',
-  link_name: 'From the interface’s name',
-  guess: 'Best guess',
+/** What put an arm on its interface, on the line between the two; `null` for someone. */
+const PLACED_BY: Record<PlacedBy, { label: string; title: string }> = {
+  records: { label: 'from records', title: 'The motors on this interface are flashed as this arm' },
+  only: { label: 'only one', title: 'The only interface with motors on it' },
+  guess: { label: 'guess', title: 'Nothing on CAN tells these arms apart, so this is a guess to confirm' },
+}
+const PLACED_BY_YOU = { label: 'set by you', title: 'Set by you' }
+
+// How far a press travels before it is a drag and not a tap, px.
+const DRAG_START_PX = 6
+
+/** An arm chip being dragged: where the pointer is, and the interface under it. */
+interface Drag {
+  arm: string
+  x: number
+  y: number
+  over: string | null
+}
+
+/** The interface whose row is under a point of the page. */
+function portAt(x: number, y: number): string | null {
+  return document.elementFromPoint(x, y)?.closest('[data-port]')?.getAttribute('data-port') ?? null
+}
+
+/** The arm a surveyed interface's motors make, as a customer knows it, e.g. `OpenYAM`; `null` where they make none. */
+function madeOf(port: Port): string | null {
+  const variant = port.identified?.candidates[0]?.variant
+  const [family, version] = variant?.split('/v') ?? []
+  return family && version ? robotName(family, Number(version)) : null
+}
+
+/** How many motors of the arm a surveyed interface's motors make did not answer. */
+function missingOn(port: Port): number {
+  return port.identified?.candidates[0]?.missing.length ?? 0
+}
+
+/** How the matching stands: done, or what it still wants of someone, the arms' check `lives` counted once it is in. */
+function statusOf(
+  wire: WorkcellWire,
+  links: ArmLink[],
+  ports: Port[],
+  lives: ArmLife[] | null
+): { done: boolean; text: string } {
+  const names = (found: ArmLink[]) => found.map((link) => armLabel(wire, link.arm)).join(', ')
+  if (links.some((link) => link.link !== null && link.placedBy === 'guess')) {
+    return { done: false, text: 'Confirm which arm is which' }
+  }
+  const unplaced = links.filter((link) => link.link === null)
+  if (unplaced.length > 0) return { done: false, text: `${names(unplaced)}: not on an interface` }
+  const portOf = (link: ArmLink) => ports.find((port) => port.interface === link.link)
+  const quiet = links.filter((link) => portOf(link)?.motors.length === 0)
+  if (quiet.length > 0) return { done: false, text: `${names(quiet)}: no motors answering` }
+  const short = links.filter((link) => {
+    const life = lives?.find((found) => found.arm === link.arm)
+    return (life !== undefined && !lifeStatus(life).ok) || missingOn(portOf(link)!) > 0
+  })
+  if (short.length > 0) return { done: false, text: `${names(short)}: some motors not answering` }
+  return { done: true, text: links.some((link) => link.placedBy === null) ? 'Matched by you' : 'Matched automatically' }
 }
 
 /**
- * Which arm is on which CAN port, as a grid to match them: an arm a row, the ports with motors its choices, each port by
- * the name the machine gives it and how many motors answered on it, the one the arm is on filled in from the survey
- * and changed with a click, which swaps whichever arm was there. A port can be lit up, its motors enabled limp and
- * green against the others' red, and the arm that glows picked: once all but one are said, the last is the last. Ports
- * with no motors are listed apart. Beside each arm, what its check heard, once it is in.
+ * Which arm is on which CAN interface, as one setup step in a box of its own: folded to a line where the survey matched
+ * every arm, open where it wants someone. Open, every interface the machine has is a row: its name, the motors that
+ * answered on it and the arm they make, wired to the arm it carries, which someone changes by dragging the arm to
+ * another row or picking one from its menu, whichever arm was there swapping over. An interface can be lit up, its
+ * motors enabled limp and green against the others' red, and the arm that glows picked on its row: the way to the
+ * matching for someone who cannot tell the interfaces apart, not the matching itself.
  */
 export function ArmMap({
   wire,
@@ -40,6 +94,7 @@ export function ArmMap({
   lit,
   onLit,
   onAssign,
+  onConfirm,
   onReread,
 }: {
   wire: WorkcellWire
@@ -48,48 +103,63 @@ export function ArmMap({
   /** Each arm as its check heard it, `null` while there is none. */
   lives: ArmLife[] | null
   checking: boolean
-  /** The arms someone has put on their ports. */
+  /** The arms someone has put on their interfaces. */
   said: string[]
   lit: string | null
   onLit: (port: string | null) => void
   /** Puts `arm` on `port`, said by someone, inferring the last arm where it can. */
   onAssign: (arm: string, port: string) => void
-  /** Reads the CAN ports again, for an arm plugged in or powered since. */
+  /** Keeps every guessed arm where it is, said by someone. */
+  onConfirm: () => void
+  /** Reads the CAN interfaces again, for an arm plugged in or powered since. */
   onReread: () => void
 }) {
-  const action = useAction()
-  const [lighting, setLighting] = useState<string | null>(null)
-  const all = hardware.interfaces ?? []
-  const ports = all.filter((port) => port.motors.length > 0)
-  const empty = all.filter((port) => port.motors.length === 0)
+  const ports = hardware.interfaces ?? []
+  const status = statusOf(wire, links, ports, lives)
+  // Someone's own folding, which outranks the step's: open while it wants them, folded once done.
+  const [folded, setFolded] = useState<boolean | null>(null)
+  const open = folded === null ? !status.done : !folded
+  const [menu, setMenu] = useState<string | null>(null)
+  const [drag, setDrag] = useState<Drag | null>(null)
+  const press = useRef<{ arm: string; x: number; y: number; moved: boolean } | null>(null)
+  const [error, setError] = useState<unknown>(null)
+  // The calls that light and let go, one after another in the order asked, whatever the page shows meanwhile.
+  const calls = useRef<Promise<unknown>>(Promise.resolve())
+  const shown = useRef(lit)
   const anyLit = useRef(false)
+  useEffect(() => {
+    shown.current = lit
+  }, [lit])
 
-  async function light(port: string) {
-    setLighting(port)
-    const enabled = await action.run(port, () =>
-      call(client.PUT('/api/v1/hardware/enabled', { body: { interface: port } }))
-    )
-    setLighting(null)
-    if (enabled) {
-      anyLit.current = true
-      onLit(port)
-    }
+  /** Lights `port`, shown at once: the call takes a few milliseconds, and says so if it was refused. */
+  function light(port: Port) {
+    anyLit.current = true
+    setError(null)
+    onLit(port.interface)
+    const motors = port.motors.map(({ slave, master }) => ({ slave, master }))
+    calls.current = calls.current
+      .then(() => call(client.PUT('/api/v1/hardware/enabled', { body: { interface: port.interface, motors } })))
+      .catch((refused: unknown) => {
+        setError(refused)
+        if (shown.current === port.interface) onLit(null)
+      })
   }
-  async function off() {
-    if (await action.run('off', () => call(client.DELETE('/api/v1/hardware/enabled')))) onLit(null)
+  function off() {
+    onLit(null)
+    calls.current = calls.current.then(() => call(client.DELETE('/api/v1/hardware/enabled'))).catch(setError)
   }
 
-  /** The glowing port is `arm`'s: put there, and on to the next port nobody has said, while two or more are left. */
+  /** The glowing interface is `arm`'s: put there, and on to the next one nobody has said, while two or more are left. */
   function glowing(arm: string) {
     if (lit === null) return
     onAssign(arm, lit)
     const saidPorts = new Set([lit, ...links.filter((link) => said.includes(link.arm)).map((link) => link.link)])
-    const next = ports.filter((port) => !saidPorts.has(port.interface))
-    if (next.length >= 2) void light(next[0]!.interface)
-    else void off()
+    const next = ports.filter((port) => port.motors.length > 0 && !saidPorts.has(port.interface))
+    if (next.length >= 2) light(next[0]!)
+    else off()
   }
 
-  // Leaving with a port lit lets it go, past `action`, which ignores a call while another runs.
+  // Leaving with an interface lit lets it go.
   useEffect(
     () => () => {
       if (anyLit.current) void call(client.DELETE('/api/v1/hardware/enabled')).catch(() => undefined)
@@ -97,156 +167,413 @@ export function ArmMap({
     []
   )
 
+  /** An arm chip's pointer handlers: dragged onto a row it is put on that interface, tapped it does `onTap`. */
+  function chip(arm: string, onTap?: () => void) {
+    const end = () => {
+      press.current = null
+      setDrag(null)
+    }
+    return {
+      onPointerDown: (event: PointerEvent<HTMLElement>) => {
+        if (event.button !== 0) return
+        // Keeps the menu from opening on the press, which may be the start of a drag.
+        event.preventDefault()
+        event.currentTarget.setPointerCapture(event.pointerId)
+        press.current = { arm, x: event.clientX, y: event.clientY, moved: false }
+      },
+      onPointerMove: (event: PointerEvent<HTMLElement>) => {
+        const pressed = press.current
+        if (pressed === null) return
+        const far = Math.hypot(event.clientX - pressed.x, event.clientY - pressed.y) > DRAG_START_PX
+        if (!pressed.moved && !far) return
+        pressed.moved = true
+        setDrag({ arm, x: event.clientX, y: event.clientY, over: portAt(event.clientX, event.clientY) })
+      },
+      onPointerUp: (event: PointerEvent<HTMLElement>) => {
+        const pressed = press.current
+        end()
+        if (pressed === null) return
+        if (!pressed.moved) return onTap?.()
+        const over = portAt(event.clientX, event.clientY)
+        if (over !== null && over !== links.find((link) => link.arm === arm)?.link) onAssign(arm, over)
+      },
+      onPointerCancel: end,
+    }
+  }
+
+  const unplaced = links.filter((link) => link.link === null)
+  const anyMotors = ports.some((port) => port.motors.length > 0)
+  const guessed = links.some((link) => link.link !== null && link.placedBy === 'guess')
+
   return (
-    <section className="flex flex-col gap-2.5" data-testid="arm-map">
-      <div className="flex items-center justify-between gap-3">
-        <h3 className="text-sm font-semibold text-muted">Arms and CAN interfaces</h3>
-        <Button variant="ghost" size="sm" disabled={action.pending !== null || lit !== null} onClick={onReread}>
-          <RotateCw className="size-4" />
-          Read the interfaces again
-        </Button>
-      </div>
-      <p className="text-[13px] text-muted">
-        Which CAN interface each arm is on, filled in from what the motors report. Click one to change it, or light one
-        up to see which arm it is.
-      </p>
-      {ports.length === 0 && (
-        <p className="rounded-md border border-warn bg-warn-bg px-4 py-2.5 text-sm text-warn">
-          No CAN interface has motors answering yet. Plug in and power the arms, then read the interfaces again, or
-          carry on and do it later.
-        </p>
+    <section
+      className={cn(
+        'flex flex-col rounded-md border bg-card transition-colors',
+        status.done ? 'border-line' : 'border-warn-dot'
       )}
-      <div className="flex flex-col divide-y divide-line rounded-md border border-line">
-        {links.map((link) => {
-          const life = lives?.find((found) => found.arm === link.arm)
-          const status = life ? lifeStatus(life) : null
-          return (
-            <div key={link.arm} className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2.5">
-              <span className="flex w-36 shrink-0 flex-col">
-                <span className="text-[15px] font-semibold">{armLabel(wire, link.arm)}</span>
-                <span className="text-xs text-muted">
-                  {link.link === null
-                    ? 'Not on an interface'
-                    : said.includes(link.arm) || link.placedBy === null
-                      ? 'Set by you'
-                      : PLACED_BY[link.placedBy]}
-                </span>
-              </span>
-              <span
-                role="radiogroup"
-                aria-label={`${armLabel(wire, link.arm)}'s CAN interface`}
-                className="flex min-w-0 flex-1 flex-wrap gap-1.5"
-              >
-                {ports.map((port) => {
-                  const on = link.link === port.interface
-                  return (
-                    <button
-                      key={port.interface}
-                      type="button"
-                      role="radio"
-                      aria-checked={on}
-                      disabled={lit !== null}
-                      onClick={() => onAssign(link.arm, port.interface)}
-                      className={cn(
-                        'flex h-9 cursor-pointer items-center gap-2 rounded-sm border px-3 disabled:cursor-not-allowed',
-                        on
-                          ? 'border-ink bg-ink text-white'
-                          : 'border-line-strong bg-card text-ink-2 hover:border-ink disabled:opacity-50',
-                        lit === port.interface && 'ring-2 ring-ok ring-offset-1'
-                      )}
-                    >
-                      <span className="font-mono text-sm font-semibold">{port.interface}</span>
-                      <span className={cn('text-xs', on ? 'text-white/70' : 'text-muted')}>
-                        {port.motors.length} {port.motors.length === 1 ? 'motor' : 'motors'}
-                      </span>
-                    </button>
-                  )
-                })}
-              </span>
-              <span className="flex w-44 shrink-0 items-center justify-end gap-1.5 text-sm">
-                {checking || lit !== null ? (
-                  <span className="flex items-center gap-1.5 text-muted">
-                    <Spinner className="size-3.5" />
-                    Checking…
+      data-testid="arm-map"
+      data-done={status.done}
+    >
+      <button
+        type="button"
+        aria-expanded={open}
+        className="flex min-h-14 cursor-pointer items-center gap-3 rounded-md px-4 py-2.5 text-left"
+        onClick={() => setFolded(open)}
+      >
+        <span
+          key={String(status.done)}
+          className={cn(
+            'flex size-7 shrink-0 animate-pop items-center justify-center rounded-full text-sm font-bold text-white',
+            status.done ? 'bg-ok' : 'bg-warn-dot text-ink'
+          )}
+        >
+          {status.done ? <Check className="size-4" strokeWidth={3} /> : '!'}
+        </span>
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="flex flex-wrap items-baseline gap-x-2.5">
+            <span className="text-[15px] font-semibold">Arms on CAN interfaces</span>
+            <span className={cn('text-sm font-medium', status.done ? 'text-ok-ink' : 'text-warn')}>{status.text}</span>
+          </span>
+          {!open && (
+            <span className="flex flex-wrap gap-x-4 gap-y-0.5 text-[13px] text-muted">
+              {ports.flatMap((port) => {
+                const on = links.find((link) => link.link === port.interface)
+                if (on === undefined) return []
+                return (
+                  <span key={port.interface} className="flex items-center gap-1.5">
+                    <span className="font-mono">{port.interface}</span>
+                    <ArrowRight className="size-3.5 text-faint" />
+                    <span className="font-medium text-ink-2">{armLabel(wire, on.arm)}</span>
                   </span>
-                ) : status === null ? null : status.ok ? (
-                  <span className="flex items-center gap-1.5 text-ok-ink">
-                    <Check className="size-4" />
-                    {status.text}
-                  </span>
-                ) : (
-                  <span className="flex items-center gap-1.5 font-medium text-warn">
-                    <span className="size-2 shrink-0 rounded-full bg-warn" />
-                    {status.text}
-                  </span>
-                )}
-              </span>
-            </div>
-          )
-        })}
-      </div>
-      {lit === null && lighting === null ? (
-        <div className="flex flex-wrap items-center gap-2 text-[13px] text-muted">
-          {ports.length > 0 && <span>Not sure? Light one up:</span>}
-          {ports.map((port) => (
-            <Button
-              key={port.interface}
-              variant="quiet"
-              size="sm"
-              disabled={action.pending !== null}
-              onClick={() => void light(port.interface)}
-            >
-              <Lightbulb className="size-4" />
-              <span className="font-mono">{port.interface}</span>
-            </Button>
-          ))}
-          {empty.length > 0 && (
-            <span className="ml-auto">
-              No motors on{' '}
-              {empty.map((port, index) => (
-                <span key={port.interface}>
-                  {index > 0 && ', '}
-                  <span className="font-mono">{port.interface}</span>
-                </span>
-              ))}
+                )
+              })}
             </span>
           )}
+        </span>
+        <span className="flex shrink-0 items-center gap-1 text-sm text-muted">
+          {open ? 'Hide' : 'Change'}
+          <ChevronDown className={cn('size-4 transition-transform', open && 'rotate-180')} />
+        </span>
+      </button>
+
+      {open && (
+        <div className="flex flex-col gap-3 border-t border-line px-4 pt-3.5 pb-4">
+          {guessed && (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-sm bg-warn-bg px-3.5 py-2.5">
+              <p className="min-w-0 flex-1 text-sm">
+                Nothing on CAN tells these arms apart, so this match is a guess. Light one up to check, or confirm it.
+              </p>
+              <Button variant="dark" size="sm" disabled={lit !== null} onClick={onConfirm}>
+                <Check className="size-4" />
+                It&apos;s right
+              </Button>
+            </div>
+          )}
+          <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-x-30 px-0.5 text-xs font-semibold tracking-wide text-subtle uppercase">
+            <span>CAN interface</span>
+            <span>Arm</span>
+          </div>
+          <div className="flex flex-col gap-2">
+            {ports.map((port) => {
+              const on = links.find((link) => link.link === port.interface)
+              const life = on && lives?.find((found) => found.arm === on.arm)
+              return (
+                <Row
+                  key={port.interface}
+                  wire={wire}
+                  port={port}
+                  links={links}
+                  on={on}
+                  life={life ?? null}
+                  checking={checking}
+                  lit={lit}
+                  dragOver={drag !== null && drag.over === port.interface}
+                  dragging={drag?.arm ?? null}
+                  menuOpen={menu === port.interface}
+                  onMenu={(isOpen) => setMenu(isOpen ? port.interface : null)}
+                  chip={chip}
+                  onLight={() => (lit === port.interface ? off() : light(port))}
+                  onGlowing={glowing}
+                  onAssign={(arm) => onAssign(arm, port.interface)}
+                />
+              )
+            })}
+          </div>
+          {unplaced.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2 text-sm text-warn">
+              Not on an interface:
+              {unplaced.map((link) => (
+                <span
+                  key={link.arm}
+                  {...chip(link.arm)}
+                  className={cn(
+                    'flex h-9 cursor-grab touch-none items-center gap-1.5 rounded-sm border border-dashed border-warn bg-card pr-3 pl-1.5 font-semibold text-ink select-none',
+                    drag?.arm === link.arm && 'opacity-30'
+                  )}
+                >
+                  <GripVertical className="size-4 text-faint" />
+                  {armLabel(wire, link.arm)}
+                </span>
+              ))}
+              <span className="text-muted">Drag it onto its interface, or pick it on that row.</span>
+            </div>
+          )}
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+            <p className="flex min-w-0 items-center gap-1.5 text-[13px] text-muted">
+              {anyMotors ? (
+                <>
+                  <Lightbulb className="size-4 shrink-0" />
+                  Not sure which is which? Light up an interface and see which arm&apos;s motors turn green.
+                </>
+              ) : (
+                'No motors answer on any interface. Plug in and power the arms, then scan again.'
+              )}
+            </p>
+            <Button variant="ghost" size="sm" className="-mr-2 h-9" disabled={lit !== null} onClick={onReread}>
+              <RotateCw className="size-4" />
+              Scan again
+            </Button>
+          </div>
+          <ErrorNote error={error} />
         </div>
-      ) : (
-        <div className="flex flex-col gap-2.5 rounded-md border-2 border-ok bg-ok-bg px-4 py-3" role="status">
-          <p className="flex flex-wrap items-center gap-x-2 text-[15px]">
-            {lit === null ? (
-              <>
-                <Spinner className="size-4" />
-                Lighting up <b className="font-mono">{lighting}</b>…
-              </>
-            ) : (
-              <>
-                <span className="size-3 animate-pulse rounded-full bg-ok" />
-                The motors on <b className="font-mono">{lit}</b> glow green, every other arm stays red. Which arm is
-                glowing?
-              </>
+      )}
+
+      {drag && (
+        <span
+          className="pointer-events-none fixed z-50 flex h-10 -translate-x-1/2 -translate-y-1/2 rotate-2 items-center gap-1.5 rounded-sm bg-ink pr-3.5 pl-2 font-semibold text-white shadow-xl"
+          style={{ left: drag.x, top: drag.y }}
+        >
+          <GripVertical className="size-4 text-white/50" />
+          {armLabel(wire, drag.arm)}
+        </span>
+      )}
+    </section>
+  )
+}
+
+/** One interface and the arm on it: the port, the wire between them and what put it there, and the arm's slot. */
+function Row({
+  wire,
+  port,
+  links,
+  on,
+  life,
+  checking,
+  lit,
+  dragOver,
+  dragging,
+  menuOpen,
+  onMenu,
+  chip,
+  onLight,
+  onGlowing,
+  onAssign,
+}: {
+  wire: WorkcellWire
+  port: Port
+  links: ArmLink[]
+  on: ArmLink | undefined
+  life: ArmLife | null
+  checking: boolean
+  lit: string | null
+  dragOver: boolean
+  dragging: string | null
+  menuOpen: boolean
+  onMenu: (open: boolean) => void
+  chip: (arm: string, onTap?: () => void) => object
+  onLight: () => void
+  onGlowing: (arm: string) => void
+  onAssign: (arm: string) => void
+}) {
+  const glows = lit === port.interface
+  const dimmed = lit !== null && !glows
+  const answered = port.motors.length
+  const placed = on === undefined ? null : on.placedBy === null ? PLACED_BY_YOU : PLACED_BY[on.placedBy]
+  const guess = on?.placedBy === 'guess'
+  const check = on && life && !checking && !glows ? lifeStatus(life) : null
+  const made = madeOf(port)
+  const missing = missingOn(port)
+  const flashed = [port.identified?.side, port.identified?.role].filter(Boolean).join(' ')
+
+  return (
+    <div
+      data-port={port.interface}
+      className={cn(
+        'grid grid-cols-[minmax(0,1fr)_7.5rem_minmax(0,1fr)] items-center transition-opacity',
+        dimmed && 'opacity-40'
+      )}
+    >
+      <div
+        className={cn(
+          '@container flex min-h-16 items-center gap-3 rounded-sm border py-2 pr-2 pl-3.5 transition-[background-color,border-color,box-shadow]',
+          glows
+            ? 'border-ok bg-ok-bg shadow-[0_0_0_4px_rgb(22_135_74/0.16)]'
+            : answered > 0
+              ? 'border-line-strong bg-surface'
+              : 'border-dashed border-line-strong'
+        )}
+      >
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          <div className="flex items-center gap-2.5">
+            <span className={cn('font-mono text-[15px] font-semibold', answered === 0 && 'text-subtle')}>
+              {port.interface}
+            </span>
+            <Motors port={port} glows={glows} />
+          </div>
+          <span
+            className={cn('truncate text-[13px]', answered > 0 ? 'text-muted' : 'text-subtle')}
+            title={port.error ?? ''}
+          >
+            {answered > 0
+              ? [
+                  `${missing > 0 ? `${answered} of ${answered + missing}` : answered} motors`,
+                  made,
+                  flashed && `flashed ${flashed}`,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')
+              : (port.error ?? 'No motors answering')}
+          </span>
+        </div>
+        {answered > 0 && (
+          <button
+            type="button"
+            aria-pressed={glows}
+            aria-label={glows ? `Turn off ${port.interface}` : `Light up ${port.interface}`}
+            title={glows ? 'Turn off' : 'Light up its motors to see which arm this is'}
+            onClick={onLight}
+            className={cn(
+              'relative flex h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-full border px-3 text-sm font-medium transition-colors',
+              glows ? 'border-ok bg-ok text-white' : 'border-line-strong bg-card text-ink-2 hover:border-ink'
             )}
-          </p>
-          <div className="flex flex-wrap items-center gap-2">
+          >
+            {glows && <span className="absolute inset-0 animate-ping rounded-full bg-ok opacity-25" />}
+            <Lightbulb className="relative size-4.5" />
+            <span className="relative @max-[18rem]:hidden">{glows ? 'Lit' : 'Light up'}</span>
+          </button>
+        )}
+      </div>
+
+      <div className="relative flex h-full items-center" title={placed?.title}>
+        <span
+          className={cn(
+            'h-0.5 w-full',
+            glows
+              ? 'animate-wire-flow bg-[linear-gradient(90deg,var(--color-ok)_50%,transparent_50%)] bg-size-[12px_100%]'
+              : on === undefined
+                ? 'bg-[linear-gradient(90deg,var(--color-line-strong)_50%,transparent_50%)] bg-size-[8px_100%]'
+                : guess
+                  ? 'bg-[linear-gradient(90deg,var(--color-warn-dot)_50%,transparent_50%)] bg-size-[8px_100%]'
+                  : 'bg-ink'
+          )}
+        />
+        {placed && !glows && (
+          <span
+            className={cn(
+              'absolute bottom-1/2 left-1/2 -translate-x-1/2 pb-1.5 text-[11px] font-medium whitespace-nowrap',
+              guess ? 'text-warn' : 'text-subtle'
+            )}
+          >
+            {placed.label}
+          </span>
+        )}
+      </div>
+
+      {glows ? (
+        <div className="flex min-h-16 flex-col justify-center gap-1.5 rounded-sm border border-ok bg-ok-bg px-3 py-2">
+          <span className="text-sm font-semibold text-ok-ink">Which arm turned green?</span>
+          <div className="flex flex-wrap gap-1.5">
             {links.map((link) => (
-              <Button
-                key={link.arm}
-                variant="dark"
-                size="md"
-                disabled={lit === null || action.pending !== null}
-                onClick={() => glowing(link.arm)}
-              >
+              <Button key={link.arm} variant="dark" size="sm" className="h-9" onClick={() => onGlowing(link.arm)}>
                 {armLabel(wire, link.arm)}
               </Button>
             ))}
-            <Button variant="ghost" size="md" disabled={action.pending !== null} onClick={() => void off()}>
-              Turn off
-            </Button>
           </div>
         </div>
+      ) : (
+        <div className="flex min-h-16 flex-col justify-center gap-1">
+          <DropdownMenu.Root modal={false} open={menuOpen} onOpenChange={onMenu}>
+            <DropdownMenu.Trigger asChild disabled={dimmed}>
+              <button
+                key={on?.arm ?? ''}
+                type="button"
+                aria-label={`Arm on ${port.interface}: ${on ? armLabel(wire, on.arm) : 'none'}`}
+                {...(on ? chip(on.arm, () => onMenu(true)) : { onClick: () => onMenu(true) })}
+                className={cn(
+                  'flex h-11 w-full min-w-0 touch-none items-center gap-1.5 rounded-sm pr-3 pl-2 text-left select-none',
+                  on
+                    ? 'animate-pop cursor-grab bg-ink font-semibold text-white'
+                    : 'cursor-pointer border border-dashed border-line-strong pl-3.5 text-subtle hover:border-ink',
+                  on && dragging === on.arm && 'opacity-30',
+                  dragOver && 'ring-2 ring-accent ring-offset-2'
+                )}
+              >
+                {on && <GripVertical className="size-4 shrink-0 text-white/50" />}
+                <span className="min-w-0 flex-1 truncate">{on ? armLabel(wire, on.arm) : 'No arm'}</span>
+                {on && checking && <Spinner className="size-3.5 text-white/60" />}
+                {check?.ok && <Check className="size-4 shrink-0 text-[#7ee2a8]" />}
+                <ChevronDown className={cn('size-4 shrink-0', on ? 'text-white/60' : 'text-faint')} />
+              </button>
+            </DropdownMenu.Trigger>
+            <DropdownMenu.Portal>
+              <DropdownMenu.Content
+                align="start"
+                sideOffset={6}
+                className="z-50 flex min-w-[var(--radix-dropdown-menu-trigger-width)] flex-col rounded-lg border border-line bg-card p-1.5 shadow-xl"
+              >
+                {links.map((link) => (
+                  <DropdownMenu.Item
+                    key={link.arm}
+                    onSelect={() => onAssign(link.arm)}
+                    className="flex h-11 cursor-pointer items-center gap-3 rounded-sm px-3 text-[15px] outline-none data-highlighted:bg-surface"
+                  >
+                    <span className="flex-1 font-semibold">{armLabel(wire, link.arm)}</span>
+                    <span className="font-mono text-xs text-subtle">
+                      {link.arm === on?.arm ? '' : (link.link ?? 'not placed')}
+                    </span>
+                    <Check className={cn('size-4', link.arm !== on?.arm && 'invisible')} />
+                  </DropdownMenu.Item>
+                ))}
+              </DropdownMenu.Content>
+            </DropdownMenu.Portal>
+          </DropdownMenu.Root>
+          {check && !check.ok && (
+            <span className="flex items-center gap-1.5 px-1 text-[13px] font-medium text-warn">
+              <span className="size-1.5 shrink-0 rounded-full bg-warn" />
+              {check.text}
+            </span>
+          )}
+        </div>
       )}
-      <ErrorNote error={action.error} />
-    </section>
+    </div>
+  )
+}
+
+/** An interface's motors as lamps, one each: green while lit as theirs are, and a hollow one for each the arm they
+ * make has that did not answer. Each says what its motor reports of itself. */
+function Motors({ port, glows }: { port: Port; glows: boolean }) {
+  const missing = port.motors.length > 0 ? missingOn(port) : 0
+  return (
+    <span className="flex items-center gap-1">
+      {port.motors.map((motor) => (
+        <span
+          key={motor.slave}
+          title={[
+            motor.record ?? `ID ${motor.slave}`,
+            motor.status,
+            motor.temp_mos_c === null ? null : `${motor.temp_mos_c} °C`,
+          ]
+            .filter(Boolean)
+            .join(' · ')}
+          className={cn(
+            'size-2 rounded-full transition-colors',
+            glows ? 'bg-ok shadow-[0_0_6px_var(--color-ok)]' : 'bg-ink-2'
+          )}
+        />
+      ))}
+      {Array.from({ length: missing }, (_, index) => (
+        <span key={`missing-${index}`} title="Did not answer" className="size-2 rounded-full border border-warn" />
+      ))}
+    </span>
   )
 }

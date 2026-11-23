@@ -7,9 +7,12 @@ import {
   savedControllers,
   savedTuning,
   settingsPatch,
+  STARTING_POINTS,
+  startingFrom,
   withField,
   withRestPosture,
   type ControllerSettings,
+  type IkParams,
   savedWith,
 } from './tuning'
 import type { WorkcellWire } from './workcell'
@@ -107,8 +110,8 @@ describe("ee_pose's rest posture", () => {
   it('reads in as degrees per chain joint and goes back into the IK it came from, the tuning sent without it', () => {
     const [arm] = savedTuning(wire, 'ee_pose')
     const otherSlots = [0.5, 0.25]
-    const ik = { max_iterations: 50, rest_poses: [0, -Math.PI / 18, ...otherSlots] }
-    const settings: ControllerSettings = { tuning: [arm ?? null, null], ik: [ik, null] }
+    const ik = { max_iterations: 50, rest_poses: [0, -Math.PI / 18, ...otherSlots] } as IkParams
+    const settings = { tuning: [arm ?? null, null], ik: [ik, null] } as ControllerSettings
     const read = withRestPosture(settings)
     expect(read[0]?.rest_deg).toEqual([0, -10])
 
@@ -141,5 +144,21 @@ describe('a preset in a line', () => {
     )
     const apart = { right: { kp: 8, kd: 0.3, assist: { ...grip, max_torque_nm: 1 } } }
     expect(gripperPresetLine({ kp: 8, kd: 0.3, assist: grip, arms: apart })).toContain('max 1–2 N·m')
+  })
+})
+
+describe('a tuning to start from', () => {
+  it('scales the workcell’s gains and squeeze, holds a gain at its ceiling and leaves the gripper’s gains alone', () => {
+    const workcell = savedTuning(wire, 'joint')
+    const running = structuredClone(workcell)
+    running[0]!.joints[0]!.kp = 5
+    running[0]!.guards = { max_kp: [50, 60], max_kd: null, gain_slew_ns: null, limits: { position: true } }
+    const high = startingFrom(running, workcell, STARTING_POINTS.find((point) => point.id === 'high')!)
+    expect(high[0]?.joints.map((gains) => gains.kp)).toEqual([50, 42])
+    expect(high[0]?.gripper).toMatchObject({
+      kp: 0.1,
+      kd: 0.05,
+      assist: { max_torque_nm: 2.25, stiffness_nm_per_m: 50 },
+    })
   })
 })

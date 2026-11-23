@@ -7,17 +7,17 @@ export type Finding = Schemas['Finding']
 export type RobotStatus = Schemas['RobotStatus']
 export type Phase = Schemas['Phase']
 
-/** The API's error body, `ErrorBody` in the backend's models; OpenAPI does not describe it, so it is written here. */
-interface ErrorBody {
-  code: string
-  message: string
-  findings?: Finding[]
-}
+/** What a refusal or failure is, to branch on: the backend's `ErrorCode`, or the page's own for an answer that never came
+ * in time, or came without the API's error body. */
+export type ErrorCode = Schemas['ErrorCode'] | 'timeout' | 'http'
+
+/** The API's error body, `ErrorBody` in the backend's models, with the page's own codes beside the backend's. */
+type ErrorBody = Omit<Schemas['ErrorBody'], 'code'> & { code: ErrorCode }
 
 /** A refusal or failure, with the backend's own words: what the page shows when a call does not go through. */
 export class ApiError extends Error {
   readonly status: number
-  readonly code: string
+  readonly code: ErrorCode
   readonly findings: Finding[]
 
   constructor(status: number, body: ErrorBody) {

@@ -244,7 +244,7 @@ function MountEditor({
               : `Drag a ring to turn the ${mountLabel(selected, glance.saved).toLowerCase()}, in 5° steps.`}
         </span>
       </div>
-      <details className="group">
+      <details className="group" open>
         <summary className="w-fit cursor-pointer text-[13px] text-muted hover:text-ink">Type exact values</summary>
         <div className="overflow-x-auto pt-2">
           <table className="w-full min-w-[760px] text-left text-sm">

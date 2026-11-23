@@ -42,7 +42,7 @@ urllib.request.urlopen(request).close()`
 
 URL = "${url}"
 
-while True:  # 10 Hz or faster: a command that arrives older than 100 ms is ignored
+while True:  # small steps at 10 Hz or faster: each command carries the arms to its target
     command = my_policy()  # a dict shaped as above
     request = urllib.request.Request(URL, data=json.dumps(command).encode(),
                                      headers={"Content-Type": "application/json"})

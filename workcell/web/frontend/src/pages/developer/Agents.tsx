@@ -1,23 +1,20 @@
 import { Bot, Cable, Code2, FolderPlus, Laptop, Monitor, TriangleAlert, Wifi as WifiIcon } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 
-import { call, client } from '@/api/client'
 import { readNetwork, wifiOf, type Wifi } from '@/api/network'
+import { loadSoftware } from '@/api/software'
 import claudeSvg from '@/assets/agents/claude.svg?raw'
+import geminiSvg from '@/assets/agents/gemini.svg?raw'
 import openaiSvg from '@/assets/agents/openai.svg?raw'
 import opencodeSvg from '@/assets/agents/opencode.svg?raw'
 import piSvg from '@/assets/agents/pi.svg?raw'
 import { CopyLine } from '@/components/CopyLine'
-import { ErrorNote } from '@/components/ErrorNote'
-import { Button } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
-import { useAction } from '@/lib/useAction'
 import { cn } from '@/lib/utils'
 
 import { useLoaded } from '../robot-info/data'
 
 const MCP_PATH = '/mcp'
-const loadPreferences = () => call(client.GET('/api/v1/preferences'))
 // The same SVG objects every render: React 19 sets the inner HTML again for a new one. `add` puts the box's anvil server
 // in the agent's own config for every directory; `prompt` starts its interactive session on a first message:
 // opencode's bare argument is a project to open instead.
@@ -43,16 +40,23 @@ const AGENTS = [
     add: 'opencode mcp add anvil --global --url',
     prompt: 'opencode --prompt',
   },
+  {
+    name: 'Gemini CLI',
+    logo: { __html: geminiSvg },
+    tint: 'text-ink',
+    add: 'gemini mcp add --scope user --transport http anvil',
+    prompt: 'gemini -i',
+  },
   { name: 'pi', logo: { __html: piSvg }, tint: 'text-ink', add: 'pi mcp add anvil --url', prompt: 'pi' },
 ] as const
 type AgentName = (typeof AGENTS)[number]['name']
 // Which agent the page shows the commands for, kept for the next visit.
 const AGENT_KEY = 'anvil.developer.agent'
 const CODE_PROMPT =
-  'Using the anvil MCP server, write a script that brings the arm up in the sim, homes it, and prints where its gripper is.'
+  'Then, using the anvil MCP server, write a script that brings the arm up in the sim, homes it, and prints where its gripper is, and run it.'
 const CONTROL_PROMPT =
   'Using the anvil MCP server, bring the robot up in the sim, home it, take the arms, raise each gripper 5 cm, and show me what the cameras see.'
-const PROJECT_NAME = /^[a-z][a-z0-9_-]{0,63}$/
+const PROJECT_NAME = /^[a-z]([a-z0-9_-]{0,62}[a-z0-9])?$/
 const FOOT_LINK = 'text-ink underline underline-offset-3'
 
 type Where = 'box' | 'wifi'
@@ -82,7 +86,7 @@ function Segmented<Id extends string>({
           className={cn(
             'flex min-h-12 flex-1 cursor-pointer items-center justify-center gap-2.5 py-1.5 rounded-sm px-3.5 text-sm text-ink-2 disabled:cursor-not-allowed disabled:opacity-40',
             // Side by side while each fits, a row each in a narrow column: a name over its detail needs the most room.
-            detail === undefined ? 'min-w-36' : 'min-w-52',
+            detail === undefined ? 'min-w-28' : 'min-w-52',
             value === id ? 'bg-card font-semibold text-ink shadow-[0_1px_2px_rgb(0_0_0/0.08)]' : 'hover:bg-surface'
           )}
         >
@@ -134,110 +138,20 @@ function keepAgent(name: AgentName): void {
   }
 }
 
-/** An optional uv project on the box, with anvil, an AGENTS.md and the anvil server, for the agent to start in. */
-function NewProject({ onCreated }: { onCreated: (path: string) => void }) {
-  const [name, setName] = useState('')
-  const preferences = useLoaded(loadPreferences)
-  const projectsRoot = preferences.value?.projects_root
-  const [moving, setMoving] = useState(false)
-  const { pending, error, run } = useAction()
-  const valid = PROJECT_NAME.test(name)
-
-  return (
-    <div className="flex flex-col gap-2">
-      <p className="text-sm text-muted">
-        Optionally, a new project on the robot&apos;s computer: a uv project in{' '}
-        <span className="font-mono break-all">{projectsRoot ?? 'the projects folder'}</span>{' '}
-        <button
-          type="button"
-          className="cursor-pointer underline hover:text-ink"
-          disabled={projectsRoot === undefined}
-          onClick={() => setMoving(!moving)}
-        >
-          {moving ? 'keep it' : 'change'}
-        </button>{' '}
-        with <code>anvil</code> installed, an <code>AGENTS.md</code>, and the anvil server in <code>.mcp.json</code>.
-      </p>
-      {moving && projectsRoot !== undefined && (
-        <ProjectsFolder
-          saved={projectsRoot}
-          onSaved={() => {
-            preferences.reload()
-            setMoving(false)
-          }}
-        />
-      )}
-      <form
-        className="flex gap-2"
-        onSubmit={(event) => {
-          event.preventDefault()
-          if (!valid) return
-          void run('create', async () => {
-            const project = await call(client.POST('/api/v1/projects', { body: { name } }))
-            onCreated(project.path)
-          })
-        }}
-      >
-        <span className="flex min-w-0 flex-1 items-center gap-2 rounded-sm border border-line-strong bg-card px-3.5 focus-within:border-ink">
-          <FolderPlus className="size-4 shrink-0 text-muted" />
-          <input
-            className="min-w-0 flex-1 bg-transparent py-2.5 font-mono text-[15px] outline-none"
-            value={name}
-            onChange={(event) => setName(event.target.value.toLowerCase())}
-            placeholder="pick-and-place"
-            aria-label="Project name"
-            autoComplete="off"
-            spellCheck={false}
-          />
-        </span>
-        <Button type="submit" variant="quiet" size="sm" disabled={!valid || pending !== null}>
-          {pending !== null ? 'Creating…' : 'Create project'}
-        </Button>
-      </form>
-      <ErrorNote error={error} />
-    </div>
-  )
-}
-
-/** The folder projects are made in, moved to another already on the machine; projects already made stay put. */
-function ProjectsFolder({ saved, onSaved }: { saved: string; onSaved: () => void }) {
-  const [wanted, setWanted] = useState(saved)
-  const { pending, error, run } = useAction()
-  const changed = wanted.trim() !== '' && wanted.trim() !== saved
-  return (
-    <form
-      className="flex flex-col gap-2"
-      onSubmit={(event) => {
-        event.preventDefault()
-        if (!changed) return
-        void run('projects folder', async () => {
-          await call(client.PATCH('/api/v1/preferences', { body: { projects_root: wanted.trim() } }))
-          onSaved()
-        })
-      }}
-    >
-      <span className="flex gap-2">
-        <input
-          type="text"
-          aria-label="Projects folder"
-          value={wanted}
-          onChange={(event) => setWanted(event.target.value)}
-          autoComplete="off"
-          spellCheck={false}
-          className="min-w-0 flex-1 rounded-sm border border-line-strong bg-card px-3.5 py-2 font-mono text-sm outline-none focus:border-ink"
-        />
-        <Button type="submit" variant="quiet" size="sm" disabled={!changed || pending !== null}>
-          {pending !== null ? 'Saving…' : 'Save'}
-        </Button>
-      </span>
-      <ErrorNote error={error} />
-    </form>
-  )
+/**
+ * The command that starts `agent` writing code in a project of its own: a uv project depending on the SDK, `sdk` its
+ * release on this machine, the sim with it, made in a new folder `name` where one is named, else wherever the agent is
+ * started. The agent makes the project, so it is made on the computer the agent runs on.
+ */
+function codeStart(agent: string, name: string, sdk: string | undefined): string {
+  const dependency = `anvil-robotics[sim]${sdk === undefined ? '' : `==${sdk}`}`
+  const project = `Make this folder a uv project that depends on ${dependency}, unless it already is one.`
+  return `${name === '' ? '' : `mkdir -p ${name} && cd ${name} && `}${agent} "${project} ${CODE_PROMPT}"`
 }
 
 /** The Developer page's first tab: a coding agent set up against this machine once, where it runs and the anvil server
  * added to it, then the two things it does with that server side by side, each started on its own prompt: write code on
- * the SDK, and control the robot the web app holds. */
+ * the SDK, in a project the prompt has it make, and control the robot the web app holds. */
 export function Agents() {
   // Where another computer reaches the machine, over Wi-Fi or Ethernet, as the header's "Open from another computer".
   const [network, setNetwork] = useState<{ host: string; wifi: Wifi | null } | null>(null)
@@ -258,17 +172,19 @@ export function Agents() {
   const networkLabel = network?.wifi ? (network.wifi.ssid ?? 'Wi-Fi') : 'Ethernet'
   const [agentName, setAgentName] = useState(readAgent)
   const agent = AGENTS.find((candidate) => candidate.name === agentName)!
-  const [project, setProject] = useState<string | null>(null)
+  const [projectName, setProjectName] = useState('')
+  const sdk = useLoaded(loadSoftware).value?.sdk
   const away = where === 'wifi'
 
   return (
-    <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 px-6 py-8">
+    <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 px-8 py-8">
       <div className="flex flex-col gap-2">
         <h1 className="text-3xl font-bold tracking-[-0.03em]">Build with a coding agent</h1>
-        <p className="max-w-3xl text-[15px] text-muted">
-          The <code className="font-mono text-ink">anvil</code> MCP server, served by the robot&apos;s computer, gives
-          an agent the Python SDK&apos;s docs for the version installed here and the tools to drive its robot. Set it up
-          once, then use it for either.
+        <p className="max-w-3xl text-base leading-6 text-muted">
+          Point Claude Code, Codex, Gemini CLI or another coding agent at this robot. The robot&apos;s computer serves
+          an MCP server, <code className="font-mono text-ink">anvil</code>, that hands the agent the Python SDK&apos;s
+          documentation for exactly the release installed here, and the tools to run the robot: bring it up, move the
+          arms, look through the cameras. Add it once, then have the agent write your code or drive the robot itself.
         </p>
       </div>
 
@@ -341,22 +257,42 @@ export function Agents() {
             <Path
               icon={<Code2 className="size-5" />}
               title="Write code"
-              about="It writes Python on the anvil SDK, reading the docs from the robot’s computer. The script brings the arms up itself, so deactivate them here first."
+              about="A Python project of your own on the SDK. The agent sets it up with anvil-robotics and its sim, then writes your script and runs it."
               note={
                 away
-                  ? 'The SDK runs on the robot’s computer only: the agent writes the code there, and you run it here.'
-                  : undefined
+                  ? 'It runs in the sim on that computer, Linux or an Apple-silicon Mac; the real arms need the robot’s computer.'
+                  : 'For the real arms, Deactivate here first: the script brings them up itself.'
               }
-              start={`${project === null ? '' : `cd ${project} && `}${agent.prompt} "${CODE_PROMPT}"`}
+              start={codeStart(agent.prompt, PROJECT_NAME.test(projectName) ? projectName : '', sdk)}
               label={`${agent.name}'s first prompt, to write code`}
             >
-              {!away && project === null && <NewProject onCreated={setProject} />}
+              <label className="flex flex-col gap-1.5 text-sm text-muted">
+                New folder, optional
+                <span className="flex items-center gap-2 rounded-sm border border-line-strong bg-card px-3.5 focus-within:border-ink">
+                  <FolderPlus className="size-4 shrink-0 text-muted" />
+                  <input
+                    className="min-w-0 flex-1 bg-transparent py-2.5 font-mono text-[15px] text-ink outline-none"
+                    value={projectName}
+                    onChange={(event) => setProjectName(event.target.value.toLowerCase())}
+                    placeholder="pick-and-place"
+                    aria-label="Project name"
+                    aria-invalid={projectName !== '' && !PROJECT_NAME.test(projectName)}
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                </span>
+                {projectName !== '' && !PROJECT_NAME.test(projectName) && (
+                  <span className="text-warn">Start with a letter, then letters, digits, dashes or underscores.</span>
+                )}
+              </label>
             </Path>
             <Path
               icon={<Bot className="size-5" />}
               title="Control the robot"
-              about="It drives the robot this web app holds: brings it up, moves the arms, looks through the cameras, and writes scripts that stream commands to it."
-              note={away ? 'The scripts it writes run there too, and reach the robot over the network.' : undefined}
+              about="Nothing to install. The agent brings the robot up, moves the arms and looks through the cameras, and you watch it all on this page."
+              note={
+                away ? 'The scripts it writes run on that computer, and reach the robot over the network.' : undefined
+              }
               start={`${agent.prompt} "${CONTROL_PROMPT}"`}
               label={`${agent.name}'s first prompt, to control the robot`}
             >
@@ -370,7 +306,7 @@ export function Agents() {
       </Card>
 
       <p className="px-1 text-sm text-muted">
-        An agent without MCP, or a chat? Point it at{' '}
+        No MCP in your agent, or working in a chat? Give it the SDK&apos;s docs as text:{' '}
         <a className={FOOT_LINK} href="/sdk-docs/llms.txt" target="_blank" rel="noreferrer">
           <code className="font-mono">llms.txt</code>
         </a>{' '}

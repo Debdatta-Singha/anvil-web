@@ -14,6 +14,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import math
 import threading
 import time
 from collections import deque
@@ -21,7 +22,7 @@ from datetime import UTC, datetime
 from typing import Any, Protocol
 
 import anvil.control
-from fastapi import WebSocket, WebSocketDisconnect
+from fastapi import WebSocket
 from fastapi.encoders import jsonable_encoder
 
 from .models import Event, StreamTopic
@@ -44,9 +45,11 @@ TOPICS = {
 }
 EVENTS = "events"
 FLUSHED = "flushed"
+# Said of a message that is no subscription, with one that is.
+NOT_A_SUBSCRIPTION = 'not a subscription, {"subscribe": {"state": 30, "events": true}}'
 EVENTS_DESCRIPTION = (
     "what happened, as it happens: {kind, message, t_ns, at}, kind one of phase, fault, driver, settings, recording, "
-    "refused; t_ns on this host's CLOCK_MONOTONIC, at its wall clock; GET /events has the recent ones"
+    "lerobot, headset, refused; t_ns on this host's CLOCK_MONOTONIC, at its wall clock; GET /events has the recent ones"
 )
 # Events kept for a page that opens after they happened.
 RECENT_EVENTS = 200
@@ -132,8 +135,8 @@ class _Client:
         self.rates_hz: dict[str, float] = {}
         self.due_s: dict[str, float] = {}
         self.events = False
-        # The flush asked for and not yet answered: every topic is due, and this follows them.
-        self.flush: Any = None
+        # The flushes asked for and not yet answered, oldest first: every topic is due, and these follow them.
+        self.flushes: list[Any] = []
         # Each topic's data as this client last had it, read and written by the publisher thread alone.
         self.sent: dict[str, str] = {}
 
@@ -207,8 +210,11 @@ class Hub:
             return
         q = data["state"]["q"]
         with self._lock:
-            # A stamp no later than the newest is a new loop's clock, a sim's started again: what came before is not it.
-            if self._states and t_ns <= self._states[-1][0]:
+            # The newest again is a pass that sampled the same tick as the last, for another client: kept already.
+            if self._states and t_ns == self._states[-1][0]:
+                return
+            # A stamp before the newest is a new loop's clock, a sim's started again: what came before is not it.
+            if self._states and t_ns < self._states[-1][0]:
                 self._states.clear()
             self._states.append((t_ns, q))
             while t_ns - self._states[0][0] > STATES_KEPT_NS:
@@ -222,30 +228,35 @@ class Hub:
             self._clients.append(client)
         forwarding = asyncio.create_task(_forward(websocket=websocket, client=client))
         try:
-            while True:
-                refusal = self._receive(client=client, text=await websocket.receive_text())
+            while (message := await websocket.receive())["type"] != "websocket.disconnect":
+                text = message.get("text") or message.get("bytes") or ""
+                refusal = self._receive(client=client, text=text)
                 if refusal is not None:
                     data = Event(kind="refused", message=refusal, t_ns=time.monotonic_ns(), at=datetime.now(tz=UTC))
                     client.offer(text=_envelope(topic=EVENTS, t_ns=data.t_ns, data=data))
-        except WebSocketDisconnect:
-            pass
         finally:
             with self._lock:
                 self._clients.remove(client)
             forwarding.cancel()
             await asyncio.gather(forwarding, return_exceptions=True)
 
-    def _receive(self, client: _Client, text: str) -> str | None:
+    def _receive(self, client: _Client, text: str | bytes) -> str | None:
         """Takes a client's subscription, replacing the last, or its flush; why it was refused, else `None`."""
         try:
             message = json.loads(text)
             if "flush" in message:
                 return self._flush(client=client, flush=message["flush"])
             subscription = message["subscribe"]
-            rates_hz = {topic: float(rate) for topic, rate in subscription.items() if topic != EVENTS}
-            events = bool(subscription.get(EVENTS, False))
-        except (ValueError, KeyError, TypeError, AttributeError) as error:
-            return f'not a subscription, {{"subscribe": {{"state": 30, "events": true}}}}: {text!r} ({error})'
+            rates_hz = {topic: rate for topic, rate in subscription.items() if topic != EVENTS}
+            events = subscription.get(EVENTS, False)
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
+            return f"{NOT_A_SUBSCRIPTION}: {text!r} ({error})"
+        # Taken as sent, so neither "no" turns the events on nor a true turns a topic on at 1 Hz.
+        if not isinstance(events, bool) or any(type(rate) not in {int, float} for rate in rates_hz.values()):
+            return f"{NOT_A_SUBSCRIPTION}: {text!r} (events is true or false, and each topic's rate a number of hertz)"
+        rates_hz = {topic: float(rate) for topic, rate in rates_hz.items()}
+        if any(not math.isfinite(rate) or rate < 0 for rate in rates_hz.values()):
+            return f"{NOT_A_SUBSCRIPTION}: {text!r} (a topic's rate is hertz, 0 or more, and 0 to leave it off)"
         if unknown := sorted(set(rates_hz) - set(TOPICS)):
             return f"no {', '.join(unknown)} topic; the topics are {', '.join([*TOPICS, EVENTS])}"
         now_s = time.monotonic()
@@ -259,7 +270,7 @@ class Hub:
     def _flush(self, client: _Client, flush: Any) -> None:  # noqa: ANN401  the client's own id, sent back as it came
         now_s = time.monotonic()
         with self._lock:
-            client.flush = flush
+            client.flushes.append(flush)
             client.due_s = dict.fromkeys(client.due_s, now_s)
         self._changed.set()
 
@@ -291,9 +302,9 @@ class Hub:
         with self._lock:
             for client in self._clients:
                 topics_due = [topic for topic, due_s in client.due_s.items() if due_s <= now_s]
-                if client.flush is not None and len(topics_due) == len(client.due_s):
-                    flushed.append((client, client.flush))
-                    client.flush = None
+                if client.flushes and len(topics_due) == len(client.due_s):
+                    flushed.extend((client, flush) for flush in client.flushes)
+                    client.flushes = []
                     # A flush sends every topic, changed or not.
                     client.sent = {}
                 for topic in topics_due:

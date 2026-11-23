@@ -41,9 +41,12 @@ describe('canRows', () => {
       bus: `follower_${side[0]}`,
       role: 'follower' as const,
       side,
-      description: { family: 'openarm', version: 2, joints: [] },
+      description: { family: 'openarm', version: 2, joints: [], gripper: { external: {} } },
     })
-    const wire: WorkcellWire = { robot: { arms: [arm('left', 'left'), arm('left_2', 'right')] }, cameras: [] }
+    const wire = {
+      robot: { arms: [arm('left', 'left'), arm('left_2', 'right')] },
+      cameras: [],
+    } as unknown as WorkcellWire
     const hardware = {
       source: 'probe' as const,
       interfaces: [probed('can0', 'openarm', null)],
@@ -82,9 +85,9 @@ describe('canRows', () => {
       bus: `follower_${side[0]}`,
       role: 'follower' as const,
       side,
-      description: { family: 'openarm', version: 2, joints: [] },
+      description: { family: 'openarm', version: 2, joints: [], gripper: { external: {} } },
     })
-    const wire: WorkcellWire = { robot: { arms: [arm('left'), arm('right')] }, cameras: [] }
+    const wire = { robot: { arms: [arm('left'), arm('right')] }, cameras: [] } as unknown as WorkcellWire
     const hardware = {
       source: 'probe' as const,
       interfaces: [],
@@ -93,10 +96,9 @@ describe('canRows', () => {
         summary: '',
         text: '',
         findings: [
-          { ...finding('missing', 'left (follower_l)', 'left'), detail: 'there is no link can0' },
+          { ...finding('fail', 'left (follower_l)', 'left'), detail: 'there is no link can0' },
           finding('pass', 'right (follower_r)', 'right'),
-          finding('missing', 'right j1', 'right', 'j1'),
-          finding('missing', 'right j2', 'right', 'j2'),
+          finding('fail', 'right (follower_r)', 'right'),
         ],
         hardware: [],
       },

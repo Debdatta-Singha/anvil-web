@@ -115,6 +115,13 @@ export function groupsOf(boxes: CollisionBox[]): { group: string; boxes: Collisi
 /** One thing a collision rule acts on now, as the robot's status reports it. */
 export type NearCollision = Schemas['NearCollision']
 
+/** What each state says on the page: held, warned of, or a hold the homing run passes by. */
+export const STATE_LABELS: Record<NearCollision['state'], string> = {
+  holding: 'Collision hold',
+  warning: 'Warn',
+  exempt: 'Homing exempt',
+}
+
 /** What the collision stop holds the arms for, `null` while it holds nothing. */
 export function holdOf(near: NearCollision[] | undefined): NearCollision | null {
   return near?.find((one) => one.state === 'holding') ?? null

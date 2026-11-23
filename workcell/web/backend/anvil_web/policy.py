@@ -2,9 +2,10 @@
 only once teleop has handed it them, with `PUT /driving` or a headset button; until then each is refused, saying so.
 
 Each command names its controller, which the policy makes active when it changes, the arms holding where they are as it
-does. Nothing runs here between commands. `ee_pose` and `joint` are streamed: the arms go to the last one's target and
-hold there, and one that arrives older than the controllers' staleness bound, 100 ms, is ignored, so a client sends
-small steps at 10 Hz or faster. A `joint_trajectory` is sent once and played through, ending at rest.
+does, once the command is found to fit it: one that does not is refused with the active controller left as it was.
+Nothing runs here between commands. `ee_pose` and `joint` are streamed: the arms go to the last one's target and
+hold there, so a client sends small steps at 10 Hz or faster for a path. A `joint_trajectory` is sent once and played
+through, ending at rest.
 
 A command's positions are absolute, or deltas from the `state` the stream sent that its `relative_to_t_ns` names, which
 the backend applies them to before the loop sees them: joint positions are added to that state's, and an `ee_pose`
@@ -15,13 +16,13 @@ ever gets absolute targets, so one it passes over for a newer loses nothing.
 import threading
 import time
 from enum import StrEnum
-from typing import Any, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 import anvil.control
 import anvil.kinematics
-from pydantic import BaseModel, Field, model_validator
+from pydantic import Field, model_validator
 
-from anvil_web.models import ApiError
+from anvil_web.models import LAX, ApiError, RequestBody
 
 # By the controller a command names, the class it drives through.
 CONTROLLERS = {
@@ -29,6 +30,10 @@ CONTROLLERS = {
     "joint": anvil.control.JointController,
     "joint_trajectory": anvil.control.JointTrajectoryController,
 }
+
+
+# What `GET /policy` says of each arm's last `ee_pose` target.
+EE_TARGET_FIELDS = {"position_m", "orientation", "grip_m"}
 
 
 class PolicyController(StrEnum):
@@ -40,49 +45,53 @@ class PolicyController(StrEnum):
     JOINT_TRAJECTORY = "joint_trajectory"
 
 
-class PolicyNaming(BaseModel, extra="forbid"):
+class PolicyNaming(RequestBody):
     """`PUT /policy`: who sends the commands, e.g. a policy and its checkpoint, which every episode recorded from then
     on says, telling its rollouts from an operator's demonstrations; `None` names nobody."""
 
     client: str | None = None
 
 
-class GripTarget(BaseModel, extra="forbid"):
-    """One arm's gripper: how far open, in meters, and how fast to get there, 0 for its own pace."""
+class GripTarget(RequestBody):
+    """One arm's gripper: how far open, in meters, and the rate the jaws are opening at as they pass it, meters per
+    second, 0 to arrive at rest. For an arm whose gripper the stack does not drive, which `GET /robot` reports with a
+    `grip_m` of `None`, send `None` in its place: nothing reads it."""
 
     opening_m: float
     speed_mps: float = 0.0
 
 
-class JointTarget(BaseModel, extra="forbid"):
-    """`joint`'s command: a position per actuator of the robot, as `GET /workcell/urdf/joints` orders them, an optional
-    velocity per actuator, and one grip per arm in the workcell's arm order. A gripper's actuator in `q_rad` and
+class JointTarget(RequestBody):
+    """`joint`'s command: a position per actuator of the robot, in actuator order, as `GET /robot`'s `q_rad`, an
+    optional velocity per actuator, each held to its joint's top speed, and one grip per arm in the workcell's arm
+    order. Every arm the robot has is commanded, a leader arm's included. A gripper's actuator in `q_rad` and
     `qd_radps` is not read: its arm's grip says where it goes. With `relative_to_t_ns`, the `t_ns` of a `state` message
     from `WS /stream`, `q_rad` is a delta from the positions measured in that state; grips and velocities stay as they
     are."""
 
-    controller: Literal["joint"] = "joint"
+    controller: Literal["joint"]
     q_rad: list[float]
     qd_radps: list[float] | None = None
-    grips: list[GripTarget]
+    grips: list[GripTarget | None]
     relative_to_t_ns: int | None = None
 
 
-class Waypoint(BaseModel, extra="forbid"):
+class Waypoint(RequestBody):
     """Where every actuator is `time_from_start_ns` after the trajectory starts, and how fast it passes, at rest if left
     out."""
 
-    time_from_start_ns: int
+    time_from_start_ns: int = Field(ge=0, lt=2**63)
     q_rad: list[float]
     qd_radps: list[float] | None = None
 
 
-class TrajectoryTarget(BaseModel, extra="forbid"):
+class TrajectoryTarget(RequestBody):
     """`joint_trajectory`'s command: waypoints in time order, at most as many as the controller holds, actuators as
-    `joint`'s, the first after zero and the last at rest. With `relative_to_t_ns`, as `joint`'s, every waypoint's
-    `q_rad` is a delta from the positions measured in that state."""
+    `joint`'s but with no grips: a gripper's actuator is read, its motor's angle in radians. The first after zero and
+    the last at rest. With `relative_to_t_ns`, as `joint`'s, every waypoint's `q_rad` is a delta from the positions
+    measured in that state."""
 
-    controller: Literal["joint_trajectory"] = "joint_trajectory"
+    controller: Literal["joint_trajectory"]
     points: list[Waypoint] = Field(min_length=1, max_length=anvil.control.MAX_WAYPOINTS)
     relative_to_t_ns: int | None = None
 
@@ -94,30 +103,32 @@ class PoseFrame(StrEnum):
     GRIPPER = "gripper"
 
 
-class ArmPoseTarget(BaseModel, extra="forbid"):
+class ArmPoseTarget(RequestBody):
     """One arm's end-effector target in the world frame: `position_m` x y z, `orientation` a unit quaternion x y z w,
-    and the gripper's opening. `hand_speed_mps` is how fast the target is moving, which the controller lets the links
-    keep up with; `hold` stops the arm where it is. In a delta, `position_m` is how far the tool frame moves and
-    `rotation_rad` how it turns, a rotation vector: about its direction, by its length in radians; both along the
-    command's `frame`, and `orientation` is not sent. The grip stays absolute."""
+    and the gripper's opening, `None` for an arm whose gripper the stack does not drive. `hand_speed_mps` is how fast
+    the target is moving, which the controller lets the links keep up with; `hold` stops the arm where it is. In a
+    delta, `position_m` is how far the tool frame moves and `rotation_rad` how it turns, a rotation vector: about its
+    direction, by its length in radians; both along the command's `frame`, and `orientation` is not sent. The grip
+    stays absolute."""
 
     position_m: list[float]
     orientation: list[float] | None = None
     rotation_rad: list[float] | None = Field(default=None, min_length=3, max_length=3)
-    grip_m: float
+    grip_m: float | None = None
     hand_speed_mps: float = 0.0
     hold: bool = False
 
 
-class EePoseTarget(BaseModel, extra="forbid"):
-    """`ee_pose`'s command: one target per arm, in the workcell's arm order. With `relative_to_t_ns`, the `t_ns` of a
-    `state` message from `WS /stream`, each arm's pose is a delta from where that state put its tool frame, in `frame`:
-    `world` moves along and turns about the world's axes, `gripper` along and about the gripper's own."""
+class EePoseTarget(RequestBody):
+    """`ee_pose`'s command: one target per arm, in the workcell's arm order, a leader arm's included. With
+    `relative_to_t_ns`, the `t_ns` of a `state` message from `WS /stream`, each arm's pose is a delta from where that
+    state put its tool frame, in `frame`: `world` moves along and turns about the world's axes, `gripper` along and
+    about the gripper's own."""
 
-    controller: Literal["ee_pose"] = "ee_pose"
+    controller: Literal["ee_pose"]
     arms: list[ArmPoseTarget]
     relative_to_t_ns: int | None = None
-    frame: PoseFrame | None = None
+    frame: Annotated[PoseFrame, LAX] | None = None
 
     @model_validator(mode="after")
     def _absolute_or_delta(self) -> Self:
@@ -147,6 +158,8 @@ class Policy:
 
     def __init__(self, runtime: anvil.control.Runtime) -> None:
         self._runtime = runtime
+        # By arm, whether the stack drives its gripper: a grip is asked of those alone.
+        self._driven_grips = [arm.gripper is not None for arm in runtime.latest().arms]
         # The controller the last command named, `None` before the first; `kind` is its class, `joint` before then,
         # holding the arms where they are once the policy is handed them.
         self.controller: PolicyController | None = None
@@ -160,28 +173,41 @@ class Policy:
         self._blocked = 0
         # When the client last sent a command, taken or blocked, `time.monotonic()`; `None` before the first.
         self._last_sent_at: float | None = None
+        # Each arm's absolute target in the last `ee_pose` command taken, `None` for one it held, while that controller
+        # still drives the arms toward it; `None` otherwise.
+        self._ee_targets: list[ArmPoseTarget | None] | None = None
 
     def drive(self) -> None:
         """Takes the arms: its controller active, holding where they are until the client's next command."""
         with self._lock:
             self._runtime.activate(controller=self._runtime.controller(kind=self.kind))
             self._driving = True
+            self._ee_targets = None
 
     def give_way(self) -> None:
         """Lets go of the arms for teleop; returns once no send of its own will reach the loop."""
         with self._lock:
             self._driving = False
+            self._ee_targets = None
 
     def send(self, target: "JointTarget | EePoseTarget | TrajectoryTarget", driver: str | None) -> None:
         """Hands `target` to the loop, its controller made active first when it is not already; refused while the
-        teleop driver attached, `driver` by name, drives, while nothing does, and while paused."""
-        ctrl_cmd = _command(target=target)
+        teleop driver attached, `driver` by name, drives, while nothing does, and while paused, and as a 422 when it
+        does not fit its controller, before that is made active."""
+        ctrl_cmd = _command(target=target, driven_grips=self._driven_grips)
+        try:
+            self._runtime.check_command(command=ctrl_cmd)
+        except ValueError as refused:
+            raise ApiError(status_code=422, code="refused", message=str(refused)) from refused
         with self._lock:
             self._last_sent_at = time.monotonic()
             if not self._driving or self._paused:
                 self._blocked += 1
             if not self._driving and driver is not None:
-                message = f"the {driver} driver drives the arms; send again once they are handed back to the policy"
+                message = (
+                    f"the {driver} driver drives the arms; send again once they are handed back to the policy, with "
+                    'PUT /driving {"by": "policy"}'
+                )
                 raise ApiError(status_code=409, code="teleop_driving", message=message)
             if not self._driving:
                 message = (
@@ -199,10 +225,15 @@ class Policy:
             self.controller = PolicyController(target.controller)
             self._runtime.send_command(command=ctrl_cmd)
             self._commands += 1
+            self._ee_targets = (
+                [None if arm.hold else arm for arm in target.arms] if isinstance(target, EePoseTarget) else None
+            )
 
     def pause(self) -> None:
+        """Refuses commands until `resume`; the motion pausing it moves the arms off any target it sent."""
         with self._lock:
             self._paused = True
+            self._ee_targets = None
 
     def resume(self) -> None:
         with self._lock:
@@ -220,6 +251,9 @@ class Policy:
                 "blocked": self._blocked,
                 "since_last_sent_s": None if last is None else time.monotonic() - last,
                 "paused": self._paused,
+                "ee_targets": None
+                if self._ee_targets is None
+                else [None if arm is None else arm.model_dump(include=EE_TARGET_FIELDS) for arm in self._ee_targets],
             }
 
 
@@ -268,18 +302,33 @@ def absolute_pose(target: EePoseTarget, observed: list[anvil.kinematics.Pose]) -
     return target.model_copy(update={"arms": arms, "relative_to_t_ns": None, "frame": None})
 
 
+def _grip(field: str, index: int, grip: GripTarget | None, driven_grips: list[bool]) -> anvil.control.GripperCommand:
+    """The SDK's grip for arm `index`, sent as `field`: `grip`, or for `None` one nothing reads, refused for an arm
+    whose gripper the stack drives."""
+    if grip is not None:
+        return anvil.control.GripperCommand(opening_m=grip.opening_m, speed_mps=grip.speed_mps)
+    if index < len(driven_grips) and driven_grips[index]:
+        message = (
+            f"{field} is null, but the stack drives that arm's gripper; send its opening, GET /robot's "
+            f"tcp[{index}].grip_m to keep it as it is"
+        )
+        raise ApiError(status_code=422, code="refused", message=message)
+    return anvil.control.GripperCommand()
+
+
 def _command(
-    target: JointTarget | EePoseTarget | TrajectoryTarget,
+    target: JointTarget | EePoseTarget | TrajectoryTarget, driven_grips: list[bool]
 ) -> anvil.control.JointCommand | anvil.control.EePoseCommand | anvil.control.JointTrajectoryCommand:
-    """The SDK's command for `target`; its constructor refuses one the controller could not drive, naming why."""
+    """The SDK's command for `target`, given which arms' grippers are driven; its constructor refuses one the
+    controller could not drive, naming why."""
     try:
         if isinstance(target, JointTarget):
             return anvil.control.JointCommand(
                 q=target.q_rad,
                 qd=target.qd_radps if target.qd_radps is not None else [0.0] * len(target.q_rad),
                 grips=[
-                    anvil.control.GripperCommand(opening_m=grip.opening_m, speed_mps=grip.speed_mps)
-                    for grip in target.grips
+                    _grip(field=f"grips[{index}]", index=index, grip=grip, driven_grips=driven_grips)
+                    for index, grip in enumerate(target.grips)
                 ],
             )
         if isinstance(target, TrajectoryTarget):
@@ -294,11 +343,16 @@ def _command(
             targets=[
                 anvil.control.ArmTarget(
                     pose=anvil.kinematics.Pose(position=arm.position_m, orientation=arm.orientation),
-                    grip_m=arm.grip_m,
+                    grip_m=_grip(
+                        field=f"arms[{index}].grip_m",
+                        index=index,
+                        grip=None if arm.grip_m is None else GripTarget(opening_m=arm.grip_m),
+                        driven_grips=driven_grips,
+                    ).opening_m,
                     hand_speed_mps=arm.hand_speed_mps,
                     hold=arm.hold,
                 )
-                for arm in target.arms
+                for index, arm in enumerate(target.arms)
             ]
         )
     except (ValueError, RuntimeError) as refused:

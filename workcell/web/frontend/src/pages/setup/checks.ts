@@ -1,6 +1,6 @@
 import { errorText, type Schemas } from '@/api/client'
 import { isProblem, summarize } from '@/api/findings'
-import type { WorkcellWire } from '@/api/workcell'
+import { drivenGripperOf, type WorkcellWire } from '@/api/workcell'
 import { jointShort } from '@/pages/control/glance'
 import { sentence } from '@/lib/utils'
 import { armLabel } from '@/pages/robot-info/data'
@@ -82,13 +82,15 @@ export function canRows(hardware: HardwareReport, wire: WorkcellWire | null): Ch
       if (finding.joint !== null) joints.set(finding.joint, [...(joints.get(finding.joint) ?? []), finding])
     }
     const state = worst(mine)
-    if (state === 'warn' && joints.size === 0)
-      return { ...row, state, result: NO_CAN, lines: [], help: plugIn(row.label) }
     const silent = [...joints].filter(([, own]) => worst(own) === 'warn').map(([joint]) => joint)
-    if (silent.length > 0 && silent.length === joints.size) {
+    // An arm none of whose motors answered is one finding for its bus: with its link up, the motors are unpowered.
+    const linkUp = mine.some((finding) => finding.joint === null && !isProblem(finding.severity))
+    if (state === 'warn' && joints.size === 0 && !linkUp)
+      return { ...row, state, result: NO_CAN, lines: [], help: plugIn(row.label) }
+    if (state === 'warn' && silent.length === joints.size) {
       return { ...row, state, result: NO_MOTORS, lines: [], help: POWER_ON }
     }
-    const gripper = (arm.description as { gripper?: { joint?: { name: string } } }).gripper?.joint?.name
+    const gripper = drivenGripperOf(arm)?.joint.name
     const onlyGripper = silent.length > 0 && silent.every((joint) => joint === gripper)
     return {
       ...row,

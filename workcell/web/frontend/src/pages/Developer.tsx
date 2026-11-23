@@ -12,7 +12,7 @@ const SECTIONS: { id: string; label: string; about: string; icon: LucideIcon }[]
   {
     id: 'agents',
     label: 'Coding agents',
-    about: 'Claude Code, Codex and more: write code, or drive the robot',
+    about: 'Claude Code, Codex, Gemini and more: write code, or drive the robot',
     icon: Bot,
   },
   { id: 'sdk', label: 'SDK docs', about: 'The anvil Python package your scripts import', icon: FileCode2 },
@@ -44,21 +44,23 @@ export default function Developer() {
       >
         <Tabs.List
           aria-label="Developer"
-          className="flex w-60 shrink-0 flex-col gap-1 border-r border-line bg-card px-3 py-4"
+          className="flex w-76 shrink-0 flex-col gap-1.5 border-r border-line bg-card px-4 py-5 max-lg:w-60 max-lg:px-3"
         >
           {SECTIONS.map(({ id, label, about, icon: Icon }) => (
             <Tabs.Trigger
               key={id}
               value={id}
               className={cn(
-                'group flex cursor-pointer items-start gap-3 rounded-sm px-3 py-2.5 text-left text-ink-2 hover:bg-surface',
+                'group flex cursor-pointer items-start gap-3 rounded-sm px-3.5 py-3 text-left text-ink-2 hover:bg-surface',
                 'data-[state=active]:bg-ink data-[state=active]:text-white'
               )}
             >
               <Icon className="mt-0.5 size-4.5 shrink-0" />
               <span className="flex flex-col gap-0.5">
-                <span className="text-[15px] font-medium group-data-[state=active]:font-semibold">{label}</span>
-                <span className="text-xs leading-snug text-muted group-data-[state=active]:text-white/70">{about}</span>
+                <span className="text-base font-medium group-data-[state=active]:font-semibold">{label}</span>
+                <span className="text-[13px] leading-snug text-muted group-data-[state=active]:text-white/70">
+                  {about}
+                </span>
               </span>
             </Tabs.Trigger>
           ))}

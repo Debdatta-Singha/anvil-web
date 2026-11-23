@@ -222,7 +222,8 @@ class Compressor:
                 self._failed.add(path)
             return f"{path} was not compressed, and is not tried again unless asked: {error}"
         if stats is None:
-            return f"compressing {path} stopped, the episode left as it was: {stopped_for or 'it is being deleted'}"
+            why = stopped_for or "its session is being renamed, or it or its session deleted"
+            return f"compressing {path} stopped, the episode left as it was: {why}"
         return (
             f"{path} compressed, {stats.source_bytes / BYTES_PER_MB:.1f} MB to "
             f"{stats.compressed_bytes / BYTES_PER_MB:.1f} MB"

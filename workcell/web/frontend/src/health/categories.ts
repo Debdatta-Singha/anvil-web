@@ -46,12 +46,13 @@ export interface HealthInput {
   cameraDropsRising: boolean
   /** Whether the page lost the box it was connected to. */
   disconnected: boolean
+  /** The share of frames lost over the window past which the CAN and the cameras are called lossy, percent, as the
+   * `health_lost_pct` preference has it; `undefined` until that is read, and nothing is called lossy. */
+  lostPct: number | undefined
 }
 
 // A drive reporting a temperature fault is red whatever these say.
 const HOT_C = 90
-/** Below this share of an episode's link or camera frames getting through, the episode is called lossy. */
-export const GOOD_PCT_MIN = 95
 // Link states the kernel reports for a CAN controller: warning is still sending; the rest have stopped or will.
 const LINK_WARN = new Set(['ERROR-WARNING'])
 const LINK_BAD = new Set(['ERROR-PASSIVE', 'BUS-OFF', 'STOPPED'])
@@ -121,6 +122,19 @@ function control({ glance, disconnected }: HealthInput): Category {
       urgent: true,
     })
   }
+  const unwatched = robot?.protection?.unwatched ?? []
+  if (unwatched.length > 0) {
+    problems.push({
+      key: 'control:protection-unwatched',
+      tone: 'bad',
+      text:
+        unwatched.length === 1
+          ? 'Motor protection is not watching a motor'
+          : `Motor protection is not watching ${unwatched.length} motors`,
+      detail: robot?.protection?.unwatched_why ?? undefined,
+      urgent: true,
+    })
+  }
   if (robot?.position_limits === false) {
     problems.push({
       key: 'control:joint-limits-off',
@@ -155,20 +169,22 @@ export const WINDOW_TEXT: Record<Schemas['HealthWindow'], string> = {
   '60s': 'over the last 60 s',
 }
 
-/** More than its share of frames lost over the window the shares are counted over, as the `key` names it. */
+/** More than `lostPct` of frames lost over the window the shares are counted over, as the `key` names it. */
 function lossy(
-  glance: Glance,
+  { glance, lostPct }: HealthInput,
   key: string,
   tone: Problem['tone'],
   pct: number | null | undefined,
   what: string
 ): Problem[] {
   const { shares } = glance
-  if (shares === undefined || pct === null || pct === undefined || pct >= GOOD_PCT_MIN) return []
+  if (shares === undefined || lostPct === undefined || pct === null || pct === undefined) return []
+  if (pct >= 100 - lostPct) return []
   return [{ key, tone, text: `Only ${pct.toFixed(1)}% of ${what} got through ${WINDOW_TEXT[shares.window]}` }]
 }
 
-function can({ glance, canDrops, canDropsRising }: HealthInput): Category {
+function can(input: HealthInput): Category {
+  const { glance, canDrops, canDropsRising } = input
   // The sim has no CAN: no interfaces, and what a busy host does to the sim's answers is no robot's to show.
   const sim = glance.robot?.sim === true
   const links = sim ? [] : (glance.hardware.report?.links ?? [])
@@ -178,7 +194,7 @@ function can({ glance, canDrops, canDropsRising }: HealthInput): Category {
     : []
   const lost = [
     ...cardLost,
-    ...(sim ? [] : lossy(glance, 'can:lossy', 'bad', glance.shares?.can_good_pct, "the drives' CAN frames")),
+    ...(sim ? [] : lossy(input, 'can:lossy', 'bad', glance.shares?.can_good_pct, "the drives' CAN frames")),
   ]
   if (!live(glance)) {
     const value = cardLost.length > 0 ? 'Card lost' : '—'
@@ -393,7 +409,8 @@ function quest({ glance }: HealthInput): Category | null {
   return { id: 'quest', label: 'Quest', value, tone: worst(problems, status.connected ? 'good' : 'neutral'), problems }
 }
 
-function cameras({ glance, cameraDropsRising }: HealthInput): Category {
+function cameras(input: HealthInput): Category {
+  const { glance, cameraDropsRising } = input
   const wanted = (glance.saved?.cameras ?? []) as CameraConfig[]
   if (wanted.length === 0) return { id: 'cameras', label: 'Cameras', value: '—', tone: 'neutral', problems: [] }
   // The cameras open with the robot down as well as up, whenever a page shows them, so they are judged either way.
@@ -439,7 +456,7 @@ function cameras({ glance, cameraDropsRising }: HealthInput): Category {
   if (cameraDropsRising) {
     problems.push({ key: 'cameras:drops', tone: 'warn', text: 'A camera is dropping frames' })
   }
-  problems.push(...lossy(glance, 'cameras:lossy', 'warn', glance.shares?.frames_good_pct, "a camera's frames"))
+  problems.push(...lossy(input, 'cameras:lossy', 'warn', glance.shares?.frames_good_pct, "a camera's frames"))
   return {
     id: 'cameras',
     label: 'Cameras',

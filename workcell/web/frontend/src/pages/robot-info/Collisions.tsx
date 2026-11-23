@@ -126,7 +126,7 @@ export function CollisionsCard({
               <span className="ml-auto shrink-0 font-mono">{gapLabel(near.distance_m)}</span>
             </span>
             <span className="text-ink-2">
-              {armsOf(near)} · {held ? 'held' : 'warning'} {heldFor(near.since, nowMs)}, since{' '}
+              {armsOf(near)} · {held ? 'held' : near.state} {heldFor(near.since, nowMs)}, since{' '}
               {new Date(near.since).toLocaleTimeString([], { timeStyle: 'medium' })}
             </span>
             <span className="text-muted">

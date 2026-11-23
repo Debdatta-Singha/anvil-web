@@ -11,7 +11,11 @@ camera no workcell names yet can be watched live while it is told apart from the
 
 Each camera a client asks for is read on a thread of its own, through a reader of its own, into a one-frame slot. A
 client that has not taken the last frame gets the newest in its place, so a slow page sees fewer frames, never older
-ones, and never holds up the recorder or another page. The async side only forwards; it never calls the SDK.
+ones, and never holds up the recorder or another page. The async side only forwards; it never calls the SDK. A frame
+handed to the socket is not yet read, since the kernel's buffers on both ends hold seconds of them, so a client that
+acknowledges the frames it has handled, `{"ack": <how many since it last did>}`, is sent no more than
+`MAX_AHEAD_FRAMES` a camera it watches ahead of them: a slow page then sees the newest frame, not one queued behind
+others. A client that never acknowledges is sent every frame as the socket takes it.
 """
 
 import asyncio
@@ -21,8 +25,9 @@ import threading
 import time
 from collections.abc import Callable
 
+import anvil
 from anvil.camera import Frame, FrameReader
-from fastapi import WebSocket, WebSocketDisconnect
+from fastapi import WebSocket
 
 from .cameras import FRAME_TIMEOUT_S, Cameras
 from .models import ApiError
@@ -34,6 +39,10 @@ EARLY_SHARE = 0.25
 HEADER_LENGTH_BYTES = 4
 # What a subscription's name starts with when it is a device rather than one of the workcell's cameras.
 DEVICE_PREFIX = "/dev/"
+# How many frames a camera a client that acknowledges them watches may be sent ahead of them: a few, so a page a round
+# trip of a tenth of a second away still gets 30 a second, and a slow page is never more than that behind. Counted in
+# frames, not bytes, since it is the frames waiting that a page falls behind by, whatever their size.
+MAX_AHEAD_FRAMES = 4
 
 
 def message(name: str, frame: Frame) -> bytes:
@@ -102,6 +111,8 @@ class _Feed:
                 continue
             period_s = 1.0 / self.rate_hz
             now_s = time.monotonic()
+            # Due no later than a period from now, so a feed sped up is not held to its old, slower period.
+            due_s = min(due_s, now_s + period_s)
             if now_s < due_s - EARLY_SHARE * period_s:
                 continue
             # Behind by more than a period, carry on from now rather than count frames owed.
@@ -124,6 +135,19 @@ class _Client:
         self.lock = threading.Lock()
         self.feeds: dict[str, _Feed] = {}
         self.notes: list[str] = []
+        # Frames sent and not yet acknowledged, counted once the client acknowledges any; on the event loop only.
+        self.acking = False
+        self.in_flight = 0
+
+    def ack(self, frames: int) -> None:
+        """Takes the client's word that it handled `frames` more, which may let the next go."""
+        self.acking = True
+        self.in_flight = max(0, self.in_flight - frames)
+        self.ready.set()
+
+    def full(self) -> bool:
+        """Whether a client that acknowledges frames has `MAX_AHEAD_FRAMES` a camera of them unacknowledged."""
+        return self.acking and self.in_flight >= MAX_AHEAD_FRAMES * max(1, len(self.feeds))
 
     def wake(self) -> None:
         """Wakes the sender, from any thread. A loop already closed is a client gone."""
@@ -161,20 +185,21 @@ async def serve(websocket: WebSocket, cameras: Cameras, private: threading.Event
     client = _Client(loop=asyncio.get_running_loop(), cameras=cameras)
     sending = asyncio.create_task(_send(websocket=websocket, client=client, private=private))
     try:
-        while True:
-            text = await websocket.receive_text()
+        while (message := await websocket.receive())["type"] != "websocket.disconnect":
+            text = message.get("text") or message.get("bytes") or ""
+            if (frames := _ack(text=text)) is not None:
+                client.ack(frames=frames)
+                continue
             # Starting a feed takes a reader from the SDK, which the event loop never calls.
             subscribe = _refuse if private is not None and private.is_set() else _subscribe
             await asyncio.to_thread(subscribe, client=client, cameras=cameras, text=text)
-    except WebSocketDisconnect:
-        pass
     finally:
         client.stop()
         sending.cancel()
         await asyncio.gather(sending, return_exceptions=True)
 
 
-def _refuse(client: _Client, cameras: Cameras, text: str) -> None:  # noqa: ARG001  as `_subscribe`, which it stands in for
+def _refuse(client: _Client, cameras: Cameras, text: str | bytes) -> None:  # noqa: ARG001  as `_subscribe`, which it stands in for
     """Takes a client's subscription while the cameras are private: every feed stopped, and each camera asked for
     refused, saying why."""
     wanted = _wanted(client=client, text=text)
@@ -183,7 +208,7 @@ def _refuse(client: _Client, cameras: Cameras, text: str) -> None:  # noqa: ARG0
         client.note(camera=name, error=CAMERAS_PRIVATE)
 
 
-def _subscribe(client: _Client, cameras: Cameras, text: str) -> None:
+def _subscribe(client: _Client, cameras: Cameras, text: str | bytes) -> None:
     """Takes a client's subscription, replacing the last: a feed started, retimed or stopped per camera."""
     wanted = _wanted(client=client, text=text)
     if wanted is None:
@@ -205,19 +230,28 @@ def _subscribe(client: _Client, cameras: Cameras, text: str) -> None:
     if missing:
         try:
             cameras.open()
-        except ApiError as refused:
-            client.note(camera=None, error=refused.body.message)
+        except (ApiError, anvil.Error) as refused:
+            client.note(camera=None, error=str(refused))
             return
     for name in missing:
         _start(client=client, cameras=cameras, name=name, rate_hz=wanted[name])
 
 
-def _wanted(client: _Client, text: str) -> dict[str, float] | None:
+def _ack(text: str | bytes) -> int | None:
+    """How many frames an acknowledgement, `{"ack": 1}`, says were handled; `None` for anything else."""
+    try:
+        frames = json.loads(text).get("ack")
+    except (ValueError, AttributeError, RecursionError):
+        return None
+    return frames if type(frames) is int else None
+
+
+def _wanted(client: _Client, text: str | bytes) -> dict[str, float] | None:
     """The rate a subscription asks for, by camera, those at 0 left out; `None`, told to the client, for one that is
     not a subscription."""
     try:
         rates_hz = {str(name): float(rate) for name, rate in json.loads(text)["subscribe"].items()}
-    except (ValueError, KeyError, TypeError, AttributeError) as error:
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
         client.note(camera=None, error=f'not a subscription, {{"subscribe": {{"chest_cam": 30}}}}: {text!r} ({error})')
         return None
     return {name: rate_hz for name, rate_hz in rates_hz.items() if rate_hz > 0}
@@ -256,7 +290,9 @@ async def _send(websocket: WebSocket, client: _Client, private: threading.Event 
         for note in notes:
             await websocket.send_text(note)
         for feed in feeds:
-            if (packed := feed.take()) is not None:
+            # A frame not sent stays in its slot, replaced by any newer, until an acknowledgement wakes this again.
+            if not client.full() and (packed := feed.take()) is not None:
+                client.in_flight += 1
                 await websocket.send_bytes(packed)
             if feed.error is not None and not feed.error_said:
                 feed.error_said = True

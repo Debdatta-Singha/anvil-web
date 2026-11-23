@@ -1,7 +1,7 @@
 import { Play, Square, TriangleAlert } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
-import { ApiError, call, client, type Schemas } from '@/api/client'
+import { call, client, type Schemas } from '@/api/client'
 import { useRobot } from '@/api/robot'
 import { useTopic } from '@/api/stream'
 import { driverStatusOf, episodeLabel, type EpisodeReplayStatus } from '@/api/teleop'
@@ -24,7 +24,8 @@ const MODES: { id: Mode; label: string; description: string }[] = [
   {
     id: 'joint_angles',
     label: 'Joint angles',
-    description: 'Where every joint was, tracked as recorded: what the arms did, a hand pushing one included',
+    description:
+      'Where every joint was driven to, tracked as recorded: what the arms did, a hand moving a floating one included',
   },
   {
     id: 'commands',
@@ -129,9 +130,7 @@ export function RobotReplay({ episode }: { episode: Schemas['Episode'] }) {
         return
       }
       // The driver driving now is detached; Activate attaches the mode's again after.
-      await call(client.DELETE('/api/v1/driver')).catch((error: unknown) => {
-        if (!(error instanceof ApiError && error.code === 'no_driver')) throw error
-      })
+      await call(client.DELETE('/api/v1/driver'))
       await call(client.PUT('/api/v1/driver', { body: { name: 'episode_replay', options } }))
       setChecked(null)
     })

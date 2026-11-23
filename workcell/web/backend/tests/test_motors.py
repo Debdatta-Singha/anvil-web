@@ -2,7 +2,7 @@
 Rust. What is held here is the backend's part: read while the robot is down, kept for while it is up, the live
 registers left out."""
 
-from typing import Any
+from typing import Any, Self
 
 import pytest
 from conftest import ROBOT, wait_for_phase
@@ -16,6 +16,12 @@ class _FakeBus:
 
     def __init__(self, interface: str) -> None:
         self.interface = interface
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        pass
 
     def versions(self, motor: object) -> dict[str, str]:  # noqa: ARG002  as the SDK's
         return {"software": "5017", "sub": "81", "hardware": "300V"}
@@ -62,4 +68,4 @@ def test_a_motor_read_while_down_is_kept_for_while_the_robot_is_up(client: TestC
     assert _FakeBus.reads == 1
 
     unread = client.get(_url(client=client, joint="joint_2"))
-    assert (unread.status_code, unread.json()["code"]) == (409, "robot_running")
+    assert (unread.status_code, unread.json()["code"]) == (409, "robot_up")

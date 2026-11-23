@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import type { UrdfJoint } from '@/api/motors'
 import type { WorkcellWire } from '@/api/workcell'
 
-import { planPoses } from './plan'
+import { planPoses, type ZeroPlan } from './plan'
 
 const joint = (actuator: number, name: string, travel: [number, number]): UrdfJoint => ({
   name: `left_${name}`,
@@ -38,9 +38,17 @@ describe('planPoses', () => {
         ],
       },
       cameras: [],
-    } satisfies WorkcellWire
+    } as unknown as WorkcellWire
     const joints = [joint(0, 'j1', [-2, 3]), joint(1, 'j2', [0, 3.5])]
-    const plan = 'pin_deg 5\nparked 0 0\nmove hold 90\nsearch J1 min\nmove 0 90\n'
+    const plan: ZeroPlan = {
+      pin_deg: 5,
+      parked_deg: [0, 0],
+      steps: [
+        { step: 'move', deg: [null, 90] },
+        { step: 'search', joint: 'j1', end: 'min' },
+        { step: 'move', deg: [0, 90] },
+      ],
+    }
     const deg = (value: number) => (value * Math.PI) / 180
     expect(planPoses(plan, wire, joints)).toEqual([
       [0, 0],

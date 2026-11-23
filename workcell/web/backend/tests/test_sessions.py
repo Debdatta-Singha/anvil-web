@@ -7,6 +7,7 @@ import tarfile
 import time
 from pathlib import Path
 
+import pytest
 from conftest import HOMING_TIMEOUT_S, POLL_S, HeldCompression
 from fastapi.testclient import TestClient
 from mcap.writer import Writer
@@ -21,6 +22,23 @@ def _episode(session: str, index: int) -> Path:
     path = config.load_preferences().episodes_root / session / f"{index:04d}.mcap"
     path.write_bytes(b"")
     path.with_name(f"{index:04d}.foxglove-layout.json").write_text("{}")
+    return path
+
+
+def _jpeg_episode(session: str, index: int) -> Path:
+    """A finished file where the recorder writes episode `index` of `session`, holding one camera frame as a JPEG: what
+    a compression is asked of."""
+    path = config.load_preferences().episodes_root / session / f"{index:04d}.mcap"
+    with path.open("wb") as stream:
+        writer = Writer(output=stream)
+        writer.start()
+        writer.add_metadata(name="anvil.episode", data={"workcell": "{}"})
+        schema_id = writer.register_schema(name="foxglove.CompressedImage", encoding="", data=b"")
+        channel_id = writer.register_channel(
+            topic="/camera/wrist/image", message_encoding="protobuf", schema_id=schema_id
+        )
+        writer.add_message(channel_id=channel_id, log_time=1, data=b"", publish_time=1)
+        writer.finish()
     return path
 
 
@@ -54,10 +72,10 @@ def test_a_session_is_made_pinned_listed_and_its_last_episode_discarded(client: 
         (2, None, None),
     }
 
-    assert client.delete(f"{SESSIONS}/folds/episodes/last").json() == {"episode": "0002"}
+    assert client.delete(f"{SESSIONS}/folds/episodes/last").json() == {"index": 2}
     assert not second.exists()
     assert not second.with_name("0002.foxglove-layout.json").exists()
-    assert client.delete(f"{SESSIONS}/stacks/episodes/last").json() == {"episode": None}
+    assert client.delete(f"{SESSIONS}/stacks/episodes/last").status_code == 204
 
     pinned = client.post(f"{SESSIONS}/stacks/pin")
     assert pinned.json()["pinned"], pinned.text
@@ -113,7 +131,7 @@ def test_a_session_that_is_not_there_is_refused_naming_those_that_are(client: Te
     client.post(SESSIONS, json={"name": "folds", "pin": False})
     for refused in (client.post(f"{SESSIONS}/nope/pin"), client.delete(f"{SESSIONS}/nope/episodes/last")):
         assert refused.status_code == 404, refused.text
-        assert refused.json()["code"] == "no_session"
+        assert refused.json()["code"] == "not_found"
         assert "folds" in refused.json()["message"]
     bad = client.post(SESSIONS, json={"name": "a/b"})
     assert bad.status_code == 422, bad.text
@@ -126,7 +144,7 @@ def test_an_episode_being_compressed_is_not_compressed_again_and_its_deletion_st
     """A compression held open: a second is refused, the list says which is being compressed, and deleting the episode
     cancels it first, which the `recording` event saying it stopped follows."""
     client.post(SESSIONS, json={"name": "folds"})
-    path = _episode(session="folds", index=1)
+    path = _jpeg_episode(session="folds", index=1)
     url = "/api/v1/episodes/folds/1"
     assert client.post(f"{url}/compress").status_code == 202
     deadline_s = time.monotonic() + HOMING_TIMEOUT_S
@@ -147,15 +165,19 @@ def test_an_episode_being_compressed_is_not_compressed_again_and_its_deletion_st
         time.sleep(POLL_S)
 
 
-def test_an_episode_cut_off_is_listed_as_not_finished_and_inspecting_it_says_why(client: TestClient) -> None:
+# What a recording killed part way leaves: the file's start without its summary, or not even its magic.
+@pytest.mark.parametrize("cut_off", [b"\x89MCAP0\r\n" + bytes(64), b"\x89MCAP0\r"])
+def test_an_episode_cut_off_is_listed_as_not_finished_and_reading_it_says_why(
+    client: TestClient, cut_off: bytes
+) -> None:
     client.post("/api/v1/sessions", json={"name": "power-cut"})
     session = config.load_preferences().episodes_root / "power-cut"
-    # What a recording killed part way leaves: the file's start, without its summary.
-    (session / "0001.mcap").write_bytes(b"\x89MCAP0\r\n" + bytes(64))
+    (session / "0001.mcap").write_bytes(cut_off)
     [listed] = client.get("/api/v1/episodes").json()
     assert (listed["index"], listed["finished"]) == (1, False)
-    refused = client.get("/api/v1/episodes/power-cut/1/inspect")
-    assert (refused.status_code, refused.json()["code"]) == (422, "unfinished"), refused.text
+    for route in ("inspect", "annotations"):
+        refused = client.get(f"/api/v1/episodes/power-cut/1/{route}")
+        assert (refused.status_code, refused.json()["code"]) == (422, "unfinished"), refused.text
 
 
 def test_an_episode_labeled_with_an_outcome_this_release_does_not_know_is_listed_as_unlabeled(

@@ -20,7 +20,10 @@ export interface paths {
     /**
      * Post Robot
      * @description Brings the robot up: the readiness check on metal, the drives enabled and the loop started under `joint`,
-     *     holding where the arms are, each controller on the tuning profile it was last switched to. Nothing moves.
+     *     holding where the arms are, each controller on the tuning profile it was last switched to. Nothing moves. With
+     *     strict start on, as it is unless turned off, a drive, CAN interface or camera that does not answer refuses it with
+     *     `readiness_failed`, a gripper's drive aside; off, the robot comes up without what did not answer, which is never
+     *     driven and holds no motion of the rest up.
      */
     post: operations['post_robot_api_v1_robot_post']
     /**
@@ -86,7 +89,8 @@ export interface paths {
     /**
      * Get Robot Sim Scenes
      * @description The scenes the sim can stand the robot in, by name, which the preferences' `sim_scene` chooses from for the next
-     *     Activate: the workbench scenes the sim ships; a `sim_scene` of `null` stands a robot on its stand.
+     *     Activate: the workbench scenes the sim ships, to a workcell whose robot has a stand, the robot's while it is up,
+     *     else the saved one's; a `sim_scene` of `null` stands a robot on its stand.
      */
     get: operations['get_robot_sim_scenes_api_v1_robot_sim_scenes_get']
     put?: never
@@ -133,6 +137,73 @@ export interface paths {
      *     rest; the robot is left as it is, up and driven or down. Only while the sim is chosen.
      */
     post: operations['post_robot_sim_reset_props_api_v1_robot_sim_reset_props_post']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/robot/sim/view': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * Get Robot Sim View
+     * @description One JPEG of the sim's world through its free camera, the view the Sim tab shows, from where
+     *     `PUT /robot/sim/free-camera` last put it. Only while the sim is chosen. A size outside 64 to 1920 by 64 to 1200 px
+     *     is rendered at the nearest inside it.
+     */
+    get: operations['get_robot_sim_view_api_v1_robot_sim_view_get']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/robot/sim/free-camera': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * Get Robot Sim Free Camera
+     * @description Where the sim's free camera looks from. Only while the sim is chosen.
+     */
+    get: operations['get_robot_sim_free_camera_api_v1_robot_sim_free_camera_get']
+    /**
+     * Put Robot Sim Free Camera
+     * @description Moves the sim's free camera, the one the Sim tab orbits too. Only while the sim is chosen.
+     */
+    put: operations['put_robot_sim_free_camera_api_v1_robot_sim_free_camera_put']
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/robot/sim/pick': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    /**
+     * Post Robot Sim Pick
+     * @description What the sim's free camera sees at a point of its picture, `null` where only sky is. Only while the sim is
+     *     chosen.
+     */
+    post: operations['post_robot_sim_pick_api_v1_robot_sim_pick_post']
     delete?: never
     options?: never
     head?: never
@@ -199,7 +270,7 @@ export interface paths {
     patch?: never
     trace?: never
   }
-  '/api/v1/robot/activate': {
+  '/api/v1/robot/controller': {
     parameters: {
       query?: never
       header?: never
@@ -209,11 +280,11 @@ export interface paths {
     get?: never
     put?: never
     /**
-     * Post Activate
+     * Post Controller
      * @description Makes `controller` active, warm-started from what is on the wire, so nothing steps. Refused while a driver is
      *     attached.
      */
-    post: operations['post_activate_api_v1_robot_activate_post']
+    post: operations['post_controller_api_v1_robot_controller_post']
     delete?: never
     options?: never
     head?: never
@@ -306,7 +377,10 @@ export interface paths {
       path?: never
       cookie?: never
     }
-    /** Get Settings */
+    /**
+     * Get Settings
+     * @description What `controller` runs now, as its settings type states it.
+     */
     get: operations['get_settings_api_v1_controllers__controller__settings_get']
     put?: never
     post?: never
@@ -316,7 +390,8 @@ export interface paths {
     /**
      * Patch Settings
      * @description A JSON merge-patch over the controller's settings, taken at once, its gains ramping there over the `gain_slew_s`
-     *     preference. The controller is then on no tuning profile.
+     *     preference. The controller is then on no tuning profile. Refused for an arm's `guards.limits.position` or
+     *     `guards.gain_slew_ns` other than the `position_limits` and `gain_slew_s` preferences set: they alone change them.
      */
     patch: operations['patch_settings_api_v1_controllers__controller__settings_patch']
     trace?: never
@@ -373,14 +448,15 @@ export interface paths {
     }
     /**
      * Get Tuning Profiles
-     * @description Every tuning profile and the arm and gripper presets they are made of, judged against the workcell the robot is
-     *     up with, else the saved one.
+     * @description Every tuning profile and the arm and gripper presets they are made of, judged against the robot that is up,
+     *     else the saved workcell's: its arms and the controllers it holds. With no workcell saved, they are unjudged.
      */
     get: operations['get_tuning_profiles_api_v1_tuning_profiles_get']
     put?: never
     /**
      * Post Tuning Profile
-     * @description Makes a profile of an arm preset and a gripper preset, to switch to; nothing is retuned until it is.
+     * @description Makes a profile of an arm preset and a gripper preset, to switch to, answering it; nothing is retuned until it
+     *     is.
      */
     post: operations['post_tuning_profile_api_v1_tuning_profiles_post']
     delete?: never
@@ -406,7 +482,10 @@ export interface paths {
     delete: operations['delete_tuning_profile_api_v1_tuning_profiles__profile_id__delete']
     options?: never
     head?: never
-    /** Patch Tuning Profile */
+    /**
+     * Patch Tuning Profile
+     * @description Changes the profile as `body` says, answering it as changed.
+     */
     patch: operations['patch_tuning_profile_api_v1_tuning_profiles__profile_id__patch']
     trace?: never
   }
@@ -423,7 +502,8 @@ export interface paths {
      * Post Tuning Profile Apply
      * @description Retunes the profile's controller to it, its gains ramping there over the `gain_slew_s` preference, and keeps
      *     it as the profile the controller is on, which the next robot up starts it on; with the robot down, only keeps it.
-     *     Refused for one that does not fit the robot's arms.
+     *     Answers the profile, now `active`, either way; `GET /controllers/{controller}/settings` reads what runs. Refused
+     *     for one that does not fit the robot.
      */
     post: operations['post_tuning_profile_apply_api_v1_tuning_profiles__profile_id__apply_post']
     delete?: never
@@ -443,7 +523,8 @@ export interface paths {
     put?: never
     /**
      * Post Arm Preset
-     * @description Saves a preset of the arm gains and speeds the controller runs now. Refused while the robot is down.
+     * @description Saves a preset of the arm gains and speeds the controller runs now, answering it. Refused while the robot is
+     *     down.
      */
     post: operations['post_arm_preset_api_v1_tuning_arm_presets_post']
     delete?: never
@@ -469,7 +550,10 @@ export interface paths {
     delete: operations['delete_arm_preset_api_v1_tuning_arm_presets__preset_id__delete']
     options?: never
     head?: never
-    /** Patch Arm Preset */
+    /**
+     * Patch Arm Preset
+     * @description Renames or recaptures the arm preset as `body` says, answering it as changed.
+     */
     patch: operations['patch_arm_preset_api_v1_tuning_arm_presets__preset_id__patch']
     trace?: never
   }
@@ -484,7 +568,8 @@ export interface paths {
     put?: never
     /**
      * Post Gripper Preset
-     * @description Saves a preset of the gripper settings the controller runs now. Refused while the robot is down.
+     * @description Saves a preset of the gripper settings the controller runs now, answering it. Refused while the robot is
+     *     down.
      */
     post: operations['post_gripper_preset_api_v1_tuning_gripper_presets_post']
     delete?: never
@@ -510,7 +595,10 @@ export interface paths {
     delete: operations['delete_gripper_preset_api_v1_tuning_gripper_presets__preset_id__delete']
     options?: never
     head?: never
-    /** Patch Gripper Preset */
+    /**
+     * Patch Gripper Preset
+     * @description Renames or recaptures the gripper preset as `body` says, answering it as changed.
+     */
     patch: operations['patch_gripper_preset_api_v1_tuning_gripper_presets__preset_id__patch']
     trace?: never
   }
@@ -521,13 +609,18 @@ export interface paths {
       path?: never
       cookie?: never
     }
-    /** Get Workcell */
+    /**
+     * Get Workcell
+     * @description The saved workcell, as `PUT /workcell` takes it; a 404 when none is saved.
+     */
     get: operations['get_workcell_api_v1_workcell_get']
     /**
      * Put Workcell
-     * @description Saves the workcell. Its robot comes up as saved on the next Activate, and is changed only while it is down, when
-     *     in the sim it stands in the world as saved at once; its cameras live apart from the robot, so ones open follow it
-     *     at once, opened and closed as it now says, unless an episode is reading them.
+     * @description Saves the workcell, refused with nothing saved unless its robot composes and each camera rides on a link it has.
+     *     Its robot comes up as saved on the next Activate, and is changed only while it is down, when in the sim it stands in
+     *     the world as saved at once, or a `fault` event says why it did not; its cameras live apart from the robot, so ones
+     *     open follow it at once, opened and closed as it now says, unless an episode is reading them; and a robot up takes
+     *     its keep-out boxes from the collision stop's next look, a box gone taking its rule with it.
      */
     put: operations['put_workcell_api_v1_workcell_put']
     post?: never
@@ -546,7 +639,8 @@ export interface paths {
     }
     /**
      * Get Collisions
-     * @description What happens as the arms close on themselves and on each of the saved workcell's keep-out boxes.
+     * @description What happens as the arms close on themselves and on each of the saved workcell's keep-out boxes, and whether
+     *     collision avoidance, still experimental, lets the rules act at all.
      */
     get: operations['get_collisions_api_v1_collisions_get']
     /**
@@ -595,7 +689,7 @@ export interface paths {
     /**
      * Put Workcell Version
      * @description Saves the workcell with each arm rebuilt as `version` of its family, the shipped description of that build in
-     *     place of the one it had, keeping an external gripper bolted on: what switching an OpenYAM's mount makes it.
+     *     place of the one it had, keeping the gripper it carries: what switching an OpenYAM's mount makes it.
      *     Everything else about the workcell stays. Refused while the robot is up.
      */
     put: operations['put_workcell_version_api_v1_workcell_version_put']
@@ -779,7 +873,10 @@ export interface paths {
       path?: never
       cookie?: never
     }
-    /** Get Workcell Urdf */
+    /**
+     * Get Workcell Urdf
+     * @description The saved workcell's robot as one URDF, its units and their grippers composed.
+     */
     get: operations['get_workcell_urdf_api_v1_workcell_urdf_get']
     put?: never
     post?: never
@@ -802,16 +899,16 @@ export interface paths {
      *     robot comes to itself with every joint at zero.
      */
     get: operations['get_workcell_placement_api_v1_workcell_placement_get']
-    /**
-     * Put Workcell Placement
-     * @description Moves the units and swaps the fingers `change` names in the saved workcell, while the robot is down.
-     */
-    put: operations['put_workcell_placement_api_v1_workcell_placement_put']
+    put?: never
     post?: never
     delete?: never
     options?: never
     head?: never
-    patch?: never
+    /**
+     * Patch Workcell Placement
+     * @description Moves the units and swaps the fingers `change` names in the saved workcell, while the robot is down.
+     */
+    patch: operations['patch_workcell_placement_api_v1_workcell_placement_patch']
     trace?: never
   }
   '/api/v1/workcell/homing': {
@@ -979,8 +1076,8 @@ export interface paths {
     /**
      * Get Workcell Urdf File
      * @description A mesh `GET /workcell/urdf` draws, by the filename it gives, its path in the descriptions tree, e.g.
-     *     `arms/openarm/v2/meshes/link1.stl`: the bytes the SDK carries, so the box needs no description tree. Revalidated by
-     *     its ETag, since a mesh changes only with an update.
+     *     `arms/openarm/v2/meshes/body_link0_aluminium.obj`: the bytes the SDK carries, so the box needs no description
+     *     tree. Revalidated by its ETag, since a mesh changes only with an update.
      */
     get: operations['get_workcell_urdf_file_api_v1_workcell_urdf_files__filename__get']
     put?: never
@@ -1000,7 +1097,8 @@ export interface paths {
     }
     /**
      * Get Drivers
-     * @description Every driver, judged against the workcell the robot is up with, else the saved one.
+     * @description Every driver, judged against the workcell the robot is up with, else the saved one. Each attaches only to a
+     *     robot that is up, the first of its preconditions while it is not.
      */
     get: operations['get_drivers_api_v1_drivers_get']
     put?: never
@@ -1062,11 +1160,12 @@ export interface paths {
     put?: never
     /**
      * Post Policy Command
-     * @description One command from the policy, for the controller it names, made active when it is not. Stream `ee_pose` and
-     *     `joint` at 10 Hz or faster, since one older than 100 ms holds the arms; a `joint_trajectory` is sent once. Refused
-     *     as `teleop_driving` while teleop has the arms, as `nothing_driving` while nothing does, after the e-stop's Release
-     *     say, and as `no_policy` before the policy is first handed them. A command with `relative_to_t_ns` moves by deltas
-     *     from the recent `state` the stream sent with that `t_ns`.
+     * @description One command from the policy, for the controller it names, made active when it is not. `ee_pose` and `joint`
+     *     carry the arms all the way to the last command's target and hold there, so a client streams small steps at 10 Hz
+     *     or faster for a path; a `joint_trajectory` is sent once. Refused as `teleop_driving` while teleop has the arms, as
+     *     `nothing_driving` while nothing does, after the e-stop's Release say, and as `no_policy` before the policy is first
+     *     handed them. A command with `relative_to_t_ns` moves by deltas from the recent `state` the stream sent with that
+     *     `t_ns`.
      */
     post: operations['post_policy_command_api_v1_policy_command_post']
     delete?: never
@@ -1085,7 +1184,7 @@ export interface paths {
     /**
      * Get Policy
      * @description Who has the arms, and what the policy has sent: a policy's commands move them while `driving` is
-     *     `policy`.
+     *     `policy`. Before the policy is first handed the arms, the robot up or not, nothing sent.
      */
     get: operations['get_policy_api_v1_policy_get']
     /**
@@ -1449,7 +1548,8 @@ export interface paths {
     }
     /**
      * Get Engagement
-     * @description Whether the followers mirror their leaders; refused for a robot without leaders.
+     * @description Whether the followers mirror their leaders while the leader_follower controller is active; refused for a robot
+     *     without leaders.
      */
     get: operations['get_engagement_api_v1_engagement_get']
     /**
@@ -1483,6 +1583,7 @@ export interface paths {
      * Patch Keyboard Config
      * @description A JSON merge-patch over the configuration `GET /keyboard/config` gives, kept for the next attach and taken at
      *     once by an attached keyboard driver: `{"bindings": {"i": "move_forward", "w": null}}` moves forward from W to I.
+     *     Read and kept as one change to the preferences, so of two patches at once each keeps the other's.
      */
     patch: operations['patch_keyboard_config_api_v1_keyboard_config_patch']
     trace?: never
@@ -1496,8 +1597,7 @@ export interface paths {
     }
     /** Get Preferences */
     get: operations['get_preferences_api_v1_preferences_get']
-    /** Put Preferences */
-    put: operations['put_preferences_api_v1_preferences_put']
+    put?: never
     post?: never
     delete?: never
     options?: never
@@ -1659,7 +1759,10 @@ export interface paths {
     /** Get Recording */
     get: operations['get_recording_api_v1_recording_get']
     put?: never
-    /** Post Recording */
+    /**
+     * Post Recording
+     * @description Starts recording, `starting` until the episode opens; a `recording` event says when it has, or why it did not.
+     */
     post: operations['post_recording_api_v1_recording_post']
     /** Delete Recording */
     delete: operations['delete_recording_api_v1_recording_delete']
@@ -1765,7 +1868,7 @@ export interface paths {
      * Post Recording Messages
      * @description Writes each message into the episode being recorded, in order, on a channel `PUT /recording/channels` declared;
      *     taken and dropped while nothing records, so a program can post all the time. A message without `t_ns` is stamped as
-     *     the web app received it.
+     *     the web app writes it.
      */
     post: operations['post_recording_messages_api_v1_recording_messages_post']
     delete?: never
@@ -1827,7 +1930,8 @@ export interface paths {
     /**
      * Post Session Rename
      * @description Renames the session, its directory with it, stopping a compression in it first; one pinned stays pinned under
-     *     its new name. Refused while an episode is being recorded into it, and for a name another session has.
+     *     its new name. Refused while an episode is being recorded into it or exported from it, and for a name another
+     *     session has.
      */
     post: operations['post_session_rename_api_v1_sessions__name__rename_post']
     delete?: never
@@ -1849,7 +1953,8 @@ export interface paths {
     /**
      * Delete Session
      * @description Deletes the session and every episode in it, stopping a compression in it first; refused while one is being
-     *     recorded into it. One pinned is unpinned, so a recording that names no session goes into a new one.
+     *     recorded into it or exported from it. One pinned is unpinned, so a recording that names no session goes into a new
+     *     one.
      */
     delete: operations['delete_session_api_v1_sessions__name__delete']
     options?: never
@@ -2039,8 +2144,8 @@ export interface paths {
     /**
      * Post Episode Compress
      * @description Compresses the episode in place, its cameras' JPEGs to H.264: lossy, and it replaces the file for good. Refused
-     *     unless the robot is idle, and stopped, the episode left as it was, once it is not. A `recording` event says when it
-     *     is done, or why it was not.
+     *     for one being recorded, cut off or compressed already, and unless the robot is idle, and stopped, the episode left
+     *     as it was, once it is not. A `recording` event says when it is done, or why it was not.
      */
     post: operations['post_episode_compress_api_v1_episodes__session___index__compress_post']
     delete?: never
@@ -2062,7 +2167,7 @@ export interface paths {
     /**
      * Delete Episode
      * @description Deletes the episode and its layout, stopping its compression first if one is under way. Refused for the one
-     *     being recorded.
+     *     being recorded or exported.
      */
     delete: operations['delete_episode_api_v1_episodes__session___index__delete']
     options?: never
@@ -2126,8 +2231,9 @@ export interface paths {
     /**
      * Post Lerobot Datasets
      * @description Exports every episode of each of `body.sessions` and each of `body.episodes` into a new LeRobot dataset on the
-     *     box, encoding their video: minutes of CPU. Refused unless the robot is idle, and canceled, nothing kept, once it is
-     *     not. A `lerobot` event says when it is done, or why it was not.
+     *     box, encoding their video: minutes of CPU. An episode cut off by a crash is left out, as the `lerobot` event the
+     *     export starts with says. Refused unless the robot is idle, and canceled, nothing kept, once it is not. A `lerobot`
+     *     event says when it is done, or why it was not.
      */
     post: operations['post_lerobot_datasets_api_v1_lerobot_datasets_post']
     delete?: never
@@ -2311,10 +2417,35 @@ export interface paths {
       path?: never
       cookie?: never
     }
-    /** Get Hardware */
+    /**
+     * Get Hardware
+     * @description The links and joints while the robot is up; while it is down, every CAN interface read as it stands, none
+     *     configured and a link lit by `PUT /hardware/enabled` left lit.
+     */
     get: operations['get_hardware_api_v1_hardware_get']
     put?: never
     post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/hardware/probe': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    /**
+     * Post Hardware Probe
+     * @description As `GET /hardware`, but while the robot is down every CAN interface is configured first and a lit link let go,
+     *     as an Activate does: a probe ends a link a closed page left on rather than waiting on it.
+     */
+    post: operations['post_hardware_probe_api_v1_hardware_probe_post']
     delete?: never
     options?: never
     head?: never
@@ -2331,8 +2462,8 @@ export interface paths {
     get?: never
     /**
      * Put Hardware Enabled
-     * @description Enables every motor on the link limp, lights green and holding nothing, letting go of any link enabled before;
-     *     the robot stays down until `DELETE`. Nothing moves.
+     * @description Enables the link's motors limp, lights green and holding nothing, letting go of any link enabled before; the
+     *     robot stays down until `DELETE`. Nothing moves.
      */
     put: operations['put_hardware_enabled_api_v1_hardware_enabled_put']
     post?: never
@@ -2394,8 +2525,9 @@ export interface paths {
     }
     /**
      * Get Zeroing Plan
-     * @description The automatic run's plan for the shipped `variant`, of the joints `motors` names or every one, one step per line
-     *     as `anvil.hw.ZeroAuto.plan` writes it: what the page shows an arm doing before it does it. Moves nothing.
+     * @description The automatic run's plan for the shipped `variant`, of the joints `joints` names or every one, as
+     *     `anvil.hw.ZeroAuto.plan` returns it, its `steps` a list: what the page shows an arm doing before it does it. Moves
+     *     nothing.
      */
     get: operations['get_zeroing_plan_api_v1_zeroing_plan_get']
     put?: never
@@ -2753,12 +2885,16 @@ export type webhooks = Record<string, never>
 export interface components {
   schemas: {
     /**
-     * Activate
-     * @description `POST /robot/activate`: the controller to make active, by the name the runtime knows it by.
+     * ActuatorJoint
+     * @description An actuator, by its index in actuator order and the arm and joint it drives.
      */
-    Activate: {
-      /** Controller */
-      controller: string
+    ActuatorJoint: {
+      /** Actuator */
+      actuator: number
+      /** Arm */
+      arm: string
+      /** Joint */
+      joint: string
     }
     /**
      * AnnotationPreset
@@ -2863,10 +2999,11 @@ export interface components {
     /**
      * ArmPoseTarget
      * @description One arm's end-effector target in the world frame: `position_m` x y z, `orientation` a unit quaternion x y z w,
-     *     and the gripper's opening. `hand_speed_mps` is how fast the target is moving, which the controller lets the links
-     *     keep up with; `hold` stops the arm where it is. In a delta, `position_m` is how far the tool frame moves and
-     *     `rotation_rad` how it turns, a rotation vector: about its direction, by its length in radians; both along the
-     *     command's `frame`, and `orientation` is not sent. The grip stays absolute.
+     *     and the gripper's opening, `None` for an arm whose gripper the stack does not drive. `hand_speed_mps` is how fast
+     *     the target is moving, which the controller lets the links keep up with; `hold` stops the arm where it is. In a
+     *     delta, `position_m` is how far the tool frame moves and `rotation_rad` how it turns, a rotation vector: about its
+     *     direction, by its length in radians; both along the command's `frame`, and `orientation` is not sent. The grip
+     *     stays absolute.
      */
     ArmPoseTarget: {
       /** Position M */
@@ -2876,7 +3013,7 @@ export interface components {
       /** Rotation Rad */
       rotation_rad?: number[] | null
       /** Grip M */
-      grip_m: number
+      grip_m?: number | null
       /**
        * Hand Speed Mps
        * @default 0
@@ -2928,7 +3065,7 @@ export interface components {
     }
     /**
      * ArmPresetView
-     * @description One arm preset as `GET /tuning/profiles` lists it: why it cannot be applied to the workcell's arms, `null` when
+     * @description One arm preset as `GET /tuning/profiles` lists it: why it cannot be applied to the workcell's robot, `null` when
      *     it can, and the profiles made with it, by number.
      */
     ArmPresetView: {
@@ -2983,10 +3120,12 @@ export interface components {
     /**
      * BurnInStart
      * @description `POST /burn-in`: the mount a yam is bolted to, `None` for the default, `table`, and for a robot with one
-     *     sequence; the pose to start from; when to stop, at the end of a pose, after `cycles` passes or `duration_s` of
-     *     running, whichever comes first, or never with neither; the average speed of each pose's largest joint move; how
-     *     far off its target a joint is said to be off target; and whether a drive down, or a joint off target, freezes the
-     *     run where the arms are rather than being said as it goes on.
+     *     sequence; the pose to resume a run at, the poses before it counted as done in the first cycle, so a run stopped at
+     *     `pose` resumes there with its `cycles` less the ones it finished; when to stop, at the end of a pose, after `cycles`
+     *     passes or `duration_s` of running, whichever comes first, or never with neither; the average speed of each pose's
+     *     largest joint move; how far off its target a chain joint, and a gripper, which a grip assist can hold a few degrees
+     *     off by design, is said to be off target; and whether a drive down, or a joint off target, freezes the run where the
+     *     arms are rather than being said as it goes on.
      */
     BurnInStart: {
       /** Mount */
@@ -3010,6 +3149,11 @@ export interface components {
        * @default 10
        */
       max_error_deg: number
+      /**
+       * Gripper Max Error Deg
+       * @default 30
+       */
+      gripper_max_error_deg: number
       /**
        * Freeze On Fault
        * @default false
@@ -3267,17 +3411,20 @@ export interface components {
     }
     /**
      * CollisionState
-     * @description What a collision rule does about something near now: the collision stop holds the arms for it, or a rule that
-     *     only warns warns of it.
+     * @description What a collision rule does about something near now: the collision stop holds the arms for it, a rule that only
+     *     warns warns of it, or a rule that holds would hold the arms for it but the run under way, homing or its way back,
+     *     passes the stop by.
      * @enum {string}
      */
-    CollisionState: 'holding' | 'warning'
+    CollisionState: 'holding' | 'warning' | 'exempt'
     /**
      * Collisions
      * @description What happens as a link of one arm closes on one of another arm or of the torso, `self_collision`, as two links
      *     of one arm close, `within_arm_collision`, and as the arms close on every keep-out box of the workcell, each with its
      *     own rule, in the workcell's order. Box names are unique: a rule is kept by its box's name. `default_margins_m` is
-     *     the margin a rule doing each action holds unless it states its own, which a request's is passed over for.
+     *     the margin a rule doing each action holds unless it states its own. `collision_avoidance` is whether the rules act
+     *     at all: while it is off, as the experimental preference ships, every rule does nothing whatever its action says,
+     *     until `PATCH /preferences` turns it on. A request's last two are passed over.
      */
     Collisions: {
       self_collision: components['schemas']['CollisionRule']
@@ -3295,6 +3442,11 @@ export interface components {
       default_margins_m: {
         [key: string]: number
       }
+      /**
+       * Collision Avoidance
+       * @default false
+       */
+      collision_avoidance: boolean
     }
     /**
      * ControlKind
@@ -3302,6 +3454,14 @@ export interface components {
      * @enum {string}
      */
     ControlKind: 'integer' | 'boolean' | 'menu'
+    /**
+     * ControllerChoice
+     * @description `POST /robot/controller`: the controller to make active, by the name the runtime knows it by.
+     */
+    ControllerChoice: {
+      /** Controller */
+      controller: string
+    }
     /**
      * ControllerStatus
      * @description One controller the runtime holds.
@@ -3383,11 +3543,12 @@ export interface components {
     }
     /**
      * Discarded
-     * @description What `DELETE /sessions/{name}/episodes/last` deleted: the episode, e.g. `0003`, or `None` for an empty one.
+     * @description What `DELETE /sessions/{name}/episodes/last` deleted: the episode's index, as `/episodes/{session}/{index}` takes
+     *     it.
      */
     Discarded: {
-      /** Episode */
-      episode: string | null
+      /** Index */
+      index: number
     }
     /**
      * Disk
@@ -3440,11 +3601,12 @@ export interface components {
     }
     /**
      * DriverState
-     * @description The attached driver: its name, the options it was attached with, and its own status.
+     * @description The attached driver: its name, the options it was attached with, and its own status; with none attached, a
+     *     `None` name and both empty.
      */
     DriverState: {
       /** Name */
-      name: string
+      name: string | null
       /** Options */
       options: {
         [key: string]: unknown
@@ -3476,9 +3638,10 @@ export interface components {
     }
     /**
      * EePoseTarget
-     * @description `ee_pose`'s command: one target per arm, in the workcell's arm order. With `relative_to_t_ns`, the `t_ns` of a
-     *     `state` message from `WS /stream`, each arm's pose is a delta from where that state put its tool frame, in `frame`:
-     *     `world` moves along and turns about the world's axes, `gripper` along and about the gripper's own.
+     * @description `ee_pose`'s command: one target per arm, in the workcell's arm order, a leader arm's included. With
+     *     `relative_to_t_ns`, the `t_ns` of a `state` message from `WS /stream`, each arm's pose is a delta from where that
+     *     state put its tool frame, in `frame`: `world` moves along and turns about the world's axes, `gripper` along and
+     *     about the gripper's own.
      */
     EePoseTarget: {
       /**
@@ -3493,12 +3656,27 @@ export interface components {
       frame?: components['schemas']['PoseFrame'] | null
     }
     /**
+     * EeTarget
+     * @description One arm's absolute target in the policy's last `ee_pose` command, as an `ee_pose` target is written.
+     */
+    EeTarget: {
+      /** Position M */
+      position_m: number[]
+      /** Orientation */
+      orientation: number[]
+      /** Grip M */
+      grip_m: number | null
+    }
+    /**
      * EnableLink
-     * @description `PUT /hardware/enabled`: the link whose motors to enable limp.
+     * @description `PUT /hardware/enabled`: the link and its motors to enable limp, as `GET /hardware` surveyed them, so lighting
+     *     them does not wait on a sweep of the link's every address again.
      */
     EnableLink: {
       /** Interface */
       interface: string
+      /** Motors */
+      motors: components['schemas']['MotorAddress'][]
     }
     /**
      * Engagement
@@ -3612,10 +3790,106 @@ export interface components {
       note?: string | null
     }
     /**
+     * ErrorBody
+     * @description Every error the API replies with. `findings` is the readiness report's, for a robot that would not come up.
+     */
+    ErrorBody: {
+      code: components['schemas']['ErrorCode']
+      /** Message */
+      message: string
+      /** Findings */
+      findings?: components['schemas']['Finding'][] | null
+    }
+    /**
+     * ErrorCode
+     * @description What a client branches on in an error: one cause each, always answered with the same status.
+     * @enum {string}
+     */
+    ErrorCode:
+      | 'bad_request'
+      | 'cameras_private'
+      | 'foreign_origin'
+      | 'password_required'
+      | 'wrong_password'
+      | 'not_found'
+      | 'no_workcell'
+      | 'method_not_allowed'
+      | 'alpha_off'
+      | 'already_compressed'
+      | 'already_recording'
+      | 'burn_in_frozen'
+      | 'burn_in_paused'
+      | 'burn_in_running'
+      | 'busy'
+      | 'compressing'
+      | 'driver_attached'
+      | 'drives_down'
+      | 'estopped'
+      | 'exists'
+      | 'exporting'
+      | 'failed'
+      | 'gloves_not_ready'
+      | 'motor_protection'
+      | 'no_burn_in'
+      | 'no_cameras'
+      | 'no_docs'
+      | 'no_episode'
+      | 'no_keyboard_driver'
+      | 'no_policy'
+      | 'no_quest_driver'
+      | 'no_robot'
+      | 'no_run'
+      | 'no_sudo'
+      | 'no_uv'
+      | 'not_a_tool'
+      | 'not_exporting'
+      | 'not_idle'
+      | 'not_installed'
+      | 'not_recording'
+      | 'not_running'
+      | 'not_serving'
+      | 'not_sim'
+      | 'not_stopped'
+      | 'nothing_driving'
+      | 'paused'
+      | 'policy_driving'
+      | 'robot_up'
+      | 'running'
+      | 'stopping'
+      | 'teleop_driving'
+      | 'updating'
+      | 'too_large'
+      | 'can_card_lost'
+      | 'driver_doesnt_fit'
+      | 'no_mode'
+      | 'no_sequence'
+      | 'not_an_episode'
+      | 'not_homed'
+      | 'nothing_picked'
+      | 'nothing_to_compress'
+      | 'profile_doesnt_fit'
+      | 'readiness_failed'
+      | 'refused'
+      | 'undeclared'
+      | 'unfinished'
+      | 'unknown_state'
+      | 'command_failed'
+      | 'internal'
+      | 'undecodable'
+      | 'uv_failed'
+      | 'pypi_unreachable'
+      | 'camera_not_open'
+      | 'hw_fault'
+      | 'no_ffmpeg'
+      | 'unreachable'
+      | 'no_frame'
+      | 'timed_out'
+      | 'disk_full'
+    /**
      * Event
-     * @description What happened: `kind` one of phase, fault, driver, settings, recording, lerobot, refused, and headset for what a
-     *     headset button did, to an episode or to how the headset drives; `t_ns` on the backend host's CLOCK_MONOTONIC and
-     *     `at` on its wall clock.
+     * @description What happened: `kind` one of phase, fault, driver, settings, recording, lerobot, refused, collision as the
+     *     collision stop takes hold of the arms and lets them go, and headset for what a headset button did, to an episode or
+     *     to how the headset drives; `t_ns` on the backend host's CLOCK_MONOTONIC and `at` on its wall clock.
      */
     Event: {
       /** Kind */
@@ -3670,17 +3944,6 @@ export interface components {
       camera: string | null
     }
     /**
-     * ForceFeedback
-     * @description `GET /force-feedback`: how hard each leader is pulled toward where its follower stands, the controller's own
-     *     `ForceFeedback`. `stiffness_share` is each leader joint's kp as a share of its follower's, 0 to 0.4.
-     */
-    ForceFeedback: {
-      /** Enabled */
-      enabled: boolean
-      /** Stiffness Share */
-      stiffness_share: number
-    }
-    /**
      * FoundHandView
      * @description A RealHand found on a CAN link in `GET /gloves`: whether it is open and sent its glove's angles, or why it could
      *     not be opened, tried again every few seconds; and whether the arm on its side is set up as carrying it: `mount` is
@@ -3713,6 +3976,23 @@ export interface components {
      * @enum {string}
      */
     FramePreset: 'main' | 'hands' | 'bases' | 'all' | 'none' | 'custom'
+    /**
+     * FreeCamera
+     * @description Where a world's free camera looks from, orbiting a point as MuJoCo's own window does.
+     *
+     *     A world has one, which `World.set_free_camera` moves and every `anvil.camera.SimFreeCamera` watching the world
+     *     shows. It starts looking at the robot from in front of it and a little above.
+     */
+    FreeCamera: {
+      /** Lookat M */
+      lookat_m: [number, number, number]
+      /** Distance M */
+      distance_m: number
+      /** Azimuth Deg */
+      azimuth_deg: number
+      /** Elevation Deg */
+      elevation_deg: number
+    }
     /**
      * Gains
      * @description One joint's position and velocity gains, and the fastest its target moves, degrees per second; `None` leaves the
@@ -3855,7 +4135,9 @@ export interface components {
     }
     /**
      * GripTarget
-     * @description One arm's gripper: how far open, in meters, and how fast to get there, 0 for its own pace.
+     * @description One arm's gripper: how far open, in meters, and the rate the jaws are opening at as they pass it, meters per
+     *     second, 0 to arrive at rest. For an arm whose gripper the stack does not drive, which `GET /robot` reports with a
+     *     `grip_m` of `None`, send `None` in its place: nothing reads it.
      */
     GripTarget: {
       /** Opening M */
@@ -3920,8 +4202,8 @@ export interface components {
     }
     /**
      * GripperPresetView
-     * @description One gripper preset as `GET /tuning/profiles` lists it: whether an arm of the workcell carries its gripper, and
-     *     the profiles made with it, by number.
+     * @description One gripper preset as `GET /tuning/profiles` lists it: whether an arm of the workcell carries its gripper,
+     *     `null` with no workcell to judge it against, and the profiles made with it, by number.
      */
     GripperPresetView: {
       /** Kp */
@@ -3946,7 +4228,7 @@ export interface components {
         [key: string]: components['schemas']['GripperSettings']
       }
       /** Fits */
-      fits: boolean
+      fits: boolean | null
       /** Profiles */
       profiles: number[]
     }
@@ -3963,11 +4245,6 @@ export interface components {
       assist: {
         [key: string]: number
       }
-    }
-    /** HTTPValidationError */
-    HTTPValidationError: {
-      /** Detail */
-      detail?: components['schemas']['ValidationError'][]
     }
     /**
      * HardwareReport
@@ -4138,8 +4415,9 @@ export interface components {
     }
     /**
      * JointTarget
-     * @description `joint`'s command: a position per actuator of the robot, as `GET /workcell/urdf/joints` orders them, an optional
-     *     velocity per actuator, and one grip per arm in the workcell's arm order. A gripper's actuator in `q_rad` and
+     * @description `joint`'s command: a position per actuator of the robot, in actuator order, as `GET /robot`'s `q_rad`, an
+     *     optional velocity per actuator, each held to its joint's top speed, and one grip per arm in the workcell's arm
+     *     order. Every arm the robot has is commanded, a leader arm's included. A gripper's actuator in `q_rad` and
      *     `qd_radps` is not read: its arm's grip says where it goes. With `relative_to_t_ns`, the `t_ns` of a `state` message
      *     from `WS /stream`, `q_rad` is a delta from the positions measured in that state; grips and velocities stay as they
      *     are.
@@ -4155,7 +4433,7 @@ export interface components {
       /** Qd Radps */
       qd_radps?: number[] | null
       /** Grips */
-      grips: components['schemas']['GripTarget'][]
+      grips: (components['schemas']['GripTarget'] | null)[]
       /** Relative To T Ns */
       relative_to_t_ns?: number | null
     }
@@ -4180,10 +4458,7 @@ export interface components {
     KeyboardConfigView: {
       /** Attached */
       attached: boolean
-      /** Config */
-      config: {
-        [key: string]: unknown
-      }
+      config: components['schemas']['KeyboardConfigWire']
       /** Keys */
       keys: string[]
       /** Actions */
@@ -4302,7 +4577,8 @@ export interface components {
     /**
      * LoggedMessage
      * @description One message on a declared channel, encoded as it says, as base64, and `t_ns`, when its source took it on the
-     *     box's `CLOCK_MONOTONIC`; `None` stamps it when the web app received it, all a program off the box can give.
+     *     box's `CLOCK_MONOTONIC`, and after the episode began; `None` stamps it as the web app writes it, all a program off
+     *     the box can give.
      */
     LoggedMessage: {
       /** Topic */
@@ -4342,6 +4618,16 @@ export interface components {
       fps: number
     }
     /**
+     * MotorAddress
+     * @description A motor on a link, by the address it listens on and the one it replies from.
+     */
+    MotorAddress: {
+      /** Slave */
+      slave: number
+      /** Master */
+      master: number
+    }
+    /**
      * MotorDetails
      * @description `GET /motors/{arm}/{joint}`: what one motor says about itself, `identity` and `registers` as the library reads
      *     them. `kept` when it was read before the robot came up rather than just now: the robot running has the bus, and
@@ -4376,8 +4662,9 @@ export interface components {
      * MotorProtection
      * @description What motor protection makes of the robot now: `action` the most severe any motor is over a level for, `None`
      *     while none is, since `since`; `hot` each motor over a temperature level, the nearest its cutoff first, and
-     *     `overloaded` each over a torque level, the nearest its full scale first; and `why` the one that asks for `action`,
-     *     as a person reads it. While `action` is `hold`, `park` or `disable`, nothing new may drive the arms.
+     *     `overloaded` each over a torque level, the nearest its full scale first; `unwatched` each motor it cannot judge,
+     *     which no level protects, and `unwatched_why` those as a person reads them; and `why` the one that asks for
+     *     `action`, as a person reads it. While `action` is `hold`, `park` or `disable`, nothing new may drive the arms.
      */
     MotorProtection: {
       action?: components['schemas']['ProtectionAction'] | null
@@ -4391,6 +4678,13 @@ export interface components {
        * @default []
        */
       overloaded: components['schemas']['OverloadedMotor'][]
+      /**
+       * Unwatched
+       * @default []
+       */
+      unwatched: components['schemas']['UnwatchedMotor'][]
+      /** Unwatched Why */
+      unwatched_why?: string | null
       /** Since */
       since?: string | null
       /** Why */
@@ -4399,19 +4693,19 @@ export interface components {
     /**
      * MountChange
      * @description Where the copy of the unit `prefix` names now stands, how far it is turned about the vertical, and how far it is
-     *     tilted, as `anvil.workcell.Mount` states each.
+     *     tilted, as `anvil.workcell.Mount` states each; one left out keeps what it had.
      */
     MountChange: {
       /** Prefix */
       prefix: string
       /** Xyz M */
-      xyz_m: [number, number, number]
+      xyz_m?: [number, number, number] | null
       /** Yaw Rad */
-      yaw_rad: number
+      yaw_rad?: number | null
       /** Roll Rad */
-      roll_rad: number
+      roll_rad?: number | null
       /** Pitch Rad */
-      pitch_rad: number
+      pitch_rad?: number | null
     }
     Name: string
     /**
@@ -4609,7 +4903,7 @@ export interface components {
     }
     /**
      * PlacementChange
-     * @description `PUT /workcell/placement`: each mount moved, by its prefix, and each arm's new finger set, by the arm's name; a
+     * @description `PATCH /workcell/placement`: each mount moved, by its prefix, and each arm's new finger set, by the arm's name; a
      *     mount or an arm left out keeps what it had.
      */
     PlacementChange: {
@@ -4640,7 +4934,10 @@ export interface components {
      * @description `GET /policy`: who has the arms, the teleop driver or the policy, and the policy's side since the robot came up:
      *     the client it was last named as, the controller the last command it took named, `None` before the first, how many
      *     commands it took and how many it refused while teleop drove or a motion had the arms, how long ago the client last
-     *     sent one, either way, `None` before the first, and whether a motion has it paused.
+     *     sent one, either way, `None` before the first, and whether a motion has it paused. `ee_targets` is where the last
+     *     command, an `ee_pose` one, sends each arm, while the policy still drives them there, `None` for an arm it held:
+     *     what a move by a step goes on from, since the arm settles a little short of its target. `None` while there is no
+     *     such command.
      */
     PolicyState: {
       driving: components['schemas']['Driving']
@@ -4656,6 +4953,8 @@ export interface components {
       since_last_sent_s: number | null
       /** Paused */
       paused: boolean
+      /** Ee Targets */
+      ee_targets?: (components['schemas']['EeTarget'] | null)[] | null
     }
     /**
      * PortChange
@@ -4692,7 +4991,8 @@ export interface components {
      *     what it tints each link by, whether it draws the pose the arms are told to go to, a flash on each joint a guard or a
      *     limit clamps, each gripper's trail and which cameras' views with their live images, which coordinate frames the 3D
      *     views draw, and whether Inspect draws an episode's arms in 3D; whether the cameras' images are shown only on the
-     *     box's own screen, which only that screen changes; and what the header's health counts the frames lost over.
+     *     box's own screen, which only that screen changes; what the header's health counts the frames lost over and the
+     *     share lost past which it warns; and the share of an episode's data lost past which the episode is marked lossy.
      */
     Preferences: {
       /** Driver */
@@ -4770,7 +5070,7 @@ export interface components {
       } | null
       /**
        * Strict Start
-       * @default false
+       * @default true
        */
       strict_start: boolean
       /**
@@ -4915,6 +5215,16 @@ export interface components {
       cameras_on_box_only: boolean
       /** @default episode */
       health_window: components['schemas']['HealthWindow']
+      /**
+       * Health Lost Pct
+       * @default 5
+       */
+      health_lost_pct: number
+      /**
+       * Episode Lost Pct
+       * @default 5
+       */
+      episode_lost_pct: number
     }
     /**
      * PresetShape
@@ -4940,26 +5250,17 @@ export interface components {
     /**
      * ProjectCreate
      * @description `POST /projects`: the new project's name, its directory under the `projects_root` preference and its package's
-     *     name.
+     *     name, which ends in a letter or digit, as a Python package's does.
      */
     ProjectCreate: {
       /** Name */
       name: string
     }
     /**
-     * ProtectionAction
-     * @description What a protection level asks of the program driving the robot, least severe first.
-     * @enum {string}
+     * @description What a level asks of whatever drives the robot, least severe first, so the most severe of
+     *     several is their maximum.
      */
     ProtectionAction: 'warn' | 'hold' | 'park' | 'disable'
-    /**
-     * ProtectionLimits
-     * @description The limits motor protection holds the robot to, as `anvil.control.ProtectionLimits` states them.
-     */
-    ProtectionLimits: {
-      temperature: components['schemas']['TemperatureLimits']
-      torque: components['schemas']['TorqueLimits']
-    }
     /**
      * ProtectionView
      * @description `GET /protection`: the limits motor protection holds the robot to, and the ones the SDK ships, which a field
@@ -5028,10 +5329,7 @@ export interface components {
       family: string
       /** Attached */
       attached: boolean
-      /** Config */
-      config: {
-        [key: string]: unknown
-      }
+      config: components['schemas']['QuestConfigWire']
       /** Buttons */
       buttons: string[]
       /** Actions */
@@ -5073,11 +5371,7 @@ export interface components {
       cue: components['schemas']['QuestCue']
       hand: components['schemas']['QuestHand']
     }
-    /**
-     * QuestHand
-     * @description One of the two physical Quest controllers, as it drives an arm or plays a cue; both arms may name the same.
-     * @enum {string}
-     */
+    /** @description Which physical Quest controller drives an arm. Both arms may name the same one. */
     QuestHand: 'left' | 'right'
     /**
      * ReachArm
@@ -5305,15 +5599,25 @@ export interface components {
      *     is every drive reporting a fault right now: the robot stays `up` through one, and the page says what to do.
      *     `estoppable` is whether `POST /robot/estop` has something moving the arms to stop. `started_despite` is each part
      *     that did not answer when the robot came up with strict start off, which it would otherwise have refused on.
-     *     `position_limits` is whether the controllers hold the arms to their travel, `None` while the robot is down.
+     *     `position_limits` is whether the controllers hold the arms to their travel, and `collision_avoidance` whether the
+     *     collision rules act on the arms, each `None` while the robot is down.
      *     `keep_out` is how near the arms stand to each of the workcell's keep-out boxes, as the collision stop last
-     *     looked. `collisions` is what the collision stop holds the arms for and each warning a rule gives now, the hold
-     *     first, then nearest first; empty while nothing is that near or the robot is not up. `tcp` is each arm's tool frame,
-     *     in the workcell's arm order, empty while there is no loop to read. `sim` is whether the robot is in the sim: up,
+     *     looked. `collisions` is what the collision stop holds the arms for and each warning a rule gives now, and while a
+     *     homing run plays each hold it passes by, the hold first, then nearest first; empty while nothing is that near or
+     *     the robot is not up. `tcp` is each arm's tool frame, in the workcell's arm order, empty while there is no loop to
+     *     read, and `q_rad` each actuator's measured position, as a `joint` command's `q_rad` is written, `None` while there
+     *     is none. An actuator whose drive has not answered since the robot came up, or has gone silent, has no measured
+     *     position: its `q_rad` entry is `None`, and so is its arm's `tcp`, or for a gripper's drive only the `tcp`'s
+     *     `grip_m`. `sim` is whether the robot is in the sim: up,
      *     what it came up on; down, what Activate brings it up on, as `PUT /robot/sim` chose. `protection` is what motor
      *     protection makes of the motors' temperatures and torques, nothing over any level while the robot is down.
      *     `policy` is who has the arms and what the policy has sent, `None` until the policy is first handed them since the
-     *     robot came up.
+     *     robot came up. `t_ns` is the hw interface's stamp on the tick the loop's numbers, `tcp` and `q_rad` were read at, as
+     *     a `state` message from `WS /stream` is stamped: `CLOCK_MONOTONIC` on real drives, simulated time in the sim.
+     *     `achieved_hz` is the loop's ticks per second averaged since the robot came up, not its rate now. Those numbers,
+     *     `t_ns`, `tcp` and `q_rad` are the tick the robot failed on, not live, while `fault_tick` is true.
+     *     `guards_fired_since_activation` is a bitmask, bit n for actuator n as `q_rad` orders them, of the actuators a guard
+     *     clamped since the active controller took over; `guards_fired_since_activation_joints` names the same actuators.
      */
     RobotStatus: {
       phase: components['schemas']['Phase']
@@ -5345,6 +5649,18 @@ export interface components {
       /** Guards Fired Since Activation */
       guards_fired_since_activation?: number | null
       /**
+       * Guards Fired Since Activation Joints
+       * @default []
+       */
+      guards_fired_since_activation_joints: components['schemas']['ActuatorJoint'][]
+      /** T Ns */
+      t_ns?: number | null
+      /**
+       * Fault Tick
+       * @default false
+       */
+      fault_tick: boolean
+      /**
        * Faults
        * @default []
        */
@@ -5358,6 +5674,8 @@ export interface components {
       started_despite: string[]
       /** Position Limits */
       position_limits?: boolean | null
+      /** Collision Avoidance */
+      collision_avoidance?: boolean | null
       /**
        * Keep Out
        * @default []
@@ -5371,7 +5689,8 @@ export interface components {
       /**
        * @default {
        *       "hot": [],
-       *       "overloaded": []
+       *       "overloaded": [],
+       *       "unwatched": []
        *     }
        */
       protection: components['schemas']['MotorProtection']
@@ -5379,7 +5698,9 @@ export interface components {
        * Tcp
        * @default []
        */
-      tcp: components['schemas']['TcpPose'][]
+      tcp: (components['schemas']['TcpPose'] | null)[]
+      /** Q Rad */
+      q_rad?: (number | null)[] | null
       policy?: components['schemas']['PolicyState'] | null
     }
     /**
@@ -5471,6 +5792,32 @@ export interface components {
     SimChoice: {
       /** Sim */
       sim: boolean
+    }
+    /**
+     * SimPick
+     * @description `POST /robot/sim/pick`: a point of a picture `GET /robot/sim/view` sent, each fraction 0 to 1 from the top left,
+     *     and the picture's width over its height.
+     */
+    SimPick: {
+      /** X Frac */
+      x_frac: number
+      /** Y Frac */
+      y_frac: number
+      /** Aspect Ratio */
+      aspect_ratio: number
+    }
+    /**
+     * SimPicked
+     * @description What the sim's free camera sees at a point of its picture: the body there, by name, the point on it in the sim's
+     *     world frame, and the same point in the robot's own, the frame `tcp` is in and an `ee_pose` target is written in.
+     */
+    SimPicked: {
+      /** Body */
+      body: string
+      /** Point M */
+      point_m: [number, number, number]
+      /** Robot Point M */
+      robot_point_m: [number, number, number]
     }
     /**
      * SoftwareStatus
@@ -5599,11 +5946,14 @@ export interface components {
     /**
      * TcpPose
      * @description One arm's tool frame where its measured joints put it, in the world frame, as an `ee_pose` target is written:
-     *     `position_m` x y z and `orientation` a unit quaternion x y z w. `ik_residual_m` is how far from its target the
-     *     `ee_pose` controller's latest solve for the arm ended, meters, which a target out of reach leaves large: the arm
-     *     goes to the nearest pose it can reach instead. 0 before its first solve, `None` while another controller is
+     *     `position_m` x y z and `orientation` a unit quaternion x y z w. On a gripper the stack drives it sits between the
+     *     jaws just back from the fingertips, its z out along the fingers and the jaws closing along its y, so a grasp puts
+     *     it where the object is to be held; on an arm without one it is the flange. `ik_residual_m` is how far from its
+     *     target the `ee_pose` controller's latest solve for the arm ended, meters, which a target out of reach leaves large:
+     *     the arm goes to the nearest pose it can reach instead. 0 before its first solve, `None` while another controller is
      *     active. `grip_m` is the jaw opening its gripper's measured angle comes to, as an `ee_pose` target's `grip_m` is
-     *     written, `None` for an arm whose gripper the stack does not drive.
+     *     written, `None` for an arm whose gripper the stack does not drive: a little below 0 while the jaws squeeze shut
+     *     past the closed angle the description maps.
      */
     TcpPose: {
       /** Position M */
@@ -5614,25 +5964,6 @@ export interface components {
       ik_residual_m?: number | null
       /** Grip M */
       grip_m?: number | null
-    }
-    /**
-     * TemperatureLevel
-     * @description One temperature level, as `anvil.control.TemperatureLevel` states it.
-     */
-    TemperatureLevel: {
-      /** Below Cutoff C */
-      below_cutoff_c: number
-      action: components['schemas']['ProtectionAction']
-    }
-    /**
-     * TemperatureLimits
-     * @description The temperature levels, as `anvil.control.TemperatureLimits` states them.
-     */
-    TemperatureLimits: {
-      /** Levels */
-      levels: components['schemas']['TemperatureLevel'][]
-      /** Clear C */
-      clear_c: number
     }
     /**
      * TemperatureSensor
@@ -5649,31 +5980,11 @@ export interface components {
      */
     Tint: 'off' | 'torque' | 'temperature' | 'limits'
     /**
-     * TorqueLevel
-     * @description One torque level, as `anvil.control.TorqueLevel` states it.
-     */
-    TorqueLevel: {
-      /** Share */
-      share: number
-      /** For S */
-      for_s: number
-      action: components['schemas']['ProtectionAction']
-    }
-    /**
-     * TorqueLimits
-     * @description The torque levels, as `anvil.control.TorqueLimits` states them.
-     */
-    TorqueLimits: {
-      /** Levels */
-      levels: components['schemas']['TorqueLevel'][]
-      /** Clear Share */
-      clear_share: number
-    }
-    /**
      * TrajectoryTarget
      * @description `joint_trajectory`'s command: waypoints in time order, at most as many as the controller holds, actuators as
-     *     `joint`'s, the first after zero and the last at rest. With `relative_to_t_ns`, as `joint`'s, every waypoint's
-     *     `q_rad` is a delta from the positions measured in that state.
+     *     `joint`'s but with no grips: a gripper's actuator is read, its motor's angle in radians. The first after zero and
+     *     the last at rest. With `relative_to_t_ns`, as `joint`'s, every waypoint's `q_rad` is a delta from the positions
+     *     measured in that state.
      */
     TrajectoryTarget: {
       /**
@@ -5719,8 +6030,9 @@ export interface components {
     }
     /**
      * TuningProfilePatch
-     * @description `PATCH /tuning/profiles/{id}`: a new name, another arm preset, another gripper preset (`null` for none). A
-     *     profile its controller is on is applied again once edited.
+     * @description `PATCH /tuning/profiles/{id}`: a new name, another arm preset, another gripper preset (`null` for none); a field
+     *     left out is kept, and a profile has a name and an arm preset, so `null` for either is refused. A profile its
+     *     controller is on is applied again once edited.
      */
     TuningProfilePatch: {
       name?: components['schemas']['Name'] | null
@@ -5731,7 +6043,7 @@ export interface components {
     }
     /**
      * TuningProfileView
-     * @description One profile as `GET /tuning/profiles` lists it: why its arm preset cannot be applied to the workcell's arms,
+     * @description One profile as `GET /tuning/profiles` lists it: why its arm preset cannot be applied to the workcell's robot,
      *     `null` when it can, and whether its controller is on it, which the next robot up starts the controller on.
      */
     TuningProfileView: {
@@ -5753,9 +6065,12 @@ export interface components {
     /**
      * TuningProfiles
      * @description `GET /tuning/profiles`: every tuning profile and the arm and gripper presets they are made of, judged against the
-     *     workcell the robot is up with, else the saved one.
+     *     workcell the robot is up with, else the saved one: its arms and the controllers its robot holds. `judged` is false
+     *     with neither, every `unfit` and `fits` then `null`.
      */
     TuningProfiles: {
+      /** Judged */
+      judged: boolean
       /** Profiles */
       profiles: components['schemas']['TuningProfileView'][]
       /** Arm Presets */
@@ -5799,6 +6114,27 @@ export interface components {
       }
     }
     /**
+     * Unwatched
+     * @description Why a `MotorWatch` cannot judge a motor.
+     * @enum {string}
+     */
+    Unwatched: 'winding_cutoff_unknown' | 'driver_cutoff_unknown' | 'torque_full_scale_unknown' | 'silent'
+    /**
+     * UnwatchedMotor
+     * @description One motor no protection level can be judged for now, as `anvil.control.UnwatchedMotor` reports it, with the arm
+     *     and joint its actuator is, and `why`: its drive has not said the temperature its windings or its driver stage cut
+     *     out at, or has stopped answering.
+     */
+    UnwatchedMotor: {
+      /** Actuator */
+      actuator: number
+      /** Arm */
+      arm: string
+      /** Joint */
+      joint: string
+      why: components['schemas']['Unwatched']
+    }
+    /**
      * UrdfJoint
      * @description One moving joint of the robot's URDF and the actuator it follows: `scale * q[actuator] + offset`, of the `state`
      *     topic's `q`; `arm` and `joint` name that actuator's motor, as `GET /hardware`'s joints do, `tau_max_nm` its model's
@@ -5822,19 +6158,6 @@ export interface components {
       tau_max_nm: number | null
       /** Travel Rad */
       travel_rad: number[] | null
-    }
-    /** ValidationError */
-    ValidationError: {
-      /** Location */
-      loc: (string | number)[]
-      /** Message */
-      msg: string
-      /** Error Type */
-      type: string
-      /** Input */
-      input?: unknown
-      /** Context */
-      ctx?: Record<string, never>
     }
     /**
      * VideoCodec
@@ -5961,19 +6284,19 @@ export interface components {
     }
     /**
      * ZeroingCommit
-     * @description `POST /zeroing/commit`: `motor` zeroes that one joint of a sweep, which carries on; without it, the run whole.
+     * @description `POST /zeroing/commit`: `joint` zeroes that one joint of a sweep, which carries on; without it, the run whole.
      */
     ZeroingCommit: {
-      /** Motor */
-      motor?: string | null
+      /** Joint */
+      joint?: string | null
     }
     /**
      * ZeroingStart
-     * @description `POST /zeroing`: a `sweep`, the arm held passive while someone moves each joint through its range by hand, or
-     *     the `auto` run, which drives the arm into its hard stops by itself once started. `motors` limits a sweep to those
-     *     joints, as `["J1", "J2"]`, and the automatic run to `["J1"]`, an OpenYAM's base alone; `allow_missing` lets a sweep
-     *     go on without one that does not answer. `version` zeroes against that version of the arm's family rather than the
-     *     saved workcell's, the build a mount switch makes it.
+     * @description `POST /zeroing`: a `sweep`, the arm held passive while someone moves each joint through its range by hand, or the
+     *     `auto` run, which drives the arm into its hard stops by itself once started. `joints` limits a sweep to those
+     *     joints, as `["joint_1", "gripper"]`, and the automatic run to `["joint_1"]`, an OpenYAM's base alone;
+     *     `allow_missing` lets a sweep go on without one that does not answer. `version` zeroes against that version of the
+     *     arm's family rather than the saved workcell's, the build a mount switch makes it.
      */
     ZeroingStart: {
       /** Arm */
@@ -5985,8 +6308,8 @@ export interface components {
        * @enum {string}
        */
       run: 'sweep' | 'auto'
-      /** Motors */
-      motors?: string[] | null
+      /** Joints */
+      joints?: string[] | null
       /**
        * Allow Missing
        * @default false
@@ -6029,6 +6352,1947 @@ export interface components {
       /** Error */
       error: string | null
     }
+    /**
+     * @description One arm of a robot: what it is, where it answers, what it does, and which arm it is
+     *     where that means something.
+     */
+    ArmConfigWire: {
+      /** @description The bus its motors answer on, e.g. `follower_l`. */
+      bus: string
+      /**
+       * @description Whether an operator set the bus by hand over the drives' records; absent is not.
+       * @default false
+       */
+      bus_overridden: boolean
+      /** @description Everything the arm physically is and how it is driven. */
+      description: components['schemas']['ArmDescriptionWire']
+      /** @description Its name, unique in the robot. */
+      name: string
+      /**
+       * @description What it does in the robot: `leader` or `follower`.
+       * @enum {unknown}
+       */
+      role: 'leader' | 'follower'
+      /**
+       * @description `left` or `right`, where the arm has a side.
+       * @enum {unknown}
+       */
+      side: 'left' | 'right' | null
+    }
+    /**
+     * @description One arm variant: what it physically is and how it is driven. Where it stands is the
+     *     robot's URDF, not the arm's.
+     */
+    ArmDescriptionWire: {
+      /** @description Pairs of its links no clearance checks against each other. */
+      excluded_pairs: string[][]
+      /** @description Family, e.g. `openarm`. */
+      family: string
+      /** @description The gripper it carries. */
+      gripper: components['schemas']['ArmGripperWire']
+      /** @description The homing run it ships with, as the left or only arm sees it. */
+      home: components['schemas']['HomeWire'] | null
+      /** @description The chain joints in order; the gripper is not among them. */
+      joints: components['schemas']['JointWire'][]
+      /** @description The gains each controller drives its chain joints at. */
+      tuning: components['schemas']['TuningWire']
+      /**
+       * Format: uint8
+       * @description Hardware revision, e.g. `2`.
+       */
+      version: number
+    }
+    /**
+     * @description The gripper an arm carries: one the stack drives, as its description states it, or
+     *     `{"external": {...}}`, one the customer's own code drives.
+     */
+    ArmGripperWire:
+      | components['schemas']['GripperWire']
+      | {
+          /** @description What it is. */
+          external: components['schemas']['ExternalGripperWire']
+        }
+    /** @description One camera of a workcell: its name, the device node it opens, and the mode it streams. */
+    CameraConfigWire: {
+      /**
+       * @description The camera's own settings to write when it opens, by `v4l2-ctl`'s key; none in a
+       *     workcell saved before cameras had them.
+       * @default {}
+       */
+      controls: {
+        [key: string]: number
+      }
+      /** @description The device node it opens, e.g. `/dev/video0`. */
+      device: string
+      /**
+       * @description The lens fitted to it, `standard`, `pseudo_fisheye` or `fisheye`. A workcell saved before
+       *     cameras had a lens states none, and each of its cameras reads as `standard`.
+       * @default standard
+       * @enum {unknown}
+       */
+      lens: 'standard' | 'pseudo_fisheye' | 'fisheye'
+      /**
+       * @description The robot link it rides on, e.g. `left_wrist_cam`, which the sim renders as it; none for
+       *     a camera on nothing of the robot's, and in a workcell saved before cameras had one.
+       * @default null
+       */
+      link: string | null
+      /** @description The mode it streams. */
+      mode: components['schemas']['ModeWire']
+      /** @description Its name, unique in the workcell, e.g. `head`. */
+      name: string
+      /**
+       * @description What it looks at, `scene` or `wrist`. A workcell saved before cameras had a role
+       *     states none, and each of its cameras reads as `scene`.
+       * @default scene
+       * @enum {unknown}
+       */
+      role: 'scene' | 'wrist'
+    }
+    /** @description How one controller drives an arm's chain joints, chain order. */
+    ControllerTuningWire: {
+      /** @description One per chain joint. */
+      joints: components['schemas']['GainsWire'][]
+      /** @description The fastest each chain joint's target moves, degrees per second, one per joint. */
+      max_dps: number[]
+      /**
+       * Format: double
+       * @description The fastest the tool frame moves, meters per second.
+       */
+      tcp_max_mps: number
+    }
+    /** @description A correction to one feedforward term: as computed times `scale`, plus `offset_nm`. */
+    CorrectionWire: {
+      /**
+       * Format: double
+       * @description What is added after, newton meters.
+       */
+      offset_nm: number
+      /**
+       * Format: double
+       * @description What the term is multiplied by.
+       */
+      scale: number
+    }
+    /** @description The `ee_pose` controller's section: what every section states, and its IK beside it. */
+    EePoseTuningWire: {
+      /**
+       * @description Its IK; `None` only in an older release's wire, which states each joint's rest posture on
+       *     the joint instead.
+       * @default null
+       */
+      ik: components['schemas']['IkTuningWire'] | null
+      /** @description One per chain joint. */
+      joints: components['schemas']['GainsWire'][]
+      /** @description The fastest each chain joint's target moves, degrees per second, one per joint. */
+      max_dps: number[]
+      /**
+       * Format: double
+       * @description The fastest the tool frame moves, meters per second.
+       */
+      tcp_max_mps: number
+    }
+    /** @description A gripper the customer's own code drives over the arm's bus. */
+    ExternalGripperWire: {
+      /** @description The standard CAN IDs its code sends and answers on, on the arm's bus. */
+      can_ids: number[]
+      /**
+       * @description Its mass, in the frame of the `hand` link it bolts to; none where omitted.
+       * @default {
+       *       "com_m": [
+       *         0,
+       *         0,
+       *         0
+       *       ],
+       *       "inertia_kgm2": [
+       *         0,
+       *         0,
+       *         0,
+       *         0,
+       *         0,
+       *         0
+       *       ],
+       *       "mass_kg": 0
+       *     }
+       */
+      inertial: components['schemas']['InertialWire']
+    }
+    /** @description A finger set: its name under the gripper's `fingers/`, and its URDF fragment. */
+    FingerSetWire: {
+      /** @description The directory under `fingers/`, e.g. `fine_tip`. */
+      name: string
+      /**
+       * @description Its `fingers.urdf`; `None` for the one its gripper ships under this name, named rather
+       *     than copied.
+       * @default null
+       */
+      urdf: string | null
+    }
+    /** @description A drive's two gains for one joint. */
+    GainsWire: {
+      /**
+       * Format: double
+       * @description Velocity gain.
+       */
+      kd: number
+      /**
+       * Format: double
+       * @description Position gain.
+       */
+      kp: number
+    }
+    /** @description The grip assist: a torque, a stiffness, opening's share of them, and the floor under a shut ask. */
+    GripAssistWire: {
+      /**
+       * Format: double
+       * @description Torque at saturation, newton meters.
+       */
+      max_torque_nm: number
+      /**
+       * Format: double
+       * @description Opening's share of the closing curve.
+       */
+      opening_scale: number
+      /**
+       * Format: double
+       * @description The least closing torque while the command asks the jaws shut, newton meters.
+       */
+      shut_torque_nm: number
+      /**
+       * Format: double
+       * @description The curve's slope at zero error, newton meters per meter of jaw opening.
+       */
+      stiffness_nm_per_m: number
+    }
+    /**
+     * @description The gripper an arm carries: the one motor driving its fingers, the map from a
+     *     commanded jaw opening to its angle, and its own mass.
+     */
+    GripperWire: {
+      /**
+       * @description The motor name some units of the arm's gripper were flashed as instead, e.g. `J7`, or
+       *     `Some(None)` for none. `None`, absent, in a workcell saved before grippers named one: the
+       *     arm then carries the one its shipped description names for this gripper.
+       * @default null
+       */
+      alternate_motor: string | null
+      /**
+       * Format: double
+       * @description Motor angle with the jaws shut, degrees.
+       */
+      closed_deg: number
+      /** @description Family, e.g. `anvil-gripper`. */
+      family: string
+      /** @description The finger set laid over it, where the unit's fingers are interchangeable. */
+      fingers: components['schemas']['FingerSetWire'] | null
+      /** @description The grip assist. */
+      grip_assist: components['schemas']['GripAssistWire']
+      /** @description The unit's mass, in the frame of the link its fingers hang from. */
+      inertial: components['schemas']['InertialWire']
+      /** @description The gripper motor. */
+      joint: components['schemas']['JointWire']
+      /**
+       * Format: double
+       * @description The drive's velocity gain.
+       */
+      kd: number
+      /**
+       * Format: double
+       * @description The drive's position gain.
+       */
+      kp: number
+      /**
+       * Format: double
+       * @description Motor angle at the full `opening_m`, degrees.
+       */
+      open_deg: number
+      /**
+       * Format: double
+       * @description The jaw opening at full travel, meters: what every commanded width is.
+       */
+      opening_m: number
+      /**
+       * @description The unit's URDF: the fragment `RobotConfig::composed_urdf` grafts onto the arm's `hand`.
+       *     `None` for the one its family and version ship, named rather than copied.
+       * @default null
+       */
+      urdf: string | null
+      /**
+       * Format: uint8
+       * @description Hardware revision, e.g. `1`.
+       */
+      version: number
+    }
+    /** @description One row of a homing sequence: the chain joints and the gripper width. */
+    HomeRowWire: {
+      /**
+       * Format: double
+       * @description Gripper opening, meters.
+       */
+      grip_m: number
+      /** @description Chain joints in order, degrees, as the left or only arm sees them. */
+      q_deg: number[]
+      /**
+       * Format: double
+       * @description Tip speed for the leg arriving at this row, meters per second; the run's own
+       *     where the row states none.
+       */
+      tcp_speed_mps: number | null
+    }
+    /**
+     * @description The homing sequence an arm ships with: the postures it sweeps through and the tip
+     *     speed their segments are timed at.
+     */
+    HomeWire: {
+      /** @description First row first. */
+      rows: components['schemas']['HomeRowWire'][]
+      /**
+       * Format: double
+       * @description Tip speed a segment is timed at, meters per second, where the row it arrives at
+       *     states none of its own.
+       */
+      tcp_speed_mps: number
+    }
+    /** @description What the `ee_pose` controller's IK leans toward. */
+    IkTuningWire: {
+      /**
+       * @description The posture IK pulls each chain joint toward, degrees, chain order, in the joint's own
+       *     frame.
+       */
+      rest_pose_deg: number[]
+    }
+    /** @description A rigid body's mass properties, in the frame of the link it is bolted to. */
+    InertialWire: {
+      /** @description Center of mass, meters. */
+      com_m: number[]
+      /** @description Inertia about the center of mass, kg·m²: `ixx ixy ixz iyy iyz izz`. */
+      inertia_kgm2: number[]
+      /**
+       * Format: double
+       * @description Mass, kilograms.
+       */
+      mass_kg: number
+    }
+    /** @description One joint: the motor that drives it and how far it may go. */
+    JointWire: {
+      /** @description What the gravity feedforward torque is corrected by. */
+      gravity: components['schemas']['CorrectionWire']
+      /** @description Travel `(min, max)`, degrees, in the joint's own frame. */
+      limits_deg: number[]
+      /**
+       * Format: uint8
+       * @description Address the motor replies on.
+       */
+      master_id: number
+      /**
+       * Format: float
+       * @description The fastest a target may move, degrees per second; `None` leaves its speed unguarded.
+       */
+      max_dps: number | null
+      /** @description Damiao model, e.g. `DM8009`. */
+      model: string
+      /** @description Assembly-side motor name, e.g. `J1`. This is what the bench tools print. */
+      motor: string
+      /** @description The joint's name, e.g. `joint_1`; a gripper's motor is `gripper`. */
+      name: string
+      /**
+       * @description Whether this joint's convention negates between the two arms, because they are
+       *     mirror-image builds.
+       */
+      reflected: boolean
+      /**
+       * Format: double
+       * @description The posture IK pulls the joint toward, degrees, in the joint's own frame, as an older
+       *     release's wire states it; read into the tuning's `ik`. Never written from a description,
+       *     and written back as read, so what reads it knows it as a field.
+       */
+      rest_pose_deg?: number
+      /**
+       * Format: uint8
+       * @description Address the motor listens on.
+       */
+      slave_id: number
+    }
+    /**
+     * @description A box in the workcell the robot is kept out of: a table, a wall, a fixture. It stands square to
+     *     the robot URDF's root frame, so it is a center and a size along each of that frame's axes.
+     */
+    KeepOutBox: {
+      /** @description Its center in the root's frame, meters. */
+      center_m: number[]
+      /** @description Its name, unique in the workcell, e.g. `table`. */
+      name: string
+      /** @description Its size along each of the root's axes, meters. */
+      size_m: number[]
+    }
+    /** @description One mode a camera streams: a frame size and rate, in MJPEG where it offers it, else YUYV. */
+    ModeWire: {
+      /**
+       * Format: uint32
+       * @description Frames per second.
+       */
+      fps: number
+      /**
+       * Format: uint32
+       * @description Height in pixels.
+       */
+      height_px: number
+      /**
+       * Format: uint32
+       * @description Width in pixels.
+       */
+      width_px: number
+    }
+    /**
+     * @description Where a workcell bolts one copy of its variant's unit: the copy's name prefix, where its base
+     *     stands and which way it faces. A preset's mounts are where the shipped stands bolt its units;
+     *     an operator moves them to match the bench, and nothing else about the unit changes.
+     *
+     *     The unit is turned as a URDF origin is, `Rz(yaw) Ry(pitch) Rx(roll)` about the root frame's
+     *     fixed axes: rolled first, then pitched, then turned about the vertical. Hung from a ceiling is
+     *     a roll of π; bolted to a wall behind it, a pitch of π/2. Gravity stays the root frame's `-z`,
+     *     so a tilted unit's chains, gravity and IK follow the tilt.
+     */
+    Mount: {
+      /**
+       * Format: double
+       * @description How far it is pitched about the root frame's `y`, radians, after it is rolled and before
+       *     it is turned; zero stands it upright.
+       * @default 0
+       */
+      pitch_rad: number
+      /**
+       * @description What the copy's link and joint names are prefixed with: the [`ArmConfig::urdf_prefix`] of
+       *     the arm it carries, or for a torso its role's.
+       */
+      prefix: string
+      /**
+       * Format: double
+       * @description How far it is rolled about the root frame's `x`, radians, before it is pitched and
+       *     turned; zero stands it upright.
+       * @default 0
+       */
+      roll_rad: number
+      /** @description Where its base stands in the root frame, meters. */
+      xyz_m: number[]
+      /**
+       * Format: double
+       * @description How far it is turned about the root frame's vertical, radians, counterclockwise seen from
+       *     above.
+       */
+      yaw_rad: number
+    }
+    /**
+     * @description The robot one run drives: the URDF its arms stand by, where each copy of it is mounted, and
+     *     the arms in actuator order.
+     */
+    RobotConfigWire: {
+      /** @description The arms, in actuator order: first declared, first actuators; the left before the right. */
+      arms: components['schemas']['ArmConfigWire'][]
+      /**
+       * Format: double
+       * @description How far the stand's lift column is raised over the bottom of its stroke, meters; `None` on
+       *     no stand, or for a height nobody said, which is what a robot saved before it had one is.
+       * @default null
+       */
+      lift_raised_m: number | null
+      /**
+       * @description Where each copy of the unit stands; none for a URDF that places the arms itself, which is
+       *     what a robot saved before it had mounts is.
+       * @default []
+       */
+      mounts: components['schemas']['Mount'][]
+      /**
+       * @description What the units stand on, `lift` or `lift_bracket`; `None` for a bench the stack has no
+       *     drawing of, which is what a robot saved before it had a stand is.
+       * @default null
+       * @enum {unknown}
+       */
+      stand: 'lift' | 'lift_bracket' | null
+      /**
+       * @description The URDF the arms stand by, as text: the unit each mount places a copy of, or with no
+       *     mounts the arms as it places them. `None` for the one their variant ships, which is named
+       *     rather than copied, so a saved robot follows the description it was built from.
+       * @default null
+       */
+      urdf: string | null
+    }
+    /** @description How each controller drives an arm's chain joints. */
+    TuningWire: {
+      /** @description The `ee_pose` controller's, with its IK. */
+      ee_pose: components['schemas']['EePoseTuningWire']
+      /** @description The `joint` controller's. */
+      joint: components['schemas']['ControllerTuningWire']
+      /** @description The `joint_trajectory` controller's. */
+      joint_trajectory: components['schemas']['ControllerTuningWire']
+      /** @description The `leader_follower` controller's. */
+      leader_follower: components['schemas']['ControllerTuningWire']
+    }
+    /** @description A workcell: its robot, the cameras it streams, and the boxes its robot is kept out of. */
+    WorkcellConfigWire: {
+      /** @description The cameras, in the order stated. */
+      cameras: components['schemas']['CameraConfigWire'][]
+      /**
+       * @description The keep-out boxes; none in a workcell saved before it had them.
+       * @default []
+       */
+      keep_out: components['schemas']['KeepOutBox'][]
+      /** @description The robot the run drives. */
+      robot: components['schemas']['RobotConfigWire']
+    }
+    /**
+     * @description One arm's tuning, fixed at construction — never a per-tick input.
+     *
+     *     Serialized with its chain joints only, guards included, never the padding past them.
+     */
+    ArmTuning: {
+      gripper: components['schemas']['GripperTuning'] | null
+      guards: components['schemas']['JointGuards']
+      joints: components['schemas']['JointGains'][]
+      speed: components['schemas']['SpeedLimits']
+    }
+    /**
+     * @description A correction to one feedforward term of one joint: the term as computed times `scale`, plus
+     *     `offset_nm`. A model that is off by a factor or by a constant torque is corrected here; one
+     *     that is right needs neither. Every term a joint's feedforward sums is corrected the same way.
+     */
+    Correction: {
+      /**
+       * Format: double
+       * @description What is added after, newton meters.
+       * @default 0
+       */
+      offset_nm: number
+      /**
+       * Format: double
+       * @description What the term is multiplied by: 1 sends it as computed, 0 none of it.
+       * @default 1
+       */
+      scale: number
+    }
+    /**
+     * @description What the `ee_pose` member latches through `Controller::configure`: each arm's tuning
+     *     and the IK parameters its solves run with, in actuator order. `None` leaves that arm's as
+     *     it is. A command's own [`IkParams`] win over the latched ones while it is tracked.
+     */
+    EePoseControllerSettings: {
+      /** @description One set of IK parameters per arm. */
+      ik: (components['schemas']['IkParams'] | null)[]
+      /** @description One tuning per arm. */
+      tuning: (components['schemas']['ArmTuning'] | null)[]
+    }
+    /**
+     * @description How hard each leader is pulled toward where its follower stands, so the operator's hand feels
+     *     what holds the follower back: a follower stopped by what it touches lags its leader, and the
+     *     leader pushes back on the hand by the share of the follower's stiffness this states.
+     */
+    ForceFeedback: {
+      /** @description Whether the leaders are pulled at all; off, they float under the hand but for gravity. */
+      enabled: boolean
+      /**
+       * Format: double
+       * @description Each leader joint's kp as a share of its follower's, 0 (none) to [`MAX_STIFFNESS_SHARE`].
+       */
+      stiffness_share: number
+    }
+    /**
+     * @description The grip assist: a feedforward torque toward the commanded opening, on top of the
+     *     gripper's own gains. It is the gripper's force law — the drive's `kp` is a few per cent
+     *     of it — so these four numbers are what a gripper feels like.
+     *
+     *     Per tick, with `x` the jaw-opening error in meters, measured minus commanded:
+     *
+     *     ```text
+     *     closing (x > 0):  assist = max_torque_nm · tanh(stiffness_nm_per_m · x / max_torque_nm)
+     *     opening (x < 0):  assist = opening_scale · that, toward open
+     *     ```
+     *
+     *     Near the target the closing torque is `stiffness × x`; far from it, it sits at
+     *     `max_torque_nm`. The bend between the two is the knee,
+     *     `1.5 · max_torque_nm / stiffness_nm_per_m` meters of error, where tanh reaches 0.9. Dividing by
+     *     `max_torque_nm` inside the tanh is what keeps the slope at the target equal to
+     *     `stiffness_nm_per_m` whatever the torque is set to.
+     *
+     *     What each number does to the jaws:
+     *
+     *     - `max_torque_nm`: how hard the gripper squeezes, and how hard it pulls shut in free air —
+     *       so, against the drive's `kd`, how fast the jaws close. Raising it leaves the approach
+     *       as it was and moves the knee out.
+     *     - `stiffness_nm_per_m`: how much more it squeezes for every extra meter of bite past an object,
+     *       until it runs into `max_torque_nm`, and so how sharply the jaws stop on arrival. Higher
+     *       holds a width more tightly and hunts sooner; a gripper that hunts wants less of it. It
+     *       does not set the speed: a close longer than the knee runs at `max_torque_nm`.
+     *     - `opening_scale`: opening is this fraction of closing, force, speed and softness
+     *       together — the whole closing curve scaled, so the knee stays where it is. 1 is the
+     *       same both ways, 0.5 releases at half speed, 0 is opening assist off.
+     *     - `shut_torque_nm`: a floor under the closing torque while the command asks the jaws shut,
+     *       so a gripper closing on nothing holds itself there. Anything thicker than the knee in
+     *       the jaws puts the curve above it on its own.
+     *
+     *     A `max_torque_nm` of 0 is all of it off, leaving the gripper's own gains to move the jaws: where
+     *     `kp` is a few per cent of the assist, as on the Anvil gripper, they creep, at the pace `kp`
+     *     against `kd` sets. Torques are newton meters and the stiffness newton meters per meter of jaw
+     *     opening; the names carry no unit because a customer edits them.
+     */
+    GripAssist: {
+      /**
+       * Format: double
+       * @description Torque at saturation, newton meters: the squeeze, and the pull shut in free air.
+       */
+      max_torque_nm: number
+      /**
+       * Format: double
+       * @description Opening's share of the closing curve: its torque, speed and slope, all at once.
+       */
+      opening_scale: number
+      /**
+       * Format: double
+       * @description The least closing torque while the command asks the jaws shut, newton meters.
+       */
+      shut_torque_nm: number
+      /**
+       * Format: double
+       * @description The curve's slope at zero error, newton meters per meter of jaw opening.
+       */
+      stiffness_nm_per_m: number
+    }
+    /**
+     * @description Linear map from a commanded jaw opening to the gripper motor angle: the gripper's
+     *     own kinematics, one joint.
+     *
+     *     Every width above this map is the opening between the jaws, which is what a person
+     *     means by how far a gripper is open, and what the description states. The one consumer
+     *     that drives a single finger, the sim's URDF prismatic tip, halves it there.
+     */
+    GripperMap: {
+      /**
+       * Format: double
+       * @description Motor angle with the jaws shut, radians.
+       */
+      closed_rad: number
+      /**
+       * Format: double
+       * @description Motor angle at `opening_m`, radians.
+       */
+      open_rad: number
+      /**
+       * Format: double
+       * @description The jaw opening at full travel, meters: both fingers.
+       */
+      opening_m: number
+    }
+    /** @description The gripper motor's gains and grip assist, and the map from a width to its angle. */
+    GripperTuning: {
+      /** @description The grip assist: the gripper's force law. */
+      assist: components['schemas']['GripAssist']
+      /**
+       * Format: double
+       * @description Velocity gain.
+       */
+      kd: number
+      /**
+       * Format: double
+       * @description Position gain.
+       */
+      kp: number
+      /** @description Commanded width to motor angle. */
+      map: components['schemas']['GripperMap']
+    }
+    /**
+     * @description Tuning for [`solve_ik`] and [`posture_step`]. `Default` is 50 iterations, a 1 mm residual, a
+     *     0.01 rad orientation residual, a damping floor λ² of 0.0004 and a rest gain of 0.02, with
+     *     rest poses supplied by the caller.
+     */
+    IkParams: {
+      /**
+       * Format: double
+       * @description The least damping λ² added to `J·Jᵀ` before inverting, which a step near the target runs
+       *     with; the squared pose error is added on top, so a step far from it is shorter. Larger is
+       *     steadier near a singularity, smaller is quicker to close the last of the error. Strictly
+       *     positive, since it is what keeps that matrix invertible.
+       */
+      damping_lambda_sq: number
+      /**
+       * Format: uint32
+       * @description Iteration cap.
+       */
+      max_iterations: number
+      /**
+       * Format: double
+       * @description Tip position error, meters, at or under which the position counts as reached.
+       */
+      residual_m: number
+      /**
+       * Format: double
+       * @description Tip orientation error, radians, at or under which the orientation counts as reached.
+       */
+      residual_rad: number
+      /**
+       * Format: double
+       * @description The share of each joint's distance to its rest pose one posture step closes, as far as
+       *     the arm can go without moving its tip: [`solve_ik`] takes one each iteration,
+       *     [`posture_step`] is one. Zero leaves the posture wherever the pose puts it.
+       */
+      rest_gain: number
+      /**
+       * @description Configuration the posture leans toward, and the one a solve that dead-ends on a joint
+       *     limit starts over from; first [`Chain::num_joints`] entries are used.
+       */
+      rest_poses: number[]
+    }
+    /**
+     * @description What the `joint` member latches through `Controller::configure`: each arm's tuning, in
+     *     actuator order. `None` leaves that arm's as it is.
+     */
+    JointControllerSettings: {
+      /** @description One tuning per arm. */
+      tuning: (components['schemas']['ArmTuning'] | null)[]
+    }
+    /**
+     * @description One joint's gains and the scale on its gravity feedforward: a chain joint's in a
+     *     [`ArmTuning`], and any actuator's — a chain joint's or a gripper's — in what one tick emits.
+     */
+    JointGains: {
+      /** @description What the gravity feedforward torque is corrected by. Unused on a gripper's actuator. */
+      gravity: components['schemas']['Correction']
+      /**
+       * Format: double
+       * @description Velocity gain.
+       */
+      kd: number
+      /**
+       * Format: double
+       * @description Position gain.
+       */
+      kp: number
+    }
+    /** @description [`JointGuards`] as [`TuningJson`] carries it. */
+    JointGuards: {
+      /** Format: uint64 */
+      gain_slew_ns: number | null
+      limits: components['schemas']['LimitGuards']
+      max_kd: number[] | null
+      max_kp: number[] | null
+    }
+    /**
+     * @description What the `joint_trajectory` member latches through `Controller::configure`: each arm's
+     *     tuning, in actuator order. `None` leaves that arm's as it is.
+     */
+    JointTrajectoryControllerSettings: {
+      /** @description One tuning per arm. */
+      tuning: (components['schemas']['ArmTuning'] | null)[]
+    }
+    /**
+     * @description What the `leader_follower` member latches through `Controller::configure`: each arm's
+     *     tuning, leaders' and followers', in actuator order, and the force feedback. `None` leaves that
+     *     arm's, or the feedback, as it is.
+     */
+    LeaderFollowerControllerSettings: {
+      /**
+       * @description Whether the followers mirror their leaders: off, they hold still and the leaders float;
+       *     on, each follower is moved to its leader first.
+       */
+      engaged: boolean | null
+      /** @description How hard each leader is pulled toward its follower. */
+      force_feedback: components['schemas']['ForceFeedback'] | null
+      /**
+       * @description One tuning per arm. A leader's gains are the feedback's to set, so only its gravity
+       *     correction and its guards are taken from it.
+       */
+      tuning: (components['schemas']['ArmTuning'] | null)[]
+    }
+    /** @description Which of the limits an arm's description states the tick holds its chain targets to. */
+    LimitGuards: {
+      /**
+       * @description Whether every chain joint's target is clamped to the arm's travel. Off, a command
+       *     past a joint's limit is driven there, into the hardstop if that is where it lies.
+       */
+      position: boolean
+    }
+    /** @description What a [`MotorWatch`] holds the motors to. Read from JSON, a field left out is the default's. */
+    ProtectionLimits: {
+      /**
+       * @description The levels a motor's temperatures are held to, its windings' and its driver stage's alike,
+       *     each against its own cutoff.
+       * @default {
+       *       "clear_c": 5,
+       *       "levels": [
+       *         {
+       *           "action": "warn",
+       *           "below_cutoff_c": 30
+       *         },
+       *         {
+       *           "action": "park",
+       *           "below_cutoff_c": 20
+       *         }
+       *       ]
+       *     }
+       */
+      temperature: components['schemas']['TemperatureLimits']
+      /**
+       * @description The levels a motor's torque is held to, against the full scale of its model.
+       * @default {
+       *       "clear_share": 0.05000000074505806,
+       *       "levels": [
+       *         {
+       *           "action": "warn",
+       *           "for_s": 2,
+       *           "share": 0.800000011920929
+       *         },
+       *         {
+       *           "action": "hold",
+       *           "for_s": 2,
+       *           "share": 0.8999999761581421
+       *         }
+       *       ]
+       *     }
+       */
+      torque: components['schemas']['TorqueLimits']
+    }
+    /** @description [`SpeedLimits`] as [`TuningJson`] carries it. */
+    SpeedLimits: {
+      max_dps: number[] | null
+      /** Format: double */
+      tcp_max_mps: number | null
+    }
+    /**
+     * @description One temperature level: the action asked for once a motor is within `below_cutoff_c` of the
+     *     temperature its drive cuts out at.
+     */
+    TemperatureLevel: {
+      /** @description What is asked for while a motor is over the level. */
+      action: components['schemas']['ProtectionAction']
+      /**
+       * Format: float
+       * @description How far under the drive's cutoff the level trips, degrees Celsius. Relative, because each
+       *     drive states its own cutoff: one margin then means the same headroom on every motor.
+       */
+      below_cutoff_c: number
+    }
+    /** @description The temperature levels, and how far a motor must cool under one before it lets go. */
+    TemperatureLimits: {
+      /**
+       * Format: float
+       * @description How far under a level's temperature a motor that tripped it stays held to it, degrees
+       *     Celsius: the level lets go once the motor reads cooler than that, so one hovering at a
+       *     level trips it once, not at every look.
+       * @default 5
+       */
+      clear_c: number
+      /**
+       * @description The levels, in any order and of any number; none watches no temperature.
+       * @default [
+       *       {
+       *         "action": "warn",
+       *         "below_cutoff_c": 30
+       *       },
+       *       {
+       *         "action": "park",
+       *         "below_cutoff_c": 20
+       *       }
+       *     ]
+       */
+      levels: components['schemas']['TemperatureLevel'][]
+    }
+    /**
+     * @description One torque level: the action asked for once a motor has pulled `share` of its torque full scale
+     *     or more for `for_s` on end.
+     */
+    TorqueLevel: {
+      /** @description What is asked for while a motor is over the level. */
+      action: components['schemas']['ProtectionAction']
+      /**
+       * Format: float
+       * @description How long the torque must stay at or over that share before the level trips, seconds, as the
+       *     watch's looks saw it: a spike a motion asks for trips nothing, a push that goes on does.
+       */
+      for_s: number
+      /**
+       * Format: float
+       * @description The share of the motor's torque full scale the level trips at, above 0 and up to 1.
+       *     Relative, because each motor model has its own full scale.
+       */
+      share: number
+    }
+    /** @description The torque levels, and how far a motor's torque must fall under one before it lets go. */
+    TorqueLimits: {
+      /**
+       * Format: float
+       * @description How far under a level's share a motor that tripped it stays held to it, as a share of the
+       *     full scale: a motor hovering at a level trips it once, not at every look.
+       * @default 0.05000000074505806
+       */
+      clear_share: number
+      /**
+       * @description The levels, in any order and of any number; none watches no torque.
+       * @default [
+       *       {
+       *         "action": "warn",
+       *         "for_s": 2,
+       *         "share": 0.800000011920929
+       *       },
+       *       {
+       *         "action": "hold",
+       *         "for_s": 2,
+       *         "share": 0.8999999761581421
+       *       }
+       *     ]
+       */
+      levels: components['schemas']['TorqueLevel'][]
+    }
+    /**
+     * @description How far from its path an arm's contact is felt from, and felt in full. An arm anywhere on the
+     *     path it was told along over the last moments is trailing its target, and that is lag.
+     */
+    ContactRangeWire: {
+      /**
+       * Format: double
+       * @description Nothing is felt this close, meters.
+       */
+      deadband_m: number
+      /**
+       * Format: double
+       * @description Full strength this far, meters, and beyond.
+       */
+      full_m: number
+    }
+    /** @description One of each for each controller. */
+    HandsOfHapticWire: {
+      /** @description The left controller's. */
+      left: components['schemas']['HapticWire']
+      /** @description The right controller's. */
+      right: components['schemas']['HapticWire']
+    }
+    /** @description One of each for each controller. */
+    HandsOfHeldHapticWire: {
+      /** @description The left controller's. */
+      left: components['schemas']['HeldHapticWire']
+      /** @description The right controller's. */
+      right: components['schemas']['HeldHapticWire']
+    }
+    /**
+     * @description What one controller feels for something that happens once: `count` pulses of `amplitude`
+     *     (0 to 1) for `duration_ns`, `gap_ns` of stillness between each.
+     */
+    HapticWire: {
+      /**
+       * Format: double
+       * @description How hard each pulse is, 0 to 1.
+       */
+      amplitude: number
+      /**
+       * Format: uint32
+       * @description How many pulses, at least one.
+       */
+      count: number
+      /**
+       * Format: uint64
+       * @description How long each pulse is, nanoseconds.
+       */
+      duration_ns: number
+      /** @description Whether it does anything. Off keeps the rest as set, for switching back on. */
+      enabled: boolean
+      /**
+       * Format: uint64
+       * @description From one pulse ending to the next starting, nanoseconds.
+       */
+      gap_ns: number
+    }
+    /**
+     * @description What the controllers are made to feel, each cue set apart for each controller: felt only
+     *     through a streamer of 1.3.0 or newer, which takes its pulses from the machine rather than
+     *     buzzing on its own.
+     */
+    HapticsWire: {
+      /** @description The collision stop holds the arms. */
+      collision_stop: components['schemas']['HandsOfHapticWire']
+      /** @description The arms come within a collision rule's warning margin. */
+      collision_warning: components['schemas']['HandsOfHapticWire']
+      /**
+       * @description Something stops an arm the controller drives; the amplitude is the strength at full
+       *     contact. Lasts while it does.
+       */
+      contact: components['schemas']['HandsOfHeldHapticWire']
+      /** @description How far from its path an arm's contact is felt from, and felt in full. */
+      contact_range: components['schemas']['ContactRangeWire']
+      /** @description An arm the controller drives stops following the hand. Lasts until it follows again. */
+      limit: components['schemas']['HandsOfHeldHapticWire']
+      /** @description An episode starts recording. */
+      recording_start: components['schemas']['HandsOfHapticWire']
+      /** @description An episode stops recording. */
+      recording_stop: components['schemas']['HandsOfHapticWire']
+      /** @description The headset loses sight of the controller. Lasts while it is lost. */
+      tracking_lost: components['schemas']['HandsOfHeldHapticWire']
+    }
+    /**
+     * @description What one controller feels for something that lasts: a [`HapticWire`]'s burst when it starts,
+     *     and again every `repeat_ns` from the last one's start for as long as it lasts.
+     */
+    HeldHapticWire: {
+      /**
+       * Format: double
+       * @description How hard each pulse is, 0 to 1.
+       */
+      amplitude: number
+      /**
+       * Format: uint32
+       * @description How many pulses in a burst, at least one.
+       */
+      count: number
+      /**
+       * Format: uint64
+       * @description How long each pulse is, nanoseconds.
+       */
+      duration_ns: number
+      /** @description Whether it does anything. Off keeps the rest as set, for switching back on. */
+      enabled: boolean
+      /**
+       * Format: uint64
+       * @description From one pulse ending to the next starting, nanoseconds.
+       */
+      gap_ns: number
+      /**
+       * Format: uint64
+       * @description From one burst's start to the next while it lasts, nanoseconds; null plays it once.
+       */
+      repeat_ns: number | null
+    }
+    /**
+     * @description Everything the keyboard app is told: its speeds and rates, how far its target may lead the
+     *     arm, and what every key does.
+     */
+    KeyboardConfigWire: {
+      /**
+       * Format: double
+       * @description How quickly the gripper gets up to speed and stops, meters per second squared.
+       */
+      accel_mps2: number
+      /** @description What each key does, key name to action name; a key bound to nothing is left out. */
+      bindings: {
+        [key: string]: string
+      }
+      /**
+       * Format: double
+       * @description What `fast` multiplies both speeds by.
+       */
+      fast_scale: number
+      /**
+       * Format: double
+       * @description How fast the gripper glides to a clicked goal, meters per second.
+       */
+      goal_speed_mps: number
+      /**
+       * Format: double
+       * @description How fast `open` and `close` creep them, meters per second.
+       */
+      grip_creep_mps: number
+      /**
+       * Format: double
+       * @description How fast the jaws travel to a toggled opening, meters per second.
+       */
+      grip_mps: number
+      /**
+       * Format: double
+       * @description How far the target may lead the arm's measured tip, meters.
+       */
+      lead_m: number
+      /**
+       * Format: double
+       * @description How far its orientation may turn ahead of the arm's, radians.
+       */
+      lead_rad: number
+      /**
+       * Format: double
+       * @description How fast a move key flies the gripper, meters per second.
+       */
+      speed_mps: number
+      /**
+       * Format: double
+       * @description How quickly a turn gets up to speed and stops, radians per second squared.
+       */
+      turn_accel_radps2: number
+      /**
+       * Format: double
+       * @description How fast a turn key turns it, radians per second.
+       */
+      turn_radps: number
+    }
+    /**
+     * @description Everything the Quest app is told: where the headset connects, how the clutch and the
+     *     gripper read, the frames motion is expressed in, how far a motion carries, and what
+     *     every button does.
+     */
+    QuestConfigWire: {
+      /** @description Where the headset connects, `host:port`. */
+      address: string
+      /**
+       * @description The axes each arm keeps when it is locked, the left arm's first, as an axis lock reads.
+       *     A one-arm workcell's arm is the first. Always written; a configuration saved before it
+       *     existed reads each arm's from the bindings that carried a lock, else the shipped one.
+       * @default null
+       */
+      axis_lock: string[] | null
+      /**
+       * @description The axes each arm may move along now, the left arm's first, as an axis lock reads; null
+       *     for every axis. A one-arm workcell's arm is the first.
+       */
+      axis_locks: (string | null)[]
+      /** @description What each button does, by name; a button bound to nothing is left out. */
+      bindings: {
+        [key: string]: string
+      }
+      /**
+       * Format: double
+       * @description Clutch opens below this; between the two it keeps its state.
+       */
+      disengage_below: number
+      /**
+       * Format: double
+       * @description Clutch closes above this on the side trigger.
+       */
+      engage_above: number
+      /**
+       * Format: double
+       * @description Commanded width with it fully pulled, meters; how hard the jaws then squeeze is the
+       *     gripper description's.
+       */
+      grip_closed_m: number
+      /**
+       * Format: double
+       * @description Commanded gripper width with the index trigger released, meters.
+       */
+      grip_open_m: number
+      /**
+       * Format: double
+       * @description The index trigger, 0 to 1, is raised to this before it maps to a width; below 1 the
+       *     first part of the pull closes faster than the last.
+       */
+      grip_trigger_exponent: number
+      /** @description Controller axes to gripper axes, row-major. Must be a rotation. */
+      gripper_from_controller: number[][]
+      /** @description What the controllers are made to feel, and how hard. */
+      haptics: components['schemas']['HapticsWire']
+      /**
+       * Format: uint64
+       * @description How long a button is held before its hold fires.
+       */
+      hold_ns: number
+      /**
+       * @description What each button does held for `hold_ns`, on the same terms. A button with one fires its
+       *     press on release rather than as it goes down.
+       */
+      holds: {
+        [key: string]: string
+      }
+      /**
+       * @description Which controller drives the left arm of a two-arm cell. A one-arm cell is driven by
+       *     whichever controller clutches in first, until it lets go.
+       */
+      left_arm: components['schemas']['QuestHand']
+      /**
+       * Format: uint64
+       * @description No frame for this long and both arms latch.
+       */
+      link_timeout_ns: number
+      /** @description The frame a controller's motion is read in. */
+      motion_frame: components['schemas']['QuestMotionFrame']
+      /**
+       * Format: double
+       * @description Distance along the controller's z to the point motion pivots about, meters.
+       */
+      pivot_m: number
+      /**
+       * Format: double
+       * @description Multiplier on controller translation; rotation is never scaled. Outside the shipped
+       *     range it is refused.
+       */
+      position_scale: number
+      /** @description Which controller drives the right arm of a two-arm cell. */
+      right_arm: components['schemas']['QuestHand']
+      /**
+       * @description The two arms are one body: the hand on the clutch drives the arm it always drives and
+       *     the other follows at the transform the lock captured. A one-arm workcell refuses it.
+       */
+      rigid: boolean
+      /**
+       * Format: uint64
+       * @description Continuous tracking required before a re-clutch is allowed.
+       */
+      tracking_settle_ns: number
+      /**
+       * @description Every target asks the controller to send the rate its own position target is moving
+       *     at as its velocity target, so `kd` stops braking a move the operator asked for.
+       */
+      velocity_ff: boolean
+      /**
+       * @description Headset stage axes to the robot's world axes, row-major, for `world` motion. Must be
+       *     a rotation.
+       */
+      world_from_stage: number[][]
+    }
+    /**
+     * @description The frame the controllers' motion is read in. `Gripper` applies a motion along the
+     *     controller's own axes to the gripper's own axes, so once the two have turned apart
+     *     across a declutch, "up" lands wherever the gripper's matching axis points. `World`
+     *     applies stage up, forward and right to the robot's world axes whichever way the gripper
+     *     faces.
+     */
+    QuestMotionFrame: 'gripper' | 'world'
+    /**
+     * @description One arm of a robot: what it is, where it answers, what it does, and which arm it is
+     *     where that means something.
+     */
+    'ArmConfigWire-Input': {
+      /** @description The bus its motors answer on, e.g. `follower_l`. */
+      bus: string
+      /**
+       * @description Whether an operator set the bus by hand over the drives' records; absent is not.
+       * @default false
+       */
+      bus_overridden: boolean
+      /** @description Everything the arm physically is and how it is driven. */
+      description: components['schemas']['ArmDescriptionWire-Input']
+      /** @description Its name, unique in the robot. */
+      name: string
+      /**
+       * @description What it does in the robot: `leader` or `follower`.
+       * @enum {unknown}
+       */
+      role: 'leader' | 'follower'
+      /**
+       * @description `left` or `right`, where the arm has a side.
+       * @enum {unknown}
+       */
+      side: 'left' | 'right' | null
+    }
+    /**
+     * @description One arm variant: what it physically is and how it is driven. Where it stands is the
+     *     robot's URDF, not the arm's.
+     */
+    'ArmDescriptionWire-Input': {
+      /** @description Pairs of its links no clearance checks against each other. */
+      excluded_pairs: string[][]
+      /** @description Family, e.g. `openarm`. */
+      family: string
+      /** @description The gripper it carries. */
+      gripper: components['schemas']['ArmGripperWire-Input']
+      /** @description The homing run it ships with, as the left or only arm sees it. */
+      home?: components['schemas']['HomeWire-Input'] | null
+      /** @description The chain joints in order; the gripper is not among them. */
+      joints: components['schemas']['JointWire-Input'][]
+      /** @description The gains each controller drives its chain joints at. */
+      tuning: components['schemas']['TuningWire-Input']
+      /**
+       * Format: uint8
+       * @description Hardware revision, e.g. `2`.
+       */
+      version: number
+    }
+    /**
+     * @description The gripper an arm carries: one the stack drives, as its description states it, or
+     *     `{"external": {...}}`, one the customer's own code drives.
+     */
+    'ArmGripperWire-Input':
+      | components['schemas']['GripperWire-Input']
+      | {
+          /** @description What it is. */
+          external: components['schemas']['ExternalGripperWire-Input']
+        }
+    /**
+     * @description One arm's tuning, fixed at construction — never a per-tick input.
+     *
+     *     Serialized with its chain joints only, guards included, never the padding past them.
+     */
+    'ArmTuning-Input': {
+      gripper?: components['schemas']['GripperTuning'] | null
+      guards: components['schemas']['JointGuards-Input']
+      joints: components['schemas']['JointGains-Input'][]
+      speed: components['schemas']['SpeedLimits-Input']
+    }
+    /** @description One camera of a workcell: its name, the device node it opens, and the mode it streams. */
+    'CameraConfigWire-Input': {
+      /**
+       * @description The camera's own settings to write when it opens, by `v4l2-ctl`'s key; none in a
+       *     workcell saved before cameras had them.
+       * @default {}
+       */
+      controls: {
+        [key: string]: number
+      }
+      /** @description The device node it opens, e.g. `/dev/video0`. */
+      device: string
+      /**
+       * @description The lens fitted to it, `standard`, `pseudo_fisheye` or `fisheye`. A workcell saved before
+       *     cameras had a lens states none, and each of its cameras reads as `standard`.
+       * @default standard
+       * @enum {unknown}
+       */
+      lens: 'standard' | 'pseudo_fisheye' | 'fisheye'
+      /**
+       * @description The robot link it rides on, e.g. `left_wrist_cam`, which the sim renders as it; none for
+       *     a camera on nothing of the robot's, and in a workcell saved before cameras had one.
+       * @default null
+       */
+      link: string | null
+      /** @description The mode it streams. */
+      mode: components['schemas']['ModeWire']
+      /** @description Its name, unique in the workcell, e.g. `head`. */
+      name: string
+      /**
+       * @description What it looks at, `scene` or `wrist`. A workcell saved before cameras had a role
+       *     states none, and each of its cameras reads as `scene`.
+       * @default scene
+       * @enum {unknown}
+       */
+      role: 'scene' | 'wrist'
+    }
+    /**
+     * @description A correction to one feedforward term of one joint: the term as computed times `scale`, plus
+     *     `offset_nm`. A model that is off by a factor or by a constant torque is corrected here; one
+     *     that is right needs neither. Every term a joint's feedforward sums is corrected the same way.
+     */
+    'Correction-Input': {
+      /**
+       * Format: double
+       * @description What is added after, newton meters.
+       * @default 0
+       */
+      offset_nm: number
+      /**
+       * Format: double
+       * @description What the term is multiplied by: 1 sends it as computed, 0 none of it.
+       * @default 1
+       */
+      scale: number
+    }
+    /**
+     * @description What the `ee_pose` member latches through `Controller::configure`: each arm's tuning
+     *     and the IK parameters its solves run with, in actuator order. `None` leaves that arm's as
+     *     it is. A command's own [`IkParams`] win over the latched ones while it is tracked.
+     */
+    'EePoseControllerSettings-Input': {
+      /** @description One set of IK parameters per arm. */
+      ik: (components['schemas']['IkParams'] | null)[]
+      /** @description One tuning per arm. */
+      tuning: (components['schemas']['ArmTuning-Input'] | null)[]
+    }
+    /** @description The `ee_pose` controller's section: what every section states, and its IK beside it. */
+    'EePoseTuningWire-Input': {
+      /**
+       * @description Its IK; `None` only in an older release's wire, which states each joint's rest posture on
+       *     the joint instead.
+       * @default null
+       */
+      ik: components['schemas']['IkTuningWire'] | null
+      /** @description One per chain joint. */
+      joints: components['schemas']['GainsWire'][]
+      /** @description The fastest each chain joint's target moves, degrees per second, one per joint. */
+      max_dps: number[]
+      /**
+       * Format: double
+       * @description The fastest the tool frame moves, meters per second.
+       */
+      tcp_max_mps: number
+    }
+    /** @description A gripper the customer's own code drives over the arm's bus. */
+    'ExternalGripperWire-Input': {
+      /** @description The standard CAN IDs its code sends and answers on, on the arm's bus. */
+      can_ids: number[]
+      /**
+       * @description Its mass, in the frame of the `hand` link it bolts to; none where omitted.
+       * @default {
+       *       "com_m": [
+       *         0,
+       *         0,
+       *         0
+       *       ],
+       *       "inertia_kgm2": [
+       *         0,
+       *         0,
+       *         0,
+       *         0,
+       *         0,
+       *         0
+       *       ],
+       *       "mass_kg": 0
+       *     }
+       */
+      inertial: components['schemas']['InertialWire']
+    }
+    /** @description A finger set: its name under the gripper's `fingers/`, and its URDF fragment. */
+    'FingerSetWire-Input': {
+      /** @description The directory under `fingers/`, e.g. `fine_tip`. */
+      name: string
+      /**
+       * @description Its `fingers.urdf`; `None` for the one its gripper ships under this name, named rather
+       *     than copied.
+       * @default null
+       */
+      urdf: string | null
+    }
+    /**
+     * @description The gripper an arm carries: the one motor driving its fingers, the map from a
+     *     commanded jaw opening to its angle, and its own mass.
+     */
+    'GripperWire-Input': {
+      /**
+       * @description The motor name some units of the arm's gripper were flashed as instead, e.g. `J7`, or
+       *     `Some(None)` for none. `None`, absent, in a workcell saved before grippers named one: the
+       *     arm then carries the one its shipped description names for this gripper.
+       * @default null
+       */
+      alternate_motor: string | null
+      /**
+       * Format: double
+       * @description Motor angle with the jaws shut, degrees.
+       */
+      closed_deg: number
+      /** @description Family, e.g. `anvil-gripper`. */
+      family: string
+      /** @description The finger set laid over it, where the unit's fingers are interchangeable. */
+      fingers?: components['schemas']['FingerSetWire-Input'] | null
+      /** @description The grip assist. */
+      grip_assist: components['schemas']['GripAssistWire']
+      /** @description The unit's mass, in the frame of the link its fingers hang from. */
+      inertial: components['schemas']['InertialWire']
+      /** @description The gripper motor. */
+      joint: components['schemas']['JointWire-Input']
+      /**
+       * Format: double
+       * @description The drive's velocity gain.
+       */
+      kd: number
+      /**
+       * Format: double
+       * @description The drive's position gain.
+       */
+      kp: number
+      /**
+       * Format: double
+       * @description Motor angle at the full `opening_m`, degrees.
+       */
+      open_deg: number
+      /**
+       * Format: double
+       * @description The jaw opening at full travel, meters: what every commanded width is.
+       */
+      opening_m: number
+      /**
+       * @description The unit's URDF: the fragment `RobotConfig::composed_urdf` grafts onto the arm's `hand`.
+       *     `None` for the one its family and version ship, named rather than copied.
+       * @default null
+       */
+      urdf: string | null
+      /**
+       * Format: uint8
+       * @description Hardware revision, e.g. `1`.
+       */
+      version: number
+    }
+    /** @description One of each for each controller. */
+    'HandsOfHeldHapticWire-Input': {
+      /** @description The left controller's. */
+      left: components['schemas']['HeldHapticWire-Input']
+      /** @description The right controller's. */
+      right: components['schemas']['HeldHapticWire-Input']
+    }
+    /**
+     * @description What the controllers are made to feel, each cue set apart for each controller: felt only
+     *     through a streamer of 1.3.0 or newer, which takes its pulses from the machine rather than
+     *     buzzing on its own.
+     */
+    'HapticsWire-Input': {
+      /** @description The collision stop holds the arms. */
+      collision_stop: components['schemas']['HandsOfHapticWire']
+      /** @description The arms come within a collision rule's warning margin. */
+      collision_warning: components['schemas']['HandsOfHapticWire']
+      /**
+       * @description Something stops an arm the controller drives; the amplitude is the strength at full
+       *     contact. Lasts while it does.
+       */
+      contact: components['schemas']['HandsOfHeldHapticWire-Input']
+      /** @description How far from its path an arm's contact is felt from, and felt in full. */
+      contact_range: components['schemas']['ContactRangeWire']
+      /** @description An arm the controller drives stops following the hand. Lasts until it follows again. */
+      limit: components['schemas']['HandsOfHeldHapticWire-Input']
+      /** @description An episode starts recording. */
+      recording_start: components['schemas']['HandsOfHapticWire']
+      /** @description An episode stops recording. */
+      recording_stop: components['schemas']['HandsOfHapticWire']
+      /** @description The headset loses sight of the controller. Lasts while it is lost. */
+      tracking_lost: components['schemas']['HandsOfHeldHapticWire-Input']
+    }
+    /**
+     * @description What one controller feels for something that lasts: a [`HapticWire`]'s burst when it starts,
+     *     and again every `repeat_ns` from the last one's start for as long as it lasts.
+     */
+    'HeldHapticWire-Input': {
+      /**
+       * Format: double
+       * @description How hard each pulse is, 0 to 1.
+       */
+      amplitude: number
+      /**
+       * Format: uint32
+       * @description How many pulses in a burst, at least one.
+       */
+      count: number
+      /**
+       * Format: uint64
+       * @description How long each pulse is, nanoseconds.
+       */
+      duration_ns: number
+      /** @description Whether it does anything. Off keeps the rest as set, for switching back on. */
+      enabled: boolean
+      /**
+       * Format: uint64
+       * @description From one pulse ending to the next starting, nanoseconds.
+       */
+      gap_ns: number
+      /**
+       * Format: uint64
+       * @description From one burst's start to the next while it lasts, nanoseconds; null plays it once.
+       */
+      repeat_ns?: number | null
+    }
+    /** @description One row of a homing sequence: the chain joints and the gripper width. */
+    'HomeRowWire-Input': {
+      /**
+       * Format: double
+       * @description Gripper opening, meters.
+       */
+      grip_m: number
+      /** @description Chain joints in order, degrees, as the left or only arm sees them. */
+      q_deg: number[]
+      /**
+       * Format: double
+       * @description Tip speed for the leg arriving at this row, meters per second; the run's own
+       *     where the row states none.
+       */
+      tcp_speed_mps?: number | null
+    }
+    /**
+     * @description The homing sequence an arm ships with: the postures it sweeps through and the tip
+     *     speed their segments are timed at.
+     */
+    'HomeWire-Input': {
+      /** @description First row first. */
+      rows: components['schemas']['HomeRowWire-Input'][]
+      /**
+       * Format: double
+       * @description Tip speed a segment is timed at, meters per second, where the row it arrives at
+       *     states none of its own.
+       */
+      tcp_speed_mps: number
+    }
+    /**
+     * @description What the `joint` member latches through `Controller::configure`: each arm's tuning, in
+     *     actuator order. `None` leaves that arm's as it is.
+     */
+    'JointControllerSettings-Input': {
+      /** @description One tuning per arm. */
+      tuning: (components['schemas']['ArmTuning-Input'] | null)[]
+    }
+    /**
+     * @description One joint's gains and the scale on its gravity feedforward: a chain joint's in a
+     *     [`ArmTuning`], and any actuator's — a chain joint's or a gripper's — in what one tick emits.
+     */
+    'JointGains-Input': {
+      /** @description What the gravity feedforward torque is corrected by. Unused on a gripper's actuator. */
+      gravity: components['schemas']['Correction-Input']
+      /**
+       * Format: double
+       * @description Velocity gain.
+       */
+      kd: number
+      /**
+       * Format: double
+       * @description Position gain.
+       */
+      kp: number
+    }
+    /** @description [`JointGuards`] as [`TuningJson`] carries it. */
+    'JointGuards-Input': {
+      /** Format: uint64 */
+      gain_slew_ns?: number | null
+      limits: components['schemas']['LimitGuards']
+      max_kd?: number[] | null
+      max_kp?: number[] | null
+    }
+    /**
+     * @description What the `joint_trajectory` member latches through `Controller::configure`: each arm's
+     *     tuning, in actuator order. `None` leaves that arm's as it is.
+     */
+    'JointTrajectoryControllerSettings-Input': {
+      /** @description One tuning per arm. */
+      tuning: (components['schemas']['ArmTuning-Input'] | null)[]
+    }
+    /** @description One joint: the motor that drives it and how far it may go. */
+    'JointWire-Input': {
+      /** @description What the gravity feedforward torque is corrected by. */
+      gravity: components['schemas']['CorrectionWire']
+      /** @description Travel `(min, max)`, degrees, in the joint's own frame. */
+      limits_deg: number[]
+      /**
+       * Format: uint8
+       * @description Address the motor replies on.
+       */
+      master_id: number
+      /**
+       * Format: float
+       * @description The fastest a target may move, degrees per second; `None` leaves its speed unguarded.
+       */
+      max_dps?: number | null
+      /** @description Damiao model, e.g. `DM8009`. */
+      model: string
+      /** @description Assembly-side motor name, e.g. `J1`. This is what the bench tools print. */
+      motor: string
+      /** @description The joint's name, e.g. `joint_1`; a gripper's motor is `gripper`. */
+      name: string
+      /**
+       * @description Whether this joint's convention negates between the two arms, because they are
+       *     mirror-image builds.
+       */
+      reflected: boolean
+      /**
+       * Format: double
+       * @description The posture IK pulls the joint toward, degrees, in the joint's own frame, as an older
+       *     release's wire states it; read into the tuning's `ik`. Never written from a description,
+       *     and written back as read, so what reads it knows it as a field.
+       */
+      rest_pose_deg?: number
+      /**
+       * Format: uint8
+       * @description Address the motor listens on.
+       */
+      slave_id: number
+    }
+    /**
+     * @description What the `leader_follower` member latches through `Controller::configure`: each arm's
+     *     tuning, leaders' and followers', in actuator order, and the force feedback. `None` leaves that
+     *     arm's, or the feedback, as it is.
+     */
+    'LeaderFollowerControllerSettings-Input': {
+      /**
+       * @description Whether the followers mirror their leaders: off, they hold still and the leaders float;
+       *     on, each follower is moved to its leader first.
+       */
+      engaged?: boolean | null
+      /** @description How hard each leader is pulled toward its follower. */
+      force_feedback?: components['schemas']['ForceFeedback'] | null
+      /**
+       * @description One tuning per arm. A leader's gains are the feedback's to set, so only its gravity
+       *     correction and its guards are taken from it.
+       */
+      tuning: (components['schemas']['ArmTuning-Input'] | null)[]
+    }
+    /**
+     * @description Where a workcell bolts one copy of its variant's unit: the copy's name prefix, where its base
+     *     stands and which way it faces. A preset's mounts are where the shipped stands bolt its units;
+     *     an operator moves them to match the bench, and nothing else about the unit changes.
+     *
+     *     The unit is turned as a URDF origin is, `Rz(yaw) Ry(pitch) Rx(roll)` about the root frame's
+     *     fixed axes: rolled first, then pitched, then turned about the vertical. Hung from a ceiling is
+     *     a roll of π; bolted to a wall behind it, a pitch of π/2. Gravity stays the root frame's `-z`,
+     *     so a tilted unit's chains, gravity and IK follow the tilt.
+     */
+    'Mount-Input': {
+      /**
+       * Format: double
+       * @description How far it is pitched about the root frame's `y`, radians, after it is rolled and before
+       *     it is turned; zero stands it upright.
+       * @default 0
+       */
+      pitch_rad: number
+      /**
+       * @description What the copy's link and joint names are prefixed with: the [`ArmConfig::urdf_prefix`] of
+       *     the arm it carries, or for a torso its role's.
+       */
+      prefix: string
+      /**
+       * Format: double
+       * @description How far it is rolled about the root frame's `x`, radians, before it is pitched and
+       *     turned; zero stands it upright.
+       * @default 0
+       */
+      roll_rad: number
+      /** @description Where its base stands in the root frame, meters. */
+      xyz_m: number[]
+      /**
+       * Format: double
+       * @description How far it is turned about the root frame's vertical, radians, counterclockwise seen from
+       *     above.
+       */
+      yaw_rad: number
+    }
+    /** @description What a [`MotorWatch`] holds the motors to. Read from JSON, a field left out is the default's. */
+    'ProtectionLimits-Input': {
+      /**
+       * @description The levels a motor's temperatures are held to, its windings' and its driver stage's alike,
+       *     each against its own cutoff.
+       * @default {
+       *       "clear_c": 5,
+       *       "levels": [
+       *         {
+       *           "action": "warn",
+       *           "below_cutoff_c": 30
+       *         },
+       *         {
+       *           "action": "park",
+       *           "below_cutoff_c": 20
+       *         }
+       *       ]
+       *     }
+       */
+      temperature: components['schemas']['TemperatureLimits-Input']
+      /**
+       * @description The levels a motor's torque is held to, against the full scale of its model.
+       * @default {
+       *       "clear_share": 0.05000000074505806,
+       *       "levels": [
+       *         {
+       *           "action": "warn",
+       *           "for_s": 2,
+       *           "share": 0.800000011920929
+       *         },
+       *         {
+       *           "action": "hold",
+       *           "for_s": 2,
+       *           "share": 0.8999999761581421
+       *         }
+       *       ]
+       *     }
+       */
+      torque: components['schemas']['TorqueLimits-Input']
+    }
+    /**
+     * @description Everything the Quest app is told: where the headset connects, how the clutch and the
+     *     gripper read, the frames motion is expressed in, how far a motion carries, and what
+     *     every button does.
+     */
+    'QuestConfigWire-Input': {
+      /** @description Where the headset connects, `host:port`. */
+      address: string
+      /**
+       * @description The axes each arm keeps when it is locked, the left arm's first, as an axis lock reads.
+       *     A one-arm workcell's arm is the first. Always written; a configuration saved before it
+       *     existed reads each arm's from the bindings that carried a lock, else the shipped one.
+       * @default null
+       */
+      axis_lock: string[] | null
+      /**
+       * @description The axes each arm may move along now, the left arm's first, as an axis lock reads; null
+       *     for every axis. A one-arm workcell's arm is the first.
+       */
+      axis_locks: (string | null)[]
+      /** @description What each button does, by name; a button bound to nothing is left out. */
+      bindings: {
+        [key: string]: string
+      }
+      /**
+       * Format: double
+       * @description Clutch opens below this; between the two it keeps its state.
+       */
+      disengage_below: number
+      /**
+       * Format: double
+       * @description Clutch closes above this on the side trigger.
+       */
+      engage_above: number
+      /**
+       * Format: double
+       * @description Commanded width with it fully pulled, meters; how hard the jaws then squeeze is the
+       *     gripper description's.
+       */
+      grip_closed_m: number
+      /**
+       * Format: double
+       * @description Commanded gripper width with the index trigger released, meters.
+       */
+      grip_open_m: number
+      /**
+       * Format: double
+       * @description The index trigger, 0 to 1, is raised to this before it maps to a width; below 1 the
+       *     first part of the pull closes faster than the last.
+       */
+      grip_trigger_exponent: number
+      /** @description Controller axes to gripper axes, row-major. Must be a rotation. */
+      gripper_from_controller: number[][]
+      /** @description What the controllers are made to feel, and how hard. */
+      haptics: components['schemas']['HapticsWire-Input']
+      /**
+       * Format: uint64
+       * @description How long a button is held before its hold fires.
+       */
+      hold_ns: number
+      /**
+       * @description What each button does held for `hold_ns`, on the same terms. A button with one fires its
+       *     press on release rather than as it goes down.
+       */
+      holds: {
+        [key: string]: string
+      }
+      /**
+       * @description Which controller drives the left arm of a two-arm cell. A one-arm cell is driven by
+       *     whichever controller clutches in first, until it lets go.
+       */
+      left_arm: components['schemas']['QuestHand']
+      /**
+       * Format: uint64
+       * @description No frame for this long and both arms latch.
+       */
+      link_timeout_ns: number
+      /** @description The frame a controller's motion is read in. */
+      motion_frame: components['schemas']['QuestMotionFrame']
+      /**
+       * Format: double
+       * @description Distance along the controller's z to the point motion pivots about, meters.
+       */
+      pivot_m: number
+      /**
+       * Format: double
+       * @description Multiplier on controller translation; rotation is never scaled. Outside the shipped
+       *     range it is refused.
+       */
+      position_scale: number
+      /** @description Which controller drives the right arm of a two-arm cell. */
+      right_arm: components['schemas']['QuestHand']
+      /**
+       * @description The two arms are one body: the hand on the clutch drives the arm it always drives and
+       *     the other follows at the transform the lock captured. A one-arm workcell refuses it.
+       */
+      rigid: boolean
+      /**
+       * Format: uint64
+       * @description Continuous tracking required before a re-clutch is allowed.
+       */
+      tracking_settle_ns: number
+      /**
+       * @description Every target asks the controller to send the rate its own position target is moving
+       *     at as its velocity target, so `kd` stops braking a move the operator asked for.
+       */
+      velocity_ff: boolean
+      /**
+       * @description Headset stage axes to the robot's world axes, row-major, for `world` motion. Must be
+       *     a rotation.
+       */
+      world_from_stage: number[][]
+    }
+    /**
+     * @description The robot one run drives: the URDF its arms stand by, where each copy of it is mounted, and
+     *     the arms in actuator order.
+     */
+    'RobotConfigWire-Input': {
+      /** @description The arms, in actuator order: first declared, first actuators; the left before the right. */
+      arms: components['schemas']['ArmConfigWire-Input'][]
+      /**
+       * Format: double
+       * @description How far the stand's lift column is raised over the bottom of its stroke, meters; `None` on
+       *     no stand, or for a height nobody said, which is what a robot saved before it had one is.
+       * @default null
+       */
+      lift_raised_m: number | null
+      /**
+       * @description Where each copy of the unit stands; none for a URDF that places the arms itself, which is
+       *     what a robot saved before it had mounts is.
+       * @default []
+       */
+      mounts: components['schemas']['Mount-Input'][]
+      /**
+       * @description What the units stand on, `lift` or `lift_bracket`; `None` for a bench the stack has no
+       *     drawing of, which is what a robot saved before it had a stand is.
+       * @default null
+       * @enum {unknown}
+       */
+      stand: 'lift' | 'lift_bracket' | null
+      /**
+       * @description The URDF the arms stand by, as text: the unit each mount places a copy of, or with no
+       *     mounts the arms as it places them. `None` for the one their variant ships, which is named
+       *     rather than copied, so a saved robot follows the description it was built from.
+       * @default null
+       */
+      urdf: string | null
+    }
+    /** @description [`SpeedLimits`] as [`TuningJson`] carries it. */
+    'SpeedLimits-Input': {
+      max_dps?: number[] | null
+      /** Format: double */
+      tcp_max_mps?: number | null
+    }
+    /** @description The temperature levels, and how far a motor must cool under one before it lets go. */
+    'TemperatureLimits-Input': {
+      /**
+       * Format: float
+       * @description How far under a level's temperature a motor that tripped it stays held to it, degrees
+       *     Celsius: the level lets go once the motor reads cooler than that, so one hovering at a
+       *     level trips it once, not at every look.
+       * @default 5
+       */
+      clear_c: number
+      /**
+       * @description The levels, in any order and of any number; none watches no temperature.
+       * @default [
+       *       {
+       *         "action": "warn",
+       *         "below_cutoff_c": 30
+       *       },
+       *       {
+       *         "action": "park",
+       *         "below_cutoff_c": 20
+       *       }
+       *     ]
+       */
+      levels: components['schemas']['TemperatureLevel'][]
+    }
+    /** @description The torque levels, and how far a motor's torque must fall under one before it lets go. */
+    'TorqueLimits-Input': {
+      /**
+       * Format: float
+       * @description How far under a level's share a motor that tripped it stays held to it, as a share of the
+       *     full scale: a motor hovering at a level trips it once, not at every look.
+       * @default 0.05000000074505806
+       */
+      clear_share: number
+      /**
+       * @description The levels, in any order and of any number; none watches no torque.
+       * @default [
+       *       {
+       *         "action": "warn",
+       *         "for_s": 2,
+       *         "share": 0.800000011920929
+       *       },
+       *       {
+       *         "action": "hold",
+       *         "for_s": 2,
+       *         "share": 0.8999999761581421
+       *       }
+       *     ]
+       */
+      levels: components['schemas']['TorqueLevel'][]
+    }
+    /** @description How each controller drives an arm's chain joints. */
+    'TuningWire-Input': {
+      /** @description The `ee_pose` controller's, with its IK. */
+      ee_pose: components['schemas']['EePoseTuningWire-Input']
+      /** @description The `joint` controller's. */
+      joint: components['schemas']['ControllerTuningWire']
+      /** @description The `joint_trajectory` controller's. */
+      joint_trajectory: components['schemas']['ControllerTuningWire']
+      /** @description The `leader_follower` controller's. */
+      leader_follower: components['schemas']['ControllerTuningWire']
+    }
+    /** @description A workcell: its robot, the cameras it streams, and the boxes its robot is kept out of. */
+    'WorkcellConfigWire-Input': {
+      /** @description The cameras, in the order stated. */
+      cameras: components['schemas']['CameraConfigWire-Input'][]
+      /**
+       * @description The keep-out boxes; none in a workcell saved before it had them.
+       * @default []
+       */
+      keep_out: components['schemas']['KeepOutBox'][]
+      /** @description The robot the run drives. */
+      robot: components['schemas']['RobotConfigWire-Input']
+    }
   }
   responses: never
   parameters: never
@@ -6056,6 +8320,24 @@ export interface operations {
           'application/json': components['schemas']['RobotStatus']
         }
       }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
     }
   }
   post_robot_api_v1_robot_post: {
@@ -6074,6 +8356,24 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['RobotStatus']
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -6100,13 +8400,29 @@ export interface operations {
           'application/json': unknown
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description There was nothing there */
+      204: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -6127,6 +8443,24 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['FaultReplay'] | null
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -6153,13 +8487,22 @@ export interface operations {
           'application/json': components['schemas']['RobotStatus']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -6182,6 +8525,24 @@ export interface operations {
           'application/json': string[]
         }
       }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
     }
   }
   post_robot_sim_window_api_v1_robot_sim_window_post: {
@@ -6199,6 +8560,24 @@ export interface operations {
           [name: string]: unknown
         }
         content?: never
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
       }
     }
   }
@@ -6218,6 +8597,187 @@ export interface operations {
         }
         content?: never
       }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+    }
+  }
+  get_robot_sim_view_api_v1_robot_sim_view_get: {
+    parameters: {
+      query?: {
+        width_px?: number
+        height_px?: number
+      }
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'image/jpeg': unknown
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+    }
+  }
+  get_robot_sim_free_camera_api_v1_robot_sim_free_camera_get: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['FreeCamera']
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+    }
+  }
+  put_robot_sim_free_camera_api_v1_robot_sim_free_camera_put: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['FreeCamera']
+      }
+    }
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['FreeCamera']
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+    }
+  }
+  post_robot_sim_pick_api_v1_robot_sim_pick_post: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['SimPick']
+      }
+    }
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['SimPicked'] | null
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
     }
   }
   post_home_api_v1_robot_home_post: {
@@ -6236,6 +8796,24 @@ export interface operations {
         }
         content: {
           'application/json': unknown
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -6258,6 +8836,24 @@ export interface operations {
           'application/json': unknown
         }
       }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
     }
   }
   post_dehome_api_v1_robot_dehome_post: {
@@ -6278,9 +8874,27 @@ export interface operations {
           'application/json': unknown
         }
       }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
     }
   }
-  post_activate_api_v1_robot_activate_post: {
+  post_controller_api_v1_robot_controller_post: {
     parameters: {
       query?: never
       header?: never
@@ -6289,7 +8903,7 @@ export interface operations {
     }
     requestBody: {
       content: {
-        'application/json': components['schemas']['Activate']
+        'application/json': components['schemas']['ControllerChoice']
       }
     }
     responses: {
@@ -6302,13 +8916,22 @@ export interface operations {
           'application/json': components['schemas']['RobotStatus']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -6331,6 +8954,24 @@ export interface operations {
           'application/json': components['schemas']['RobotStatus']
         }
       }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
     }
   }
   post_release_api_v1_robot_release_post: {
@@ -6349,6 +8990,24 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['RobotStatus']
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -6371,6 +9030,24 @@ export interface operations {
           'application/json': components['schemas']['RobotStatus']
         }
       }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
     }
   }
   get_controllers_api_v1_controllers_get: {
@@ -6389,6 +9066,24 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['ControllerStatus'][]
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -6410,16 +9105,29 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': unknown
+          'application/json':
+            | components['schemas']['JointControllerSettings']
+            | components['schemas']['JointTrajectoryControllerSettings']
+            | components['schemas']['EePoseControllerSettings']
+            | components['schemas']['LeaderFollowerControllerSettings']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -6447,16 +9155,29 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': unknown
+          'application/json':
+            | components['schemas']['JointControllerSettings']
+            | components['schemas']['JointTrajectoryControllerSettings']
+            | components['schemas']['EePoseControllerSettings']
+            | components['schemas']['LeaderFollowerControllerSettings']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -6478,16 +9199,25 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': unknown
+          'application/json': components['schemas']['WorkcellConfigWire']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -6509,16 +9239,29 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': unknown
+          'application/json':
+            | components['schemas']['JointControllerSettings']
+            | components['schemas']['JointTrajectoryControllerSettings']
+            | components['schemas']['EePoseControllerSettings']
+            | components['schemas']['LeaderFollowerControllerSettings']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -6539,6 +9282,24 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['TuningProfiles']
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -6562,16 +9323,25 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['TuningProfiles']
+          'application/json': components['schemas']['TuningProfileView']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -6588,21 +9358,28 @@ export interface operations {
     requestBody?: never
     responses: {
       /** @description Successful Response */
-      200: {
+      204: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['TuningProfiles']
+          'application/json': components['schemas']['ErrorBody']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -6628,16 +9405,25 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['TuningProfiles']
+          'application/json': components['schemas']['TuningProfileView']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -6659,16 +9445,25 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': unknown
+          'application/json': components['schemas']['TuningProfileView']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -6692,16 +9487,25 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['TuningProfiles']
+          'application/json': components['schemas']['ArmPresetView']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -6718,21 +9522,28 @@ export interface operations {
     requestBody?: never
     responses: {
       /** @description Successful Response */
-      200: {
+      204: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['TuningProfiles']
+          'application/json': components['schemas']['ErrorBody']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -6758,16 +9569,25 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['TuningProfiles']
+          'application/json': components['schemas']['ArmPresetView']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -6791,16 +9611,25 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['TuningProfiles']
+          'application/json': components['schemas']['GripperPresetView']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -6817,21 +9646,28 @@ export interface operations {
     requestBody?: never
     responses: {
       /** @description Successful Response */
-      200: {
+      204: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['TuningProfiles']
+          'application/json': components['schemas']['ErrorBody']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -6857,16 +9693,25 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['TuningProfiles']
+          'application/json': components['schemas']['GripperPresetView']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -6886,7 +9731,25 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': unknown
+          'application/json': components['schemas']['WorkcellConfigWire']
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -6900,9 +9763,7 @@ export interface operations {
     }
     requestBody: {
       content: {
-        'application/json': {
-          [key: string]: unknown
-        }
+        'application/json': components['schemas']['WorkcellConfigWire-Input']
       }
     }
     responses: {
@@ -6912,16 +9773,25 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': unknown
+          'application/json': components['schemas']['WorkcellConfigWire']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -6942,6 +9812,24 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['Collisions']
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -6968,13 +9856,22 @@ export interface operations {
           'application/json': components['schemas']['Collisions']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -6988,9 +9885,7 @@ export interface operations {
     }
     requestBody: {
       content: {
-        'application/json': {
-          [key: string]: unknown
-        }
+        'application/json': components['schemas']['WorkcellConfigWire-Input']
       }
     }
     responses: {
@@ -7003,13 +9898,22 @@ export interface operations {
           'application/json': components['schemas']['Report']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -7033,16 +9937,25 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': unknown
+          'application/json': components['schemas']['WorkcellConfigWire']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -7062,7 +9975,25 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': unknown
+          'application/json': components['schemas']['WorkcellConfigWire']
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -7085,6 +10016,24 @@ export interface operations {
           'application/json': string[]
         }
       }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
     }
   }
   get_workcell_lenses_api_v1_workcell_lenses_get: {
@@ -7103,6 +10052,24 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['LensFov'][]
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -7125,6 +10092,24 @@ export interface operations {
           'application/json': components['schemas']['PresetShape'][]
         }
       }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
     }
   }
   get_workcell_preset_api_v1_workcell_presets__name__get: {
@@ -7144,16 +10129,25 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': unknown
+          'application/json': components['schemas']['WorkcellConfigWire']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -7175,16 +10169,25 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': unknown
+          'text/xml': unknown
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -7209,13 +10212,22 @@ export interface operations {
           'application/json': components['schemas']['UrdfJoint'][]
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -7240,13 +10252,22 @@ export interface operations {
           'application/json': string[]
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -7266,7 +10287,25 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': unknown
+          'text/xml': unknown
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -7289,9 +10328,27 @@ export interface operations {
           'application/json': components['schemas']['Placement']
         }
       }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
     }
   }
-  put_workcell_placement_api_v1_workcell_placement_put: {
+  patch_workcell_placement_api_v1_workcell_placement_patch: {
     parameters: {
       query?: never
       header?: never
@@ -7313,13 +10370,22 @@ export interface operations {
           'application/json': components['schemas']['Placement']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -7340,6 +10406,24 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['Homing']
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -7364,13 +10448,22 @@ export interface operations {
           'application/json': components['schemas']['Homing']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -7395,13 +10488,22 @@ export interface operations {
           'application/json': components['schemas']['Homing']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -7426,13 +10528,22 @@ export interface operations {
           'application/json': components['schemas']['Homing']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -7455,6 +10566,24 @@ export interface operations {
           'application/json': components['schemas']['Homing']
         }
       }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
     }
   }
   get_workcell_export_api_v1_workcell_export_get: {
@@ -7472,7 +10601,25 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': unknown
+          'application/zip': unknown
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -7495,6 +10642,24 @@ export interface operations {
           'application/json': components['schemas']['UrdfJoint'][]
         }
       }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
     }
   }
   get_workcell_reach_envelope_api_v1_workcell_reach_envelope_get: {
@@ -7513,6 +10678,24 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['ReachEnvelope']
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -7535,6 +10718,24 @@ export interface operations {
           'application/json': string[]
         }
       }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
     }
   }
   get_workcell_urdf_file_api_v1_workcell_urdf_files__filename__get: {
@@ -7554,16 +10755,25 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': unknown
+          'application/octet-stream': unknown
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -7586,6 +10796,24 @@ export interface operations {
           'application/json': components['schemas']['DriverInfo'][]
         }
       }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
     }
   }
   get_driver_api_v1_driver_get: {
@@ -7604,6 +10832,24 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['DriverState']
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -7630,13 +10876,22 @@ export interface operations {
           'application/json': components['schemas']['DriverState']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -7657,6 +10912,31 @@ export interface operations {
         }
         content: {
           'application/json': unknown
+        }
+      }
+      /** @description There was nothing there */
+      204: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -7683,13 +10963,22 @@ export interface operations {
           'application/json': components['schemas']['ReplayCheck']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -7717,13 +11006,22 @@ export interface operations {
         }
         content?: never
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -7744,6 +11042,24 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['PolicyState']
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -7768,13 +11084,22 @@ export interface operations {
         }
         content?: never
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -7801,13 +11126,22 @@ export interface operations {
           'application/json': components['schemas']['PolicyState']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -7832,13 +11166,22 @@ export interface operations {
         }
         content?: never
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -7861,6 +11204,24 @@ export interface operations {
           'application/json': components['schemas']['HeadsetStatus']
         }
       }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
     }
   }
   post_quest_api_v1_quest_post: {
@@ -7879,6 +11240,24 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['HeadsetStatus']
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -7901,6 +11280,31 @@ export interface operations {
           'application/json': unknown
         }
       }
+      /** @description There was nothing there */
+      204: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
     }
   }
   get_quest_config_api_v1_quest_config_get: {
@@ -7921,6 +11325,24 @@ export interface operations {
           'application/json': components['schemas']['QuestConfigView']
         }
       }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
     }
   }
   delete_quest_config_api_v1_quest_config_delete: {
@@ -7939,6 +11361,24 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['QuestConfigView']
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -7967,13 +11407,22 @@ export interface operations {
           'application/json': components['schemas']['QuestConfigView']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -7998,13 +11447,22 @@ export interface operations {
         }
         content?: never
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -8025,6 +11483,24 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['QuestEnabled']
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -8051,13 +11527,22 @@ export interface operations {
           'application/json': components['schemas']['QuestEnabled']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -8080,6 +11565,24 @@ export interface operations {
           'application/json': components['schemas']['GlovesStatus']
         }
       }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
     }
   }
   post_gloves_scan_api_v1_gloves_scan_post: {
@@ -8098,6 +11601,24 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['GlovesStatus']
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -8124,13 +11645,22 @@ export interface operations {
           'application/json': components['schemas']['GlovesStatus']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -8157,13 +11687,22 @@ export interface operations {
           'application/json': components['schemas']['GlovesStatus']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -8186,6 +11725,24 @@ export interface operations {
           'application/json': components['schemas']['GlovesStatus']
         }
       }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
     }
   }
   post_gloves_calibrate_api_v1_gloves_calibrate_post: {
@@ -8204,6 +11761,24 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['GlovesStatus']
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -8226,6 +11801,24 @@ export interface operations {
           'application/json': components['schemas']['GlovesStatus']
         }
       }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
     }
   }
   get_force_feedback_api_v1_force_feedback_get: {
@@ -8244,6 +11837,24 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['ForceFeedback']
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -8272,13 +11883,22 @@ export interface operations {
           'application/json': components['schemas']['ForceFeedback']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -8299,6 +11919,24 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['ProtectionView']
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -8327,13 +11965,22 @@ export interface operations {
           'application/json': components['schemas']['ProtectionView']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -8354,6 +12001,24 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['Engagement']
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -8380,13 +12045,22 @@ export interface operations {
           'application/json': components['schemas']['Engagement']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -8407,6 +12081,24 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['KeyboardConfigView']
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -8435,13 +12127,22 @@ export interface operations {
           'application/json': components['schemas']['KeyboardConfigView']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -8464,37 +12165,22 @@ export interface operations {
           'application/json': components['schemas']['Preferences']
         }
       }
-    }
-  }
-  put_preferences_api_v1_preferences_put: {
-    parameters: {
-      query?: never
-      header?: never
-      path?: never
-      cookie?: never
-    }
-    requestBody: {
-      content: {
-        'application/json': components['schemas']['Preferences']
-      }
-    }
-    responses: {
-      /** @description Successful Response */
-      200: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['Preferences']
+          'application/json': components['schemas']['ErrorBody']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -8523,13 +12209,22 @@ export interface operations {
           'application/json': components['schemas']['Preferences']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -8552,6 +12247,24 @@ export interface operations {
           'application/json': components['schemas']['Viewer']
         }
       }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
     }
   }
   get_cameras_api_v1_cameras_get: {
@@ -8570,6 +12283,24 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['CameraStatus'][]
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -8592,6 +12323,24 @@ export interface operations {
           'application/json': components['schemas']['CameraStatus'][]
         }
       }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
     }
   }
   get_camera_devices_api_v1_cameras_devices_get: {
@@ -8610,6 +12359,24 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['VideoDevice'][]
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -8634,13 +12401,22 @@ export interface operations {
           'application/json': components['schemas']['Mode'][]
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -8662,16 +12438,25 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': unknown
+          'image/jpeg': unknown
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -8696,13 +12481,22 @@ export interface operations {
           'application/json': components['schemas']['CameraControl'][]
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -8727,13 +12521,22 @@ export interface operations {
         }
         content?: never
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -8755,16 +12558,25 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': unknown
+          'image/jpeg': unknown
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -8785,6 +12597,24 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['RecordingStatus']
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -8808,16 +12638,25 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': unknown
+          'application/json': components['schemas']['RecordingStatus']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -8844,13 +12683,29 @@ export interface operations {
           'application/json': components['schemas']['RecorderStats']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description There was nothing there */
+      204: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -8873,6 +12728,24 @@ export interface operations {
           'application/json': components['schemas']['LiveStatus']
         }
       }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
     }
   }
   get_live_layout_api_v1_live_layout_get: {
@@ -8891,6 +12764,24 @@ export interface operations {
         }
         content: {
           'application/json': unknown
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -8913,6 +12804,24 @@ export interface operations {
           'application/json': components['schemas']['GoodShares']
         }
       }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
     }
   }
   get_recording_channels_api_v1_recording_channels_get: {
@@ -8931,6 +12840,24 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['RecordingChannel'][]
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -8955,13 +12882,22 @@ export interface operations {
         }
         content?: never
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -8986,13 +12922,22 @@ export interface operations {
         }
         content?: never
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -9013,6 +12958,24 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['SessionInfo'][]
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -9039,13 +13002,22 @@ export interface operations {
           'application/json': components['schemas']['SessionInfo']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -9070,13 +13042,22 @@ export interface operations {
           'application/json': components['schemas']['SessionInfo']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -9105,13 +13086,22 @@ export interface operations {
           'application/json': components['schemas']['SessionInfo']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -9134,13 +13124,22 @@ export interface operations {
         }
         content?: never
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -9165,13 +13164,29 @@ export interface operations {
           'application/json': components['schemas']['Discarded']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description There was nothing there */
+      204: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -9194,6 +13209,24 @@ export interface operations {
           'application/json': components['schemas']['Episode'][]
         }
       }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
     }
   }
   get_episodes_disk_api_v1_episodes_disk_get: {
@@ -9212,6 +13245,24 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['Disk']
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -9233,15 +13284,26 @@ export interface operations {
         headers: {
           [name: string]: unknown
         }
-        content?: never
+        content: {
+          'application/x-tar': unknown
+        }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -9264,16 +13326,25 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': unknown
+          'application/octet-stream': unknown
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -9299,13 +13370,22 @@ export interface operations {
           'application/json': components['schemas']['EpisodeInspection']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -9331,16 +13411,25 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': unknown
+          'image/jpeg': unknown
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -9366,13 +13455,22 @@ export interface operations {
           'application/json': components['schemas']['EpisodeAnnotation'][]
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -9402,13 +13500,22 @@ export interface operations {
           'application/json': components['schemas']['EpisodeAnnotation'][]
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -9438,13 +13545,22 @@ export interface operations {
           'application/json': components['schemas']['Episode']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -9470,13 +13586,22 @@ export interface operations {
           'application/json': unknown
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -9502,13 +13627,22 @@ export interface operations {
           'application/json': unknown
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -9529,6 +13663,24 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['AnnotationPreset'][]
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -9555,13 +13707,22 @@ export interface operations {
           'application/json': components['schemas']['AnnotationPreset'][]
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -9584,13 +13745,22 @@ export interface operations {
         }
         content?: never
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -9611,6 +13781,24 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['Dataset'][]
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -9637,13 +13825,22 @@ export interface operations {
           'application/json': components['schemas']['Dataset']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -9664,15 +13861,26 @@ export interface operations {
         headers: {
           [name: string]: unknown
         }
-        content?: never
+        content: {
+          'application/x-tar': unknown
+        }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -9697,13 +13905,22 @@ export interface operations {
           'application/json': unknown
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -9726,6 +13943,24 @@ export interface operations {
           'application/json': components['schemas']['Event'][]
         }
       }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
     }
   }
   get_logs_api_v1_logs_get: {
@@ -9744,6 +13979,24 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['LogLine'][]
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -9766,6 +14019,24 @@ export interface operations {
           'application/json': components['schemas']['StreamTopic'][]
         }
       }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
     }
   }
   get_burn_in_api_v1_burn_in_get: {
@@ -9784,6 +14055,24 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['BurnInStatus']
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -9810,13 +14099,22 @@ export interface operations {
           'application/json': unknown
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -9839,6 +14137,31 @@ export interface operations {
           'application/json': unknown
         }
       }
+      /** @description There was nothing there */
+      204: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
     }
   }
   post_burn_in_pause_api_v1_burn_in_pause_post: {
@@ -9857,6 +14180,24 @@ export interface operations {
         }
         content: {
           'application/json': unknown
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -9879,13 +14220,29 @@ export interface operations {
           'application/json': unknown
         }
       }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
     }
   }
   get_hardware_api_v1_hardware_get: {
     parameters: {
-      query?: {
-        configure_buses?: boolean
-      }
+      query?: never
       header?: never
       path?: never
       cookie?: never
@@ -9901,13 +14258,60 @@ export interface operations {
           'application/json': components['schemas']['HardwareReport']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+    }
+  }
+  post_hardware_probe_api_v1_hardware_probe_post: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HardwareReport']
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -9932,13 +14336,22 @@ export interface operations {
         }
         content?: never
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -9958,6 +14371,24 @@ export interface operations {
           [name: string]: unknown
         }
         content?: never
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
       }
     }
   }
@@ -9982,13 +14413,22 @@ export interface operations {
           'application/json': components['schemas']['MotorDetails']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -10017,13 +14457,22 @@ export interface operations {
           }[]
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -10032,7 +14481,7 @@ export interface operations {
     parameters: {
       query: {
         variant: string
-        motors?: string[] | null
+        joints?: string[] | null
       }
       header?: never
       path?: never
@@ -10046,16 +14495,27 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': string
+          'application/json': {
+            [key: string]: unknown
+          }
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -10076,6 +14536,24 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['ZeroingStatus']
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -10102,13 +14580,22 @@ export interface operations {
           'application/json': components['schemas']['ZeroingStatus']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -10131,6 +14618,31 @@ export interface operations {
           'application/json': components['schemas']['ZeroingStatus']
         }
       }
+      /** @description There was nothing there */
+      204: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
     }
   }
   post_zeroing_start_api_v1_zeroing_start_post: {
@@ -10151,6 +14663,24 @@ export interface operations {
           'application/json': components['schemas']['ZeroingStatus']
         }
       }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
     }
   }
   post_zeroing_hold_api_v1_zeroing_hold_post: {
@@ -10169,6 +14699,24 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['ZeroingStatus']
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -10195,13 +14743,22 @@ export interface operations {
           'application/json': components['schemas']['ZeroingStatus']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -10224,6 +14781,24 @@ export interface operations {
           'application/json': components['schemas']['SystemInfo']
         }
       }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
     }
   }
   get_system_software_api_v1_system_software_get: {
@@ -10244,6 +14819,24 @@ export interface operations {
           'application/json': components['schemas']['SoftwareStatus']
         }
       }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
     }
   }
   get_system_software_beta_api_v1_system_software_beta_get: {
@@ -10262,6 +14855,24 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['BetaRelease']
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -10288,13 +14899,22 @@ export interface operations {
           'application/json': components['schemas']['SoftwareStatus']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -10315,6 +14935,24 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['WebPort']
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -10341,13 +14979,22 @@ export interface operations {
           'application/json': components['schemas']['WebPort']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -10370,6 +15017,24 @@ export interface operations {
           'application/json': unknown
         }
       }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
     }
   }
   get_system_setup_api_v1_system_setup_get: {
@@ -10388,6 +15053,24 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['HostSetup']
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -10416,13 +15099,22 @@ export interface operations {
           'application/json': components['schemas']['HostSetup']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -10443,6 +15135,24 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['RemoteSupport']
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -10469,13 +15179,22 @@ export interface operations {
           'application/json': components['schemas']['RemoteSupport']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -10500,13 +15219,22 @@ export interface operations {
         }
         content?: never
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -10527,6 +15255,24 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['NetworkStatus']
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }
@@ -10553,13 +15299,22 @@ export interface operations {
           'application/json': components['schemas']['Project']
         }
       }
-      /** @description Validation Error */
-      422: {
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
         }
       }
     }

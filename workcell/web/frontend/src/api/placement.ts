@@ -7,7 +7,8 @@ import { useEvents, type StreamEvent } from './stream'
  * gives it. */
 export type Placement = Schemas['Placement']
 export type PlacedMount = Schemas['PlacedMount']
-export type MountChange = Schemas['MountChange']
+/** A mount moved as the page moves it: every field of it stated. */
+export type MountChange = Omit<PlacedMount, 'joint'>
 
 /** The saved robot as it stands, a zip of its URDF and meshes, as `GET /workcell/export` hands it over. */
 export const EXPORT_URL = '/api/v1/workcell/export'
@@ -41,7 +42,7 @@ export function usePlacement() {
 
   const save = useCallback(
     (change: Schemas['PlacementChange']) => {
-      call(client.PUT('/api/v1/workcell/placement', { body: change })).then(
+      call(client.PATCH('/api/v1/workcell/placement', { body: change })).then(
         (saved) => {
           setPlacement(saved as Placement)
           setError(null)

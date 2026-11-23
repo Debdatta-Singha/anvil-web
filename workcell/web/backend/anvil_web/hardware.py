@@ -94,7 +94,10 @@ class Enabled:
         self._lock = threading.Lock()
         self._held: tuple[ExitStack, DamiaoBus, list[DamiaoMotor]] | None = None
 
-    def enable(self, robot: Robot, interface: str) -> None:
+    def enable(self, robot: Robot, interface: str, motors: list[DamiaoMotor]) -> None:
+        if not motors:
+            message = f"no motors of {interface} to light up; read the CAN interfaces again once its arm is powered"
+            raise ApiError(status_code=422, code="refused", message=message)
         with self._lock:
             self._release()
             held = ExitStack()
@@ -103,10 +106,7 @@ class Enabled:
             )
             try:
                 bus = DamiaoBus(interface=interface)
-                motors = bus.scan().found
-                if not motors:
-                    message = f"nothing answers on {interface}; check the arm on it is powered"
-                    raise ApiError(status_code=422, code="refused", message=message)  # noqa: TRY301  the hold goes too
+                held.callback(bus.close)
                 bus.enable_limp(motors=motors)
             except BaseException:
                 held.close()

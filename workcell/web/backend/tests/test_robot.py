@@ -16,8 +16,9 @@ from fastapi.testclient import TestClient
 
 from anvil_web import app, config, robot
 
-# How near the last home row a finished homing leaves the arms, as the gate holds it.
-AT_HOME_RAD = 0.02
+# How near the last home row a finished homing leaves the arms: the yam's joint_3 rests 0.028 rad short of it, held
+# there by its friction against its gains.
+AT_HOME_RAD = 0.035
 DRIVING = "/api/v1/driving"
 COMMAND = "/api/v1/policy/command"
 SIM = "/api/v1/robot/sim"
@@ -66,7 +67,7 @@ def test_up_home_and_down_in_sim(client: TestClient) -> None:
     assert not up.json()["homed"]
     assert up.json()["active"] == "joint"
     assert up.json()["up_since"] is not None
-    assert client.post(ROBOT).json()["code"] == "robot_running"
+    assert client.post(ROBOT).json()["code"] == "robot_up"
 
     assert client.post(f"{ROBOT}/home").status_code == 202
     assert client.get(ROBOT).json()["phase"] == "homing"
@@ -109,6 +110,9 @@ def test_a_patched_gain_reads_back_and_a_negative_one_is_refused(client: TestCli
     partial = client.patch(settings_url, json={"tuning": [{"joints": [{"kp": 41.0}]}]})
     assert (partial.status_code, partial.json()["code"]) == (422, "refused"), partial.text
     assert "missing field" in partial.json()["message"]
+    for unshaped_patch in ({"tuning": None}, {"tuning": [{**at_up["tuning"][0], "guards": None}]}):
+        unshaped = client.patch(settings_url, json=unshaped_patch)
+        assert (unshaped.status_code, unshaped.json()["code"]) == (422, "refused"), unshaped.text
 
     assert client.post(f"{settings_url}/reset").json() == at_up
 
@@ -128,8 +132,10 @@ def test_the_position_limits_preference_holds_every_running_controller_whatever_
     assert client.patch("/api/v1/preferences", json={"position_limits": False}).status_code == 200
     assert client.get(ROBOT).json()["position_limits"] is False
     assert all(guards(controller) == {False} for controller in up["controllers"]), up["controllers"]
-    # A tuning read before the switch carries the old guard, and applying it does not turn the limits back on.
-    assert client.patch(settings_url, json=stale).status_code == 200
+    # A tuning read before the switch carries the old guard, which the preference alone changes.
+    refused = client.patch(settings_url, json=stale)
+    assert (refused.status_code, refused.json()["code"]) == (422, "refused"), refused.text
+    assert "position_limits preference" in refused.json()["message"]
     assert guards("joint") == {False}
     assert client.post(f"{settings_url}/reset").status_code == 200
     assert guards("joint") == {False}
@@ -150,8 +156,10 @@ def test_the_gain_ramp_preference_holds_every_running_controller_and_the_next_ro
 
     assert client.patch("/api/v1/preferences", json={"gain_slew_s": 0.5}).status_code == 200
     assert all(slews_ns(controller) == {500_000_000} for controller in up["controllers"]), up["controllers"]
-    # A tuning read before the change carries the old slew, and applying it does not bring the old slew back.
-    assert client.patch(settings_url, json=stale).status_code == 200
+    # A tuning read before the change carries the old slew, which the preference alone changes.
+    refused = client.patch(settings_url, json=stale)
+    assert (refused.status_code, refused.json()["code"]) == (422, "refused"), refused.text
+    assert "gain_slew_s preference" in refused.json()["message"]
     assert slews_ns("joint") == {500_000_000}
     assert client.post(f"{settings_url}/reset").status_code == 200
     assert slews_ns("joint") == {500_000_000}
@@ -294,6 +302,24 @@ def test_the_estop_freezes_the_dehome_before_going_down_and_keeps_the_robot_up(c
     assert released.status_code == 200, released.text
 
 
+def test_a_stop_cut_short_by_a_lost_interface_stays_failed_until_deactivated_again(client: TestClient) -> None:
+    """A stop that never reached the drives is not a clean `down`: it fails, saying why, as it goes, and nothing on the
+    way re-enters `failed`, so the second Deactivate goes down."""
+    assert client.post(ROBOT).status_code == 200
+    assert client.post(f"{ROBOT}/home").status_code == 202
+    wait_for_phase(client=client, phase="up")
+    assert client.request("DELETE", ROBOT, json={"dehome": True}).status_code == 202
+    time.sleep(0.3)
+    server = config.SIM_WORLD.world(robot=app.robot.robot_config)._server._process  # noqa: SLF001
+    server.kill()
+    server.wait()
+    failed = wait_for_phase(client=client, phase="failed")
+    assert failed["error"].startswith("the stop was cut short: "), failed["error"]
+    assert client.request("DELETE", ROBOT, json={"dehome": True}).status_code == 202
+    assert client.get(ROBOT).json()["phase"] in {"stopping", "down"}, "a status read during the stop fails nothing"
+    assert wait_for_phase(client=client, phase="down")["error"] is None
+
+
 def test_a_transition_finishing_after_its_phase_settled_does_not_refuse_the_next_as_busy(client: TestClient) -> None:
     """Restart brings the robot up as soon as it reads `down`, which a stop sets just before it lets go of the lock."""
     app.robot._lock.acquire()  # noqa: SLF001  a stop that has set `down` and not yet let go
@@ -407,7 +433,9 @@ def test_a_driver_sending_an_arm_into_itself_is_held_short_and_drives_back_out(c
     assert held["action"] == "hold", held
     assert None not in (held["link"], held["other_link"]), held
     said = [event["message"] for event in client.get("/api/v1/events").json() if event["t_ns"] > since_ns]
-    assert not any("collision" in message for message in said), said
+    collision = [message for message in said if "collision" in message]
+    assert len(collision) == 1, said
+    assert collision[0].startswith("the collision stop holds the arms: "), said
 
     # Driving back the way it came is let through at once.
     held_rad = app.robot.snapshot().q[WRIST_ACTUATOR]
@@ -477,6 +505,23 @@ def test_a_homing_run_into_a_keep_out_box_stops_short_and_the_robot_stays_up(cli
     assert held.distance_m > 0.0, f"held short of the post: {held}"
 
 
+def test_homing_into_a_box_that_holds_is_let_by_and_said_to_be_exempt(client: TestClient) -> None:
+    _avoid_collisions(client=client)
+    assert client.post(ROBOT).status_code == 200
+    robot_config = app.robot.robot_config
+    arm = robot_config.arms[0]
+    at_rest = list(app.robot.snapshot().q[: robot_config.num_actuators])
+    home_q = robot_config.home_trajectory(from_q=at_rest).points[-1].q
+    tip = robot_config.chains()[0].fk(q=[home_q[actuator] for actuator in arm.chain_actuators]).position
+    _put_boxes(client=client, boxes=[{"name": "post", "center_m": list(tip), "size_m": [HOME_POST_SIZE_M] * 3}])
+    assert client.post(f"{ROBOT}/home").status_code == 202
+    states: set[str] = set()
+    while (status := client.get(ROBOT).json())["phase"] == "homing":
+        states |= {near["state"] for near in status["collisions"]}
+        time.sleep(POLL_S)
+    assert (status["homed"], states) == (True, {"exempt"}), status
+
+
 def test_a_warning_rule_warns_once_while_the_arms_hover_at_its_margin() -> None:
     def near(distance_m: float) -> dict[str | None, robot.Nearness]:
         nearness = robot.Nearness(
@@ -505,7 +550,7 @@ def test_a_pair_that_never_clears_a_wide_warning_margin_hides_no_other() -> None
     robot_config = anvil.workcell.WorkcellConfig.presets()["OPENARM_V2_BIMANUAL"].robot
     clearance = anvil.workcell.Clearance(robot=robot_config)
     at_rest = [0.0] * robot_config.num_actuators
-    first = robot.warn_nearness(
+    first = robot.rule_nearness(
         clearance=clearance,
         q=at_rest,
         within_arm_margin_m=WIDE_MARGIN_M,
@@ -518,7 +563,7 @@ def test_a_pair_that_never_clears_a_wide_warning_margin_hides_no_other() -> None
     right = robot_config.arms[1].chain_actuators
     for actuator, q_rad in zip(right, BEHIND_TORSO_RAD, strict=False):
         behind[actuator] = q_rad
-    swung = robot.warn_nearness(
+    swung = robot.rule_nearness(
         clearance=clearance,
         q=behind,
         within_arm_margin_m=WIDE_MARGIN_M,
@@ -572,6 +617,30 @@ def test_a_box_that_warns_lets_the_arm_through_and_one_that_holds_stops_it(clien
     held = _wait_for_collision(client=client, state="holding")
     assert (held["keep_out"], held["action"]) == ("post", "hold"), held
     assert client.get(ROBOT).json()["phase"] == "up"
+    _wait_for_event(client=client, text="the collision stop holds the arms: ")
+    _drive(
+        client=client,
+        q=list(app.robot.snapshot().q[: robot_config.num_actuators]),
+        actuator=BASE_ACTUATOR,
+        goal_rad=homed[BASE_ACTUATOR],
+        driving=lambda: app.robot.snapshot().q[BASE_ACTUATOR] > homed[BASE_ACTUATOR] + BACK_OUT_RAD,
+    )
+    _wait_for_event(client=client, text="the collision stop no longer holds the arms")
+
+
+def test_boxes_saved_with_the_workcell_reach_the_robot_up_and_a_box_gone_takes_its_rule(client: TestClient) -> None:
+    _avoid_collisions(client=client)
+    assert client.post(ROBOT).status_code == 200
+    table = {"name": "table", "center_m": [0.0, 0.0, -0.5], "size_m": [1.0, 1.0, 0.1]}
+    _put_boxes(client=client, boxes=[{**table, "rule": {"action": "warn"}}])
+    wire = client.get("/api/v1/workcell").json()
+    for keep_out in ([], [{**table, "name": "shelf"}]):
+        assert client.put("/api/v1/workcell", json={**wire, "keep_out": keep_out}).status_code == 200
+    assert "table" not in client.get("/api/v1/preferences").json()["keep_out_rules"]
+    deadline_s = time.monotonic() + HOMING_TIMEOUT_S
+    while [gap["name"] for gap in client.get(ROBOT).json()["keep_out"]] != ["shelf"]:
+        assert time.monotonic() < deadline_s, "the robot never took the box the workcell saved"
+        time.sleep(POLL_S)
 
 
 def _avoid_collisions(client: TestClient) -> None:

@@ -11,6 +11,8 @@ import {
   readField,
   savedControllers,
   savedTuning,
+  STARTING_POINTS,
+  startingFrom,
   settingsPatch,
   savedWith,
   topSpeeds,
@@ -119,7 +121,7 @@ export function Tuning({
     if (!live || controller === null) return
     call(client.GET('/api/v1/controllers/{controller}/settings', { params: { path: { controller } } })).then(
       (reply) => {
-        setRead({ key, settings: reply as ControllerSettings })
+        setRead({ key, settings: reply })
         setLoadError(null)
       },
       (refused: unknown) => setLoadError(refused)
@@ -170,7 +172,7 @@ export function Tuning({
           body: settingsPatch(draft, settings),
         })
       )
-      setSettings(reply as ControllerSettings)
+      setSettings(reply)
       setDraft(null)
     })
   }
@@ -270,7 +272,7 @@ export function Tuning({
                         params: { path: { controller } },
                       })
                     )
-                    setSettings(reply as ControllerSettings)
+                    setSettings(reply)
                     setDraft(null)
                   })
                 }
@@ -312,6 +314,31 @@ export function Tuning({
             ? 'Apply tries changes on the robot now; Save to workcell keeps them for every Activate.'
             : 'What the robot starts with. Change it here, or Activate to try changes on the robot first.'}
         </p>
+        {current !== null && saved && controller !== null && (
+          <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Start from">
+            <span className="text-sm font-semibold">Start from</span>
+            {STARTING_POINTS.map((point) => (
+              <Button
+                key={point.id}
+                variant="quiet"
+                size="sm"
+                title={point.about}
+                disabled={action.pending !== null}
+                onClick={() => {
+                  setSavedNote(null)
+                  setPastCeiling(null)
+                  setDraft(startingFrom(current, savedTuning(saved, controller), point))
+                }}
+              >
+                {point.label}
+              </Button>
+            ))}
+            <span className="text-sm text-muted">
+              Fills in the gains and grip below from the workcell’s tuning, softer or stiffer. Change any of it, then{' '}
+              {live ? 'Apply, and save it as a preset to keep it.' : 'Save to workcell.'}
+            </span>
+          </div>
+        )}
         {savedNote && (
           <p className="flex items-center gap-2 text-sm font-medium text-ok-ink">
             <Check className="size-4" />
@@ -333,9 +360,9 @@ export function Tuning({
                 ? 'Wait for the call under way'
                 : null
           }
-          onApplied={(settings) => {
-            setSettings(settings)
+          onApplied={() => {
             setDraft(null)
+            load()
           }}
         />
       )}

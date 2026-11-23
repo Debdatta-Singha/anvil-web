@@ -251,7 +251,7 @@ export function Inspect({
  * Play or pause, the scrubber with each annotation marked where it is pinned and each intervention under the time it
  * spans, and where it stands of how long.
  */
-export function Scrubber({
+function Scrubber({
   playback,
   duration_s,
   marks,
@@ -310,7 +310,7 @@ export function Scrubber({
  * A camera's frame at `t_s`, asked for once the one before it has arrived, so playing faster than the box reads frames
  * skips some rather than queueing them.
  */
-export function EpisodeFrame({
+function EpisodeFrame({
   path,
   camera,
   t_s,

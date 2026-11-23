@@ -39,10 +39,13 @@ class Headset:
                 self._lapses.start()
         return self.status()
 
-    def unwatch(self) -> None:
+    def unwatch(self) -> bool:
+        """Ends a page's watch; `False` where none was watching."""
         with self._lock:
+            watched = self._watched_at_s is not None
             self._watched_at_s = None
             self._release()
+        return watched
 
     def acquire(self) -> anvil.apps.QuestDevice:
         """The manager for the Quest driver, the one a page is watching if one is."""

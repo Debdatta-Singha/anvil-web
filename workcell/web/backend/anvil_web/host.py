@@ -39,5 +39,5 @@ def set_up(what: str, password: str | None) -> HostSetup:
     )
     if done.returncode != 0:
         said = (done.stdout + done.stderr).strip().splitlines()[-3:]
-        raise ApiError(status_code=500, code="failed", message=f"could not set up {what}: {' '.join(said)}")
+        raise ApiError(status_code=500, code="command_failed", message=f"could not set up {what}: {' '.join(said)}")
     return status()

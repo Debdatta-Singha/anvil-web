@@ -9,8 +9,8 @@ from fastapi.testclient import TestClient
 from anvil_web import app
 
 HOMING = "/api/v1/workcell/homing"
-# How near the arms come to a taught row, radians.
-AT_ROW_RAD = 0.02
+# How near the arms come to a taught row, radians: a v1 joint rests up to 0.03 rad short, held by its friction.
+AT_ROW_RAD = 0.035
 
 
 def test_a_park_pose_taught_where_the_arms_stand_is_where_the_robot_up_next_parks(client: TestClient) -> None:

@@ -180,7 +180,7 @@ def sudo(args: list[str], password: str | None, doing: str, timeout_s: float = C
     if "incorrect password" in said or "try again" in said:
         message = f"sudo refused the password for {getpass.getuser()}, so this did not {doing}"
         raise ApiError(status_code=403, code="wrong_password", message=message)
-    raise ApiError(status_code=500, code="failed", message=f"could not {doing}: {said}")
+    raise ApiError(status_code=500, code="command_failed", message=f"could not {doing}: {said}")
 
 
 def _as_root(argv: list[str]) -> None:

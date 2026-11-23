@@ -4,6 +4,7 @@ with it, as its dependency, an `AGENTS.md` saying how to work on the box, and th
 agent at the docs of that release."""
 
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -31,13 +32,21 @@ Python on an Anvil workcell, through the `anvil` SDK.
 
 
 def create(name: str, instructions: Path) -> Project:
-    """Makes `<projects_root>/<name>`; refused when it exists, or when uv fails, saying why."""
+    """Makes `<projects_root>/<name>`; refused when it exists, when it names the SDK it depends on, or when uv fails,
+    saying why."""
+    # As Python's packaging normalizes a name, so `anvil_robotics` is the SDK too.
+    if re.sub(pattern=r"[-_.]+", repl="-", string=name) == service.SDK:
+        message = f"{name!r} is the name of anvil's own package, which the project depends on; pick another name"
+        raise ApiError(status_code=422, code="refused", message=message)
     projects_root = config.load_preferences().projects_root
     root = projects_root / name
-    if root.exists():
-        raise ApiError(status_code=409, code="exists", message=f"{root} already exists; pick another name")
-
     projects_root.mkdir(parents=True, exist_ok=True)
+    # Made here rather than checked first, so of two made at once under one name, the second is refused.
+    try:
+        root.mkdir()
+    except FileExistsError:
+        raise ApiError(status_code=409, code="exists", message=f"{root} already exists; pick another name") from None
+
     try:
         _uv(
             args=["init", "--app", "--no-package", "--name", name, "--python", sys.executable, str(root)],

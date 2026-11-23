@@ -56,9 +56,7 @@ export function neighborsOf(
 
 /** The camera an episode is shown by first: the workcell's scene camera when it was recorded, else the first. */
 export function leadCamera(saved: WorkcellWire | null | undefined, recorded: string[]): string | undefined {
-  const roles = new Map(
-    ((saved?.cameras ?? []) as { name: string; role?: string }[]).map((one) => [one.name, one.role])
-  )
+  const roles = new Map((saved?.cameras ?? []).map((one) => [one.name, one.role]))
   return recorded.find((name) => roles.get(name) === 'scene') ?? recorded[0]
 }
 

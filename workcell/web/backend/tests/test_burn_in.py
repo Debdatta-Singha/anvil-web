@@ -124,7 +124,8 @@ def test_a_pause_brakes_and_holds_a_resume_goes_on_and_a_stop_goes_back_to_rest(
     assert client.request("DELETE", ROBOT, json={"dehome": False}).json()["code"] == "busy"
     assert client.delete(BURN_IN).status_code == 202
     status = status_when(client=client, done=lambda status: not status["running"])
-    assert status["lines"][-1].endswith("at rest")
+    assert status["lines"][-2].endswith("at rest")
+    assert " ended after " in status["lines"][-1], "the run's account comes last"
     wait_for_phase(client=client, phase="up")
 
 
@@ -163,13 +164,13 @@ def test_a_burn_in_needs_the_robot_up(client: TestClient) -> None:
 def test_new_faults_are_the_drives_down_then_the_joints_off_target_not_yet_said() -> None:
     enabled = ["Enabled"] * 4
     quiet = burn_in.new_faults(
-        status_names=enabled, q_error_rad=[0.0, 0.1, -0.1, 0.0], max_error_rad=0.2, down=set(), over=set()
+        status_names=enabled, q_error_rad=[0.0, 0.1, -0.1, 0.0], max_error_rad=[0.2] * 4, down=set(), over=set()
     )
     assert quiet == []
     faults = burn_in.new_faults(
         status_names=["Enabled", "Enabled", "CommunicationLoss", "Overcurrent"],
         q_error_rad=[0.5, 0.0, 0.0, 0.0],
-        max_error_rad=0.2,
+        max_error_rad=[0.2] * 4,
         down=set(),
         over=set(),
     )
@@ -182,7 +183,7 @@ def test_new_faults_are_the_drives_down_then_the_joints_off_target_not_yet_said(
     again = burn_in.new_faults(
         status_names=["Enabled", "Enabled", "CommunicationLoss", "Enabled"],
         q_error_rad=[0.5, -0.3, 0.9, 0.0],
-        max_error_rad=0.2,
+        max_error_rad=[0.2] * 4,
         down={2},
         over={0},
     )
@@ -310,7 +311,7 @@ def test_shutting_down_stops_a_running_burn_in_and_brings_the_robot_down(tmp_pat
     from anvil_web import config  # noqa: PLC0415  as conftest does, once the test's home is in place
 
     anvil.workcell.WorkcellConfig.presets()[PRESET].save(path=config.WORKCELL_PATH)
-    config.update_preferences(change=lambda _: config.Preferences(episodes_root=tmp_path / "episodes"))
+    config.update_preferences(change=lambda _: config.Preferences(episodes_root=tmp_path / "episodes", sim=True))
     finished = threading.Event()
 
     def run_app() -> None:

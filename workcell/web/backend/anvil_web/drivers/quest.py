@@ -12,17 +12,17 @@ import logging
 import queue
 import threading
 import time
-from typing import Any
+from typing import Annotated, Any
 
 import anvil.apps
 import anvil.control
 import anvil.recorder
 import anvil.workcell
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from anvil_web import config
 from anvil_web.headset import Headset
-from anvil_web.models import RobotStatus
+from anvil_web.models import LAX, RequestBody, RobotStatus
 from anvil_web.recorder import Recording
 
 NAME = "quest"
@@ -58,13 +58,13 @@ logger = logging.getLogger(__name__)
 _enabled = dict.fromkeys(anvil.apps.QuestHand, True)
 
 
-class Options(BaseModel, extra="forbid"):
+class Options(RequestBody):
     """`gripper` reads a controller's motion along the gripper's own axes; `world` reads the headset stage's axes as
     the robot's world axes, forward being where the left controller points when it starts. Left out, the frame is the
     configuration's: the one last set through `PATCH /quest/config`, else the shipped one."""
 
-    motion_frame: anvil.apps.QuestMotionFrame = anvil.apps.QuestMotionFrame.GRIPPER
-    command_hz: float = Field(default=90.0, gt=0.0)
+    motion_frame: Annotated[anvil.apps.QuestMotionFrame, LAX] | None = None
+    command_hz: float = Field(default=90.0, ge=config.MIN_COMMAND_HZ, le=1000.0)
 
 
 def fits(workcell: anvil.workcell.WorkcellConfig) -> list[str]:
@@ -81,7 +81,8 @@ def preconditions(robot_status: RobotStatus) -> list[str]:
 
 class Quest:
     """The headset driving the arms. One lock is taken by every pass and by every call that reaches the app, so a
-    route's edit lands between two polls and `pause` returns with no command in flight."""
+    route's edit lands between two polls and `pause` returns with no command in flight. A route holds the driver it
+    read, which may be detached by the time it calls; each call then answers as if none were attached."""
 
     def __init__(  # noqa: PLR0913, PLR0917  as attach
         self,
@@ -104,7 +105,7 @@ class Quest:
         self._headsets = headset
         self._family = robot_config.arms[0].description.family
         quest_config = configured(family=self._family)
-        if "motion_frame" in options.model_fields_set:
+        if options.motion_frame is not None:
             quest_config.motion_frame = options.motion_frame
         # Seeded with what the loop is commanding, so the first command changes nothing.
         q_commanded = runtime.latest().q_commanded
@@ -123,6 +124,7 @@ class Quest:
         runtime.activate(controller=runtime.controller(kind=CONTROLLER))
         self._arm_names = [arm.name for arm in robot_config.arms]
         self._lock = threading.Lock()
+        self._detached = False
         self._paused = False
         self._recentered = False
         self._last: anvil.apps.QuestAppOutput | None = None
@@ -135,9 +137,10 @@ class Quest:
         self._stopped.set()
         self._thread.join()
         # The listener and the headset's manager go now, so a dev script can take the headset, unless a page watches it.
-        del self._app, self._headset
+        with self._lock:
+            self._detached = True
+            del self._app, self._headset
         self._headsets.release()
-        self._runtime.activate(controller=self._runtime.controller(kind=anvil.control.JointController))
 
     def pause(self) -> None:
         with self._lock:
@@ -150,10 +153,14 @@ class Quest:
     def reset(self) -> None:
         """Latches every arm until the operator re-clutches, since the arms were moved under the app."""
         with self._lock:
-            self._app.reset()
+            if not self._detached:
+                self._app.reset()
 
-    def status(self) -> dict[str, Any]:
+    def status(self) -> dict[str, Any] | None:
+        """`None` once detached."""
         with self._lock:
+            if self._detached:
+                return None
             headset, batteries, ready = self._headset.status(), self._headset.batteries(), self._headset.ready()
             about = self._headset.about()
             app_output = self._last
@@ -179,26 +186,33 @@ class Quest:
             "error": self._error,
         }
 
-    def config_json(self) -> str:
+    def config_json(self) -> str | None:
+        """`None` once detached."""
         with self._lock:
-            return self._app.config.to_json()
+            return None if self._detached else self._app.config.to_json()
 
-    def set_config_json(self, wire: str) -> None:
-        """Takes the configuration, and keeps it for the family's next attach."""
-        quest_config = anvil.apps.QuestConfig.from_json(wire=wire)
+    def set_config(self, quest_config: anvil.apps.QuestConfig) -> bool:
+        """Takes the configuration from the next poll; keeping it for the next attach is the caller's. `False`, taking
+        nothing, once detached."""
         with self._lock:
+            if self._detached:
+                return False
             self._set_config(quest_config=quest_config)
-        keep(family=self._family, quest_config=quest_config)
+        return True
 
-    def play(self, cue: anvil.apps.QuestCue, hand: anvil.apps.QuestHand | None = None) -> None:
+    def play(self, cue: anvil.apps.QuestCue, hand: anvil.apps.QuestHand | None = None) -> bool:
         """Plays `cue` on `hand`'s controller, or on both for `None`; raises when no headset that takes commands is
-        connected."""
+        connected. `False`, playing nothing, once detached."""
         with self._lock:
+            if self._detached:
+                return False
             self._app.play(cue=cue, hand=hand)
+            return True
 
     def set_enabled(self, hand: anvil.apps.QuestHand, enabled: bool) -> None:
         with self._lock:
-            self._app.set_enabled(hand=hand, enabled=enabled)
+            if not self._detached:
+                self._app.set_enabled(hand=hand, enabled=enabled)
 
     def _set_config(self, quest_config: anvil.apps.QuestConfig) -> None:
         """Takes `quest_config`, called holding the lock. A frame newly world is recentered on the next poll."""
@@ -247,7 +261,7 @@ class Quest:
         frame = app_output.frame()
         if frame is not None and frame["headset_us"] != self._logged_us:
             self._logged_us = frame["headset_us"]
-            self._recording.log(topic=INPUT_TOPIC, message=json.dumps(frame).encode(), t_ns=time.monotonic_ns())
+            self._recording.log(topic=INPUT_TOPIC, message=json.dumps(frame).encode())
         # World frame only: forward is where the left controller points, taken once before any press of the button
         # bound to it.
         if self._app.config.motion_frame == anvil.apps.QuestMotionFrame.WORLD and not self._recentered:
@@ -312,19 +326,15 @@ def configured(family: str) -> anvil.apps.QuestConfig:
     return anvil.apps.QuestConfig.shipped(family=family)
 
 
-def keep(family: str, quest_config: anvil.apps.QuestConfig) -> None:
-    """Keeps `quest_config` in the preferences as the one the driver attaches with to an arm of `family`. A binding kept
-    by a build whose action this one does not know stays kept for that build, unless `quest_config` binds its button."""
+def kept(preferences: config.Preferences, family: str, quest_config: anvil.apps.QuestConfig) -> config.Preferences:
+    """`preferences` keeping `quest_config` as the one the driver attaches with to an arm of `family`. A binding kept by
+    a build whose action this one does not know stays kept for that build, unless `quest_config` binds its button."""
     shipped = json.loads(anvil.apps.QuestConfig.shipped(family=family).to_json())
     written = json.loads(quest_config.to_json())
-
-    def change(preferences: config.Preferences) -> config.Preferences:
-        unread = _unread(shipped=shipped, kept=preferences.quest_configs.get(family, {}))
-        wire = written | {table: names | written[table] for table, names in unread.items()}
-        kept = config.differences(shipped=shipped, kept=wire)
-        return preferences.model_copy(update={"quest_configs": {**preferences.quest_configs, family: kept}})
-
-    config.update_preferences(change=change)
+    unread = _unread(shipped=shipped, kept=preferences.quest_configs.get(family, {}))
+    wire = written | {table: names | written[table] for table, names in unread.items()}
+    differing = config.differences(shipped=shipped, kept=wire)
+    return preferences.model_copy(update={"quest_configs": {**preferences.quest_configs, family: differing}})
 
 
 def _unread(shipped: dict[str, Any], kept: dict[str, Any]) -> dict[str, dict[str, str]]:

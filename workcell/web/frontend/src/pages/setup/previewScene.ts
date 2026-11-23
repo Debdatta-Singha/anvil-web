@@ -20,6 +20,10 @@ const ARM_OPACITY = 0.3
 // at the table edge behind the robot and high, so the edge runs across the view and the base shows past the arm.
 const ABOVE_ROOM_M = 0.06
 const ABOVE_FROM = new THREE.Vector3(-0.45, 1.3, 0).normalize()
+// How much room is left around a wrist looked at closely, meters, and the way the camera looks from: in front of the
+// robot, a little above and to the arm's side, where the linkage that drives the wrist shows.
+const WRIST_ROOM_M = 0.09
+const WRIST_FROM = new THREE.Vector3(1, 0.25, -0.9).normalize()
 const CLEAR_OPACITY = 0.12
 // How fast the moves are played, radians a second at the joint that moves furthest, and the rest between rounds.
 const PLAY_RAD_S = 1.4
@@ -139,10 +143,29 @@ export class PreviewScene extends Scene {
   /** Looks down on the robot from high behind it, close in, so how its base sits against the table edge shows. */
   viewFromAbove(): void {
     if (this.robot === null) return
-    const box = new THREE.Box3().setFromObject(this.robot).expandByScalar(ABOVE_ROOM_M)
+    this.lookAt(new THREE.Box3().setFromObject(this.robot).expandByScalar(ABOVE_ROOM_M), ABOVE_FROM)
+  }
+
+  /**
+   * Looks closely at the links `joints` turn, an arm's wrist, from in front of it, so one version's wrist is told from
+   * another's.
+   */
+  viewWrist(joints: string[]): void {
+    this.scene.updateMatrixWorld(true)
+    const box = new THREE.Box3()
+    for (const name of joints) {
+      for (const link of this.robot?.joints[name]?.children ?? []) {
+        for (const object of ownMeshes(link)) box.expandByObject(object, false)
+      }
+    }
+    if (!box.isEmpty()) this.lookAt(box.expandByScalar(WRIST_ROOM_M), WRIST_FROM)
+  }
+
+  /** Fills the view with `box`, seen from the way `from` points. */
+  private lookAt(box: THREE.Box3, from: THREE.Vector3): void {
     const center = box.getCenter(new THREE.Vector3())
     const distance = box.getSize(new THREE.Vector3()).length() / 2 / Math.sin((this.camera.fov * Math.PI) / 360)
-    this.camera.position.copy(center).addScaledVector(ABOVE_FROM, distance)
+    this.camera.position.copy(center).addScaledVector(from, distance)
     this.camera.near = distance / 100
     this.camera.far = distance * 10
     this.camera.updateProjectionMatrix()
@@ -161,9 +184,7 @@ export class PreviewScene extends Scene {
     const base = new Set<THREE.Object3D>()
     for (const name of axes) {
       const link = this.robot?.joints[name]?.parent
-      for (const child of link?.children ?? []) {
-        if (!(child as URDFJoint).isURDFJoint) child.traverse((object) => base.add(object))
-      }
+      if (link) for (const object of ownMeshes(link)) base.add(object)
     }
     return base
   }
@@ -227,6 +248,15 @@ export class PreviewScene extends Scene {
     this.world.add(column, footprint)
     this.render()
   }
+}
+
+/** Everything `link` draws itself, not what hangs past its joints. */
+function ownMeshes(link: THREE.Object3D): THREE.Object3D[] {
+  const own: THREE.Object3D[] = []
+  for (const child of link.children) {
+    if (!(child as URDFJoint).isURDFJoint) child.traverse((object) => own.push(object))
+  }
+  return own
 }
 
 /** The pose `share` of the way from `from` to `to`, actuator by actuator. */

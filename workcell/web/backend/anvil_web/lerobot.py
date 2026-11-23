@@ -18,7 +18,7 @@ from pathlib import Path
 import anvil
 import anvil.recorder
 
-from . import config
+from . import config, recorder
 from .compression import IDLE_POLL_S, Compressor
 from .models import ApiError, Dataset
 from .stream import Hub
@@ -39,12 +39,15 @@ class Exporter:
         # The dataset being written and the export writing it, while one is.
         self.exporting: str | None = None
         self._export: anvil.recorder.DatasetExport | None = None
+        # The episodes it reads, which nothing deletes, renames or moves under it.
+        self._episodes: list[Path] = []
         self._stopping = threading.Event()
         self._worker: threading.Thread | None = None
 
-    def start(self, episodes: list[Path], codec: anvil.recorder.VideoCodec) -> str:
-        """Starts exporting `episodes` into a new dataset named for the first one's session and the time; its name.
-        Refused unless the robot is idle and no other export is under way."""
+    def start(self, episodes: list[Path], codec: anvil.recorder.VideoCodec, cut_off: list[Path]) -> str:
+        """Starts exporting `episodes` into a new dataset named for the first one's session and the time, saying it
+        leaves out the episodes `cut_off`; its name. Refused unless the robot is idle and no other export is under
+        way."""
         if (reason := self._compressor.busy()) is not None:
             message = f"{reason}, and exporting steps aside for it; export once the robot is idle"
             raise ApiError(status_code=409, code="not_idle", message=message)
@@ -53,13 +56,17 @@ class Exporter:
             if self.exporting is not None:
                 message = f"the dataset {self.exporting} is being exported; one at a time"
                 raise ApiError(status_code=409, code="exporting", message=message)
-            self.exporting = name
+            # Made first: what the episodes' summaries say cannot export is refused here, in moments.
             self._export = anvil.recorder.DatasetExport(
                 episodes=episodes, out_dir=config.load_preferences().lerobot_exports_root / name, codec=codec
             )
+            self.exporting, self._episodes = name, episodes
         self._stopping.clear()
         self._worker = threading.Thread(
-            target=self._run, kwargs={"name": name, "episodes": episodes}, name="lerobot-export", daemon=True
+            target=self._run,
+            kwargs={"name": name, "episodes": episodes, "cut_off": cut_off},
+            name="lerobot-export",
+            daemon=True,
         )
         self._worker.start()
         return name
@@ -71,6 +78,15 @@ class Exporter:
                 message = f"{name} is not being exported; {self.exporting or 'nothing'} is"
                 raise ApiError(status_code=404, code="not_exporting", message=message)
             self._export.cancel()
+
+    def refuse_reading(self, within: Path, doing: str) -> None:
+        """Refuses `doing` to `within`, an episode, a session or a root, while the export under way reads an episode
+        there."""
+        with self._lock:
+            if not any(path.is_relative_to(within) for path in self._episodes):
+                return
+            message = f"the LeRobot dataset {self.exporting} is being exported from {within}; {doing} once it is done"
+        raise ApiError(status_code=409, code="exporting", message=message)
 
     def stop(self) -> None:
         """Cancels any export under way as the backend shuts down, and waits it out."""
@@ -95,9 +111,9 @@ class Exporter:
         """The directory of the dataset `name`, refused unless it is one written and not being written."""
         root = config.load_preferences().lerobot_exports_root
         path = root / name
-        if path.parent != root or name == self.exporting or not (path / INFO_FILE).is_file():
+        if name == ".." or path.parent != root or name == self.exporting or not (path / INFO_FILE).is_file():
             message = f"no LeRobot dataset {name!r} in {root}; Data lists the ones there are"
-            raise ApiError(status_code=404, code="no_dataset", message=message)
+            raise ApiError(status_code=404, code="not_found", message=message)
         return path
 
     def delete(self, name: str) -> None:
@@ -105,13 +121,18 @@ class Exporter:
         # The page reloads the list on this event.
         self._hub.event(kind="lerobot", message=f"deleted the LeRobot dataset {name}")
 
-    def _run(self, name: str, episodes: list[Path]) -> None:
-        self._hub.event(kind="lerobot", message=f"exporting {len(episodes)} episodes into the LeRobot dataset {name}")
+    def _run(self, name: str, episodes: list[Path], cut_off: list[Path]) -> None:
+        left_out = "".join(
+            f"; {recorder.episode_named(path=path)} is left out, cut off by a crash or a power cut" for path in cut_off
+        )
+        message = f"exporting {len(episodes)} episodes into the LeRobot dataset {name}{left_out}"
+        self._hub.event(kind="lerobot", message=message)
         try:
             message = self._export_held(name=name, episodes=episodes)
         finally:
             with self._lock:
                 self.exporting = self._export = None
+                self._episodes = []
         # Only once it is cleared: the page reloads the list on this event, and none comes after it.
         self._hub.event(kind="lerobot", message=message)
 
@@ -145,7 +166,7 @@ class Exporter:
             return f"exporting the LeRobot dataset {name} stopped, nothing kept: {stopped_for or 'it was canceled'}"
         return (
             f"exported the LeRobot dataset {name}: {exported.num_episodes} episodes, {exported.num_frames} frames at "
-            f"{exported.fps} fps, cameras {', '.join(exported.cameras)}"
+            f"{exported.fps} fps, cameras {', '.join(exported.cameras) or 'none'}"
         )
 
 

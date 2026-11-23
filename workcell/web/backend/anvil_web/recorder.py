@@ -1,16 +1,19 @@
 """The recording resource: one episode at a time of the running robot and its open cameras, and the sessions and
 episodes on disk.
 
-A start runs on a worker of its own, since opening an episode starts the recorder's threads and a route returns at
-once; a stop is waited on, since finishing the file joins them and the stop's reply is what the episode counted.
+A start makes its session at once, so a name no session can have is refused to whoever asked, and opens the episode on a
+worker of its own, since that starts the recorder's threads and a route returns at once; a stop is waited on, since
+finishing the file joins them and the stop's reply is what the episode counted, and waits for a start under way first.
 """
 
 import contextlib
 import dataclasses
+import errno
 import json
 import logging
 import os
 import shutil
+import struct
 import threading
 import time
 from collections.abc import Collection, Iterable, Mapping, Sequence
@@ -60,15 +63,21 @@ STOP_FREE_BYTES = 1_000_000_000
 # How often the disk under an episode being recorded is looked at: nothing says when it fills, and every camera at once
 # writes some megabytes a second.
 DISK_CHECK_S = 2.0
+# How long a stop waits for a start or another stop under way, which opening the cameras can take seconds of.
+STOP_WAIT_S = 30.0
 
 
 class Recording:
-    """The episode being recorded, or none. One lock covers a start and a stop, so two at once are refused as busy."""
+    """The episode being recorded, or none. One lock covers a start and a stop: a start while another or a stop holds it
+    is refused as busy, and a stop waits its turn."""
 
     def __init__(self, hub: Hub, cameras: Cameras) -> None:
         self._hub = hub
         self._cameras = cameras
         self._lock = threading.Lock()
+        # Held while the stats are read and while a stop frees the recorder they are read from, so a read never makes
+        # a stop busy.
+        self._stats_lock = threading.Lock()
         self.recorder: anvil.recorder.Recorder | None = None
         self.session: anvil.recorder.Session | None = None
         self.started_at: datetime | None = None
@@ -98,26 +107,33 @@ class Recording:
         recorder = self.recorder
         return recorder.path if recorder is not None and recorder.recording() else None
 
-    def finished(self, path: Path) -> Path:
-        """`path`, refused while it is the episode being recorded, which is not a finished file until it stops."""
+    def not_recording(self, path: Path) -> Path:
+        """`path`, refused while it is the episode being recorded."""
         if path == self.path:
             message = f"{episode_named(path=path)} is being recorded; stop the recording first"
             raise ApiError(status_code=409, code="already_recording", message=message)
         return path
+
+    def finished(self, path: Path) -> Path:
+        """`path`, refused while it is the episode being recorded, which is not a finished file until it stops, and when
+        its recording was cut off."""
+        return readable(path=self.not_recording(path=path))
 
     def start(  # noqa: PLR0913, PLR0917  each is a separate thing an episode is made of
         self,
         workcell: anvil.workcell.WorkcellConfig,
         runtime: anvil.control.Runtime,
         root: Path,
-        name: str,
+        name: str | None,
         task: str | None,
         operator: str | None,
         drivers: Sequence[tuple[str, Mapping[str, str]]],
         readiness: anvil.hw.Report | None,
-    ) -> None:
-        """Starts the next episode of the session `name` under `root`, on a worker; refused while the disk under it is
-        nearly full, since the episode would stop being written part way, and the box with it."""
+    ) -> anvil.recorder.Session:
+        """Starts the next episode of the session `name` under `root`, else of the pinned one, else of a new one, which
+        is pinned so the next episode follows it, on a worker; its session, made at once. Refused while the disk under
+        it is nearly full, since the episode would stop being written part way, and the box with it, and for a name no
+        session can have."""
         free_bytes = shutil.disk_usage(_existing(path=root)).free
         if free_bytes < MIN_FREE_BYTES:
             message = (
@@ -129,42 +145,62 @@ class Recording:
         self._take()
         if self.recording:
             self._lock.release()
-            message = f"{episode_named(path=self.recorder.path)} is being recorded; stop it first"
+            message = (
+                f"{episode_named(path=self.recorder.path)} is being recorded; stop it with DELETE /recording first"
+            )
             raise ApiError(status_code=409, code="already_recording", message=message)
-        self.starting, self.error = True, None
+        try:
+            # Read holding the lock, which a rename or a delete of the pinned session holds as it repins it.
+            if name is None:
+                name = config.load_preferences().pinned_session
+            session = anvil.recorder.Session(root=root, name=name, task=task, operator=operator)
+            if name is None:
+                self.pin(name=session.name)
+        except BaseException:
+            self._lock.release()
+            raise
+        self.starting, self.error, self.session = True, None, session
         threading.Thread(
             target=self._start,
             kwargs={
                 "workcell": workcell,
                 "runtime": runtime,
                 "root": root,
-                "name": name,
-                "task": task,
-                "operator": operator,
+                "session": session,
                 "drivers": drivers,
                 "readiness": readiness,
             },
             name="recording",
             daemon=True,
         ).start()
+        return session
+
+    def pin(self, name: str) -> None:
+        """Has a recording that names no session go into the session `name` from now on, the headset's included."""
+        config.update_preferences(change=lambda preferences: preferences.model_copy(update={"pinned_session": name}))
+        self._hub.event(kind="recording", message=f"recording goes into {name}")
 
     def stop(
         self, discard: bool, outcome: anvil.recorder.Outcome = anvil.recorder.Outcome.UNLABELED, note: str | None = None
     ) -> anvil.recorder.RecorderStats:
         """Finishes the episode with how it went, `outcome` and the `note` saying why, and hands back what it counted;
-        `discard` deletes its file and layout after."""
-        self._take()
+        `discard` deletes its file and layout after. One asked for while a start is under way stops what it started."""
+        if not self._lock.acquire(timeout=STOP_WAIT_S):
+            message = f"a recording has been starting or stopping for {STOP_WAIT_S:.0f} s; try again"
+            raise ApiError(status_code=409, code="busy", message=message)
         try:
             recorder = self.recorder
             if recorder is None or not recorder.recording():
                 raise ApiError(status_code=409, code="not_recording", message="nothing is being recorded")
             path = recorder.path
             try:
-                stats = recorder.stop(outcome=outcome, note=note)
+                with self._stats_lock:
+                    stats = recorder.stop(outcome=outcome, note=note)
             finally:
                 # Stopped either way: one that fails, its episode having stopped being written, is over too.
                 self._stopped.set()
-                self.recorder = self.session = self.started_at = self._started_s = None
+                with self._stats_lock:
+                    self.recorder = self.session = self.started_at = self._started_s = None
                 config.RECORDING_MARKER_PATH.unlink(missing_ok=True)
                 self._cameras.release_episode()
             if discard and path is not None:
@@ -205,39 +241,32 @@ class Recording:
 
     def _counted(self) -> tuple[dict[str, Any], str | None]:
         """What the episode being recorded has counted so far, and why it stopped being written once it has; nothing
-        while none is, or while a start or a stop holds the lock, since a stop frees the recorder this would read."""
-        if not self._lock.acquire(blocking=False):
-            return {}, None
-        try:
+        while none is."""
+        with self._stats_lock:
             recorder = self.recorder
             if recorder is None or not recorder.recording():
                 return {}, None
             return dataclasses.asdict(recorder.stats()), recorder.failed()
-        finally:
-            self._lock.release()
 
     def _start(  # noqa: PLR0913, PLR0917  as start
         self,
         workcell: anvil.workcell.WorkcellConfig,
         runtime: anvil.control.Runtime,
         root: Path,
-        name: str,
-        task: str | None,
-        operator: str | None,
+        session: anvil.recorder.Session,
         drivers: Sequence[tuple[str, Mapping[str, str]]],
         readiness: anvil.hw.Report | None,
     ) -> None:
         try:
             # Held open for the episode, which opens them with no page watching.
-            cameras = self._cameras.hold_for_episode()
-            session = anvil.recorder.Session(root=root, name=name, task=task, operator=operator)
+            cameras, unopened = self._cameras.hold_for_episode()
             recorder = anvil.recorder.Recorder(workcell=workcell, runtime=runtime, cameras=cameras, readiness=readiness)
             recorder.start(session=session)
             # Who drives the arms as the episode opens, each an event of its kind; a driver or a policy attached or
             # detached after, or a switch between the two, says so itself.
             for kind, fields in drivers:
                 recorder.event(source=SOURCE, kind=kind, fields=fields)
-            self.session, self.started_at, self.error = session, datetime.now(tz=UTC), None
+            self.started_at = datetime.now(tz=UTC)
             self._started_s = time.monotonic()
             config.RECORDING_MARKER_PATH.write_text(str(recorder.path))
             self._stopped = threading.Event()
@@ -247,6 +276,9 @@ class Recording:
                 target=self._watch_disk, kwargs={"root": root, "stopped": self._stopped}, name="disk", daemon=True
             ).start()
             self._hub.event(kind="recording", message=f"recording {recorder.path}")
+            for camera, reason in unopened.items():
+                missing = f"the episode is recorded without the {camera} camera, which did not open: {reason}"
+                self._hub.event(kind="recording", message=missing)
         except Exception as error:
             self._cameras.release_episode()
             # What `anvil` raises is a refusal, not a bug, so it goes without a traceback or a report.
@@ -254,7 +286,7 @@ class Recording:
                 logger.warning("the recording did not start: %s", error)
             else:
                 logger.exception("the recording did not start")
-            self.error = f"the recording did not start: {error}"
+            self.session, self.error = None, f"the recording did not start: {error}"
             self._hub.event(kind="recording", message=f"the recording did not start: {error}")
         finally:
             self.starting = False
@@ -273,11 +305,11 @@ class Recording:
             )
             try:
                 self.stop(discard=False, note=message)
-            except ApiError as error:
-                # Busy is a start still finishing or a stop under way: look again, and a stop ends the wait.
-                if error.body.code == "busy":
-                    continue
+            except ApiError:
+                # Another stop got there first.
                 return
+            except anvil.Error as error:
+                message = f"{message}; the episode was cut short: {error}"
             self.error = message
             self._hub.event(kind="recording", message=message)
             return
@@ -299,8 +331,8 @@ class Recording:
         return discarded
 
     def rename_session(self, root: Path, name: str, new_name: str) -> None:
-        """Renames the session `name` under `root` to `new_name`; refused while an episode is being recorded into it,
-        whose file would move under the recorder."""
+        """Renames the session `name` under `root` to `new_name`, one pinned staying pinned under it; refused while an
+        episode is being recorded into it, whose file would move under the recorder."""
         self._take()
         try:
             self._refuse_recording_into(name=name, doing="renaming it")
@@ -308,19 +340,26 @@ class Recording:
             session.rename(name=new_name)
             if self.last is not None and self.last.parent == root / name:
                 self.last = session.path / self.last.name
+            # Before the lock goes, so a start that names no session never finds the pin on a session gone.
+            config.update_preferences(
+                change=lambda preferences: _repinned(preferences=preferences, name=name, new_name=new_name)
+            )
         finally:
             self._lock.release()
         self._hub.event(kind="recording", message=f"the session {name} was renamed {new_name}")
 
     def remove_session(self, root: Path, name: str) -> None:
-        """Deletes the session `name` under `root` and every episode in it; refused while one is being recorded into
-        it."""
+        """Deletes the session `name` under `root` and every episode in it, unpinning one pinned, so a recording that
+        names no session goes into a new one; refused while one is being recorded into it."""
         self._take()
         try:
             self._refuse_recording_into(name=name, doing="deleting it")
             session_named(root=root, name=name).remove()
             if self.last is not None and self.last.parent == root / name:
                 self.last = None
+            config.update_preferences(
+                change=lambda preferences: _repinned(preferences=preferences, name=name, new_name=None)
+            )
         finally:
             self._lock.release()
         self._hub.event(kind="recording", message=f"the session {name} and its episodes were deleted")
@@ -355,9 +394,10 @@ class Recording:
         """Every channel declared, by topic."""
         return [self._channels[topic] for topic in sorted(self._channels)]
 
-    def log(self, topic: str, message: bytes, t_ns: int) -> None:
+    def log(self, topic: str, message: bytes, t_ns: int | None = None) -> None:
         """Writes `message` on `topic`, a channel `declare` declared, at `t_ns`, into the episode being recorded, if one
-        is; refused for a topic never declared, recording or not."""
+        is; refused for a topic never declared, recording or not. `None` stamps it now, once the episode it goes into
+        is known, so it is never stamped before that one began."""
         channel = self._channels.get(topic)
         if channel is None:
             message = f"{topic} is not declared; PUT /api/v1/recording/channels with its channel first"
@@ -370,12 +410,20 @@ class Recording:
             if self._declared.get(topic) is not channel:
                 recorder.declare(channel=channel)
                 self._declared[topic] = channel
-            recorder.log(topic=topic, message=message, t_ns=t_ns)
+            recorder.log(topic=topic, message=message, t_ns=time.monotonic_ns() if t_ns is None else t_ns)
 
     def _take(self) -> None:
         if not self._lock.acquire(blocking=False):
             message = "a recording is starting or stopping; wait for it to finish"
             raise ApiError(status_code=409, code="busy", message=message)
+
+
+def _repinned(preferences: config.Preferences, name: str, new_name: str | None) -> config.Preferences:
+    """`preferences` with the pin moved from the session `name` to `new_name`, `None` unpinning it; as they are when
+    another session is pinned."""
+    if preferences.pinned_session != name:
+        return preferences
+    return preferences.model_copy(update={"pinned_session": new_name})
 
 
 def disk(root: Path) -> Disk:
@@ -512,7 +560,7 @@ def _read_summary(path: Path) -> _Summary:
             summary = reader.get_summary()
             records = list(reader.iter_metadata())
             metadata = {record.name: record.metadata for record in records}
-    except (McapError, OSError):
+    except (McapError, OSError, struct.error):
         return _Summary(
             recorded_at=None,
             duration_s=None,
@@ -558,6 +606,36 @@ def _read_summary(path: Path) -> _Summary:
     )
 
 
+def is_finished(path: Path) -> bool:
+    """Whether the episode at `path` reads to its end: one cut off by a crash or a power cut, or still being recorded,
+    has no summary."""
+    return _summary(path=path, mtime_ns=path.stat().st_mtime_ns).finished
+
+
+def readable(path: Path) -> Path:
+    """`path`, refused when its recording was cut off, which only deleting it or downloading it whole takes."""
+    if not is_finished(path=path):
+        message = (
+            f"{episode_named(path=path)} does not read to its end: its recording was cut off, by a crash or a power "
+            "cut; download it in an archive, GET /episodes/archive, to recover what it holds, or delete it"
+        )
+        raise ApiError(status_code=422, code="unfinished", message=message)
+    return path
+
+
+def compressible(path: Path) -> Path:
+    """`path`, refused when it holds no camera's JPEGs, compressed already or recording none, which a compression would
+    only fail on."""
+    read = _summary(path=path, mtime_ns=path.stat().st_mtime_ns)
+    if read.compressed:
+        message = f"{episode_named(path=path)} is compressed already"
+        raise ApiError(status_code=409, code="already_compressed", message=message)
+    if not read.jpegs:
+        message = f"{episode_named(path=path)} recorded no camera, so there is nothing to compress"
+        raise ApiError(status_code=422, code="nothing_to_compress", message=message)
+    return path
+
+
 def recorded_cameras(topics: Iterable[str]) -> list[str]:
     """The cameras an episode recorded, by name, from its channels' topics."""
     return sorted(
@@ -575,9 +653,16 @@ def episode_named(path: Path) -> str:
 def episode_path(root: Path, session: str, index: int) -> Path:
     """The file of episode `index` of `session` under `root`, refused unless it is one there."""
     path = root / session / f"{index:04d}.mcap"
-    if path.parent.parent != root or session in {".", ".."} or not path.is_file():
+    try:
+        found = path.parent.parent == root and session not in {".", ".."} and path.is_file()
+    except OSError as error:
+        # A name longer than the filesystem allows names no episode.
+        if error.errno != errno.ENAMETOOLONG:
+            raise
+        found = False
+    if not found:
         message = f"no episode #{index:04d} in the session {session!r} under {root}; Data lists the ones there are"
-        raise ApiError(status_code=404, code="no_episode", message=message)
+        raise ApiError(status_code=404, code="not_found", message=message)
     return path
 
 
@@ -592,7 +677,7 @@ def picked(root: Path, sessions: Collection[str], episodes: Collection[str], rec
         session, _, index = named.rpartition("/")
         if not index.isdigit():
             message = f"{named!r} names no episode; name one as <session>/<index>, e.g. folds/3"
-            raise ApiError(status_code=422, code="no_episode", message=message)
+            raise ApiError(status_code=422, code="refused", message=message)
         path = episode_path(root=root, session=session, index=int(index))
         if path == recording:
             message = f"episode #{path.stem} of {session} is being recorded; download it once it stops"
@@ -624,5 +709,5 @@ def session_named(root: Path, name: str) -> anvil.recorder.Session:
     known = [summary.name for summary in list_sessions(root=root)]
     if name not in known:
         message = f"no session {name!r} under {root}; the sessions are {', '.join(known) or 'none yet'}"
-        raise ApiError(status_code=404, code="no_session", message=message)
+        raise ApiError(status_code=404, code="not_found", message=message)
     return anvil.recorder.Session(root=root, name=name)

@@ -103,7 +103,7 @@ export function MountDialog({
           body: {
             arm,
             run: method === 'auto' ? 'auto' : 'sweep',
-            motors: ['J1'],
+            joints: ['joint_1'],
             allow_missing: false,
             version: picked?.version ?? null,
           },
@@ -115,11 +115,11 @@ export function MountDialog({
     action.run('commit', async () => {
       const arm = status?.arm ?? ''
       const after: Schemas['ZeroingStatus'] = await call(
-        client.POST('/api/v1/zeroing/commit', { body: { motor: null } })
+        client.POST('/api/v1/zeroing/commit', { body: { joint: null } })
       )
       setLast({ arm, result: after.result as Outcome[] })
       reload()
-      // Stamped only where J1 was zeroed: anything else is this arm to run again.
+      // Stamped only where joint 1 was zeroed: anything else is this arm to run again.
       if (after.stamped == null) return
       const done = [...converted, arm]
       setConverted(done)
@@ -307,6 +307,7 @@ export function MountDialog({
               <Auto
                 status={status}
                 label={armLabel(chosen.preset.wire, status.arm ?? '')}
+                wire={chosen.preset.wire}
                 busy={busy}
                 onStart={() => void post('start', () => call(client.POST('/api/v1/zeroing/start')))}
                 onHold={() => void post('hold', () => call(client.POST('/api/v1/zeroing/hold')))}

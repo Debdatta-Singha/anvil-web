@@ -1,6 +1,6 @@
 {
  "variant": "openarm/v1",
- "inputs_sha256": "48b32a9a705b99ae60db33162ee5a8a07d69d06ab1c709b9135d78c22bb234f8",
+ "inputs_sha256": "d5a1d69819b5ef89e7712c5092ed3036cdbee86fa64c4388269e77010fba925a",
  "samples": 2000000,
  "voxel_m": 0.015,
  "arms": [

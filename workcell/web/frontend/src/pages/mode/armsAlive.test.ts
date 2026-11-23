@@ -5,7 +5,8 @@ import type { ArmWire, WorkcellWire } from '@/api/workcell'
 
 import { armsAlive, lifeLine } from './armsAlive'
 
-const LEFT: ArmWire = {
+// As much of an arm as the life line reads.
+const LEFT = {
   name: 'left',
   bus: 'follower_l',
   role: 'follower',
@@ -16,8 +17,8 @@ const LEFT: ArmWire = {
     joints: [1, 2, 3, 4, 5, 6].map((n) => ({ name: `joint_${n}`, motor: `J${n}` })),
     gripper: { joint: { name: 'gripper', motor: 'J8' } },
   },
-}
-const WIRE: WorkcellWire = { robot: { arms: [LEFT] }, cameras: [] }
+} as unknown as ArmWire
+const WIRE = { robot: { arms: [LEFT] }, cameras: [] } as unknown as WorkcellWire
 
 function finding(severity: string, joint: string | null): Schemas['Finding'] {
   const holds_up = severity === 'fail'
@@ -36,14 +37,14 @@ describe('armsAlive', () => {
   })
 
   it('takes a bus that answered nothing, and asked no joint, as every motor silent', () => {
-    const [life] = armsAlive(WIRE, [finding('missing', null)])
+    const [life] = armsAlive(WIRE, [finding('fail', null)])
     expect(life?.silent).toHaveLength(7)
     expect(life && lifeLine(WIRE, life)).toMatch(/^Left arm: no motors answered on can0/)
   })
 
   it('says why an arm is on no port, in the check’s words, and never names the bus it declares', () => {
     const why = 'can1 is flashed as a follower; if that is this arm, set its port by hand'
-    const [life] = armsAlive(WIRE, [{ ...finding('missing', null), interface: null, detail: why }])
+    const [life] = armsAlive(WIRE, [{ ...finding('fail', null), interface: null, detail: why }])
     expect(life?.silent).toHaveLength(7)
     expect(life && lifeLine(WIRE, life)).toBe(`Left arm is not on a CAN interface: ${why}.`)
   })

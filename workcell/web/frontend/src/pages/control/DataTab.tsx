@@ -1,4 +1,4 @@
-import { Download, Eye, Maximize2, Search } from 'lucide-react'
+import { Download, Maximize2, Search } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 
@@ -15,8 +15,7 @@ import {
 import traceUrl from '@/assets/animations/openyam-trace-3d.json?url'
 import { Animation } from '@/components/Animation'
 import { ErrorNote } from '@/components/ErrorNote'
-import { Button, buttonVariants } from '@/components/ui/Button'
-import { Dialog } from '@/components/ui/Dialog'
+import { buttonVariants } from '@/components/ui/Button'
 import { Select } from '@/components/ui/Select'
 import { FullscreenToggle } from '@/components/Fullscreen'
 import { cn } from '@/lib/utils'
@@ -31,7 +30,6 @@ import { EpisodeSummary } from './EpisodeSummary'
 import { ExportLeRobot } from './ExportLeRobot'
 import type { Glance } from './glance'
 import { inspectPath } from './inspection'
-import { Peek } from './Peek'
 import { OwnData } from './OwnData'
 import { DeleteSession, RenameSession } from './SessionActions'
 import { whenText } from './time'
@@ -55,25 +53,17 @@ const OUTCOME_FILTERS: { value: OutcomeFilter; label: string }[] = [
 
 /**
  * Data: every session on the box, renamed or deleted from its header, and the chosen one's episodes, newest first or as
- * sorted and filtered, each with what its file holds, where its camera video stands, how it went, and its Peek,
- * Inspect, Download, Compress and Delete; whether auto-compress is on; a Download, and with its experimental feature on
- * an export to LeRobot, of any pick of sessions and episodes; and how a program logs its own data into every episode.
- * The session is in the address, the pinned one when it names none.
+ * sorted and filtered, each with what its file holds, where its camera video stands, how it went, and its Inspect,
+ * Download, Compress and Delete; whether auto-compress is on; a Download, and with its experimental feature on an
+ * export to LeRobot, of any pick of sessions and episodes; and how a program logs its own data into every episode. The
+ * session is in the address, the pinned one when it names none.
  */
 export function DataTab({ glance }: { glance: Glance }) {
   const { sessions, recording } = glance
   const [params, setParams] = useSearchParams()
-  const [chosenEpisode, setPeeked] = useState<Schemas['Episode'] | null>(null)
   const [sort, setSort] = useState<EpisodeSort>('newest')
   const [outcome, setOutcome] = useState<OutcomeFilter>('all')
   const [text, setText] = useState('')
-  // As the list last read it, so a relabel made in Peek shows there.
-  const peeked =
-    chosenEpisode &&
-    (sessions.episodes.find(
-      (episode) => episode.session === chosenEpisode.session && episode.index === chosenEpisode.index
-    ) ??
-      chosenEpisode)
   const preferences = useLoaded(loadPreferences)
   const disk = useLoaded(loadDisk)
   const reloadDisk = disk.reload
@@ -201,12 +191,7 @@ export function DataTab({ glance }: { glance: Glance }) {
             </li>
           )}
           {episodes.map((episode) => (
-            <EpisodeItem
-              key={episode.index}
-              episode={episode}
-              onPeek={() => setPeeked(episode)}
-              onChanged={sessions.reload}
-            />
+            <EpisodeItem key={episode.index} episode={episode} onChanged={sessions.reload} />
           ))}
           {chosen && saved.length > 0 && episodes.length === 0 && (
             <li className="flex flex-1 items-center justify-center text-sm text-muted">
@@ -222,17 +207,6 @@ export function DataTab({ glance }: { glance: Glance }) {
           )}
         </ul>
       </div>
-      <Dialog open={peeked !== null} onOpenChange={(next) => !next && setPeeked(null)}>
-        {peeked !== null && (
-          <Peek
-            episode={peeked}
-            episodes={episodes}
-            saved={glance.saved}
-            onStep={setPeeked}
-            onChanged={sessions.reload}
-          />
-        )}
-      </Dialog>
     </section>
   )
 }
@@ -279,15 +253,7 @@ function Said({ label, value }: { label: string; value: string | null }) {
 }
 
 /** One saved episode: the summary every list shows, what its file holds, and what can be done with it. */
-function EpisodeItem({
-  episode,
-  onPeek,
-  onChanged,
-}: {
-  episode: Schemas['Episode']
-  onPeek: () => void
-  onChanged: () => void
-}) {
+function EpisodeItem({ episode, onChanged }: { episode: Schemas['Episode']; onChanged: () => void }) {
   const label = episodeLabel(episode.index)
   // A file cut off before its summary says no recording time; when it was last written is the nearest there is.
   const recordedAt = whenText(episode.recorded_at ?? episode.modified_at)
@@ -320,20 +286,14 @@ function EpisodeItem({
       </div>
       <div className="flex flex-wrap items-center gap-1.5">
         {episode.finished && (
-          <>
-            <Link
-              to={inspectPath(episode)}
-              aria-label={`Inspect episode ${label}`}
-              className={buttonVariants({ variant: 'dark', size: 'sm' })}
-            >
-              <Maximize2 className="size-4" />
-              Inspect
-            </Link>
-            <Button size="sm" aria-label={`Peek at episode ${label}`} onClick={onPeek}>
-              <Eye className="size-4" />
-              Peek
-            </Button>
-          </>
+          <Link
+            to={inspectPath(episode)}
+            aria-label={`Inspect episode ${label}`}
+            className={buttonVariants({ variant: 'dark', size: 'sm' })}
+          >
+            <Maximize2 className="size-4" />
+            Inspect
+          </Link>
         )}
         <a
           href={episodeMcapPath(episode.session, episode.index)}

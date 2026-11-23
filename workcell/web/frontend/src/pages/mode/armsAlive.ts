@@ -1,5 +1,5 @@
 import type { Schemas } from '@/api/client'
-import type { WorkcellWire } from '@/api/workcell'
+import { drivenGripperOf, type WorkcellWire } from '@/api/workcell'
 import { armLabel } from '@/pages/robot-info/data'
 
 type Finding = Schemas['Finding']
@@ -23,26 +23,23 @@ export interface ArmLife {
 }
 
 /** Each arm of `wire` by its findings in `findings`: a joint is silent where its own finding is `missing`, and every
- * one is where the arm's bus answered nothing and no joint was asked. */
+ * one is where no joint was asked and the arm's own finding is `missing` or, for an arm none of whose motors answered,
+ * `fail`. */
 export function armsAlive(wire: WorkcellWire, findings: Finding[]): ArmLife[] {
   return wire.robot.arms.map((arm) => {
-    const description = arm.description as {
-      joints: { name: string; motor: string }[]
-      gripper?: { joint?: { name: string; motor: string } }
-    }
+    const gripper = drivenGripperOf(arm)
     const motors = [
-      ...description.joints.map((joint) => ({ joint: joint.name, motor: joint.motor, gripper: false })),
-      ...(description.gripper?.joint
-        ? [{ joint: description.gripper.joint.name, motor: description.gripper.joint.motor, gripper: true }]
-        : []),
+      ...arm.description.joints.map((joint) => ({ joint: joint.name, motor: joint.motor, gripper: false })),
+      ...(gripper ? [{ joint: gripper.joint.name, motor: gripper.joint.motor, gripper: true }] : []),
     ]
     const mine = findings.filter((finding) => finding.arm === arm.name)
     const asked = mine.some((finding) => finding.joint !== null)
     // An arm on no port has one finding, about no port, saying why.
-    const unplaced =
-      mine.find((finding) => finding.joint === null && finding.interface === null && finding.severity === 'missing')
-        ?.detail ?? null
-    const busSilent = mine.some((finding) => finding.joint === null && finding.severity === 'missing')
+    const armWide = mine.filter(
+      (finding) => finding.joint === null && (finding.severity === 'missing' || finding.severity === 'fail')
+    )
+    const unplaced = armWide.find((finding) => finding.interface === null)?.detail ?? null
+    const busSilent = armWide.length > 0
     const silent = asked
       ? motors
           .filter(({ joint }) => mine.some((finding) => finding.joint === joint && finding.severity === 'missing'))

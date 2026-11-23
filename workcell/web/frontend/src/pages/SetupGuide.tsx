@@ -99,14 +99,15 @@ export function SetupGuide() {
     )
   }, [readNetwork, loadSaved])
 
-  // Done is what the box can see for itself, online, a workcell saved, the checks passed, or the operator finishing
-  // the step; Ready is where the guide ends, never a step to do.
+  // Done is what the box can see for itself, a workcell saved, the checks passed, or the operator finishing the step:
+  // being online finishes nothing, so the guide opens on Internet until the operator has been through it. Ready is
+  // where the guide ends, never a step to do.
   const online = network?.internet === true
   const finished = completed ?? []
   // The checks as this visit ran them, else as a run before left them; none ran on a workcell not saved.
   const checksNow: ChecksOutcome = saved ? (checks ?? (finished.includes('checks') ? 'passed' : null)) : null
   const done: Record<StepId, boolean> = {
-    internet: online || finished.includes('internet'),
+    internet: finished.includes('internet'),
     system: (saved !== null && saved !== undefined) || finished.includes('system'),
     mechanical: finished.includes('mechanical'),
     checks: checksNow !== null,
@@ -115,7 +116,7 @@ export function SetupGuide() {
   }
   /** The first step after the one at `from` still to do, else Ready. */
   const nextToDo = (from: number): StepId => STEPS.slice(from + 1).find((id) => !done[id]) ?? 'ready'
-  const settled = completed !== undefined && saved !== undefined && (network !== undefined || networkError !== null)
+  const settled = completed !== undefined && saved !== undefined
   if (step === null && settled) setStep(nextToDo(-1))
 
   const go = (next: StepId) => setStep(next)

@@ -9,7 +9,9 @@ A compressed episode's camera is H.264, a frame of which is decoded by ffmpeg fr
 """
 
 import json
+import math
 import re
+import struct
 import subprocess
 from functools import lru_cache
 from pathlib import Path
@@ -41,11 +43,11 @@ def inspect(path: Path) -> EpisodeInspection:
     """The episode at `path`, read once per version of the file."""
     try:
         return _inspect(path=path, mtime_ns=path.stat().st_mtime_ns)
-    except McapError as error:
+    except (McapError, struct.error) as error:
         raise _unfinished(path=path, error=error) from error
 
 
-def _unfinished(path: Path, error: McapError) -> ApiError:
+def _unfinished(path: Path, error: McapError | struct.error) -> ApiError:
     message = f"{path} does not read to its end ({error}): its recording was cut off, by a crash or a power cut"
     return ApiError(status_code=422, code="unfinished", message=message)
 
@@ -70,7 +72,7 @@ def _inspect(path: Path, mtime_ns: int) -> EpisodeInspection:  # noqa: ARG001  t
                 q_rad.append(list(decoded.q))
             elif decoded.source == SOURCE and decoded.kind == "driving":
                 driving.append((message.log_time, {field.key: field.value for field in decoded.fields}.get("by", "")))
-    step = max(1, len(t_ns) // INSPECT_SAMPLES)
+    step = max(1, math.ceil(len(t_ns) / INSPECT_SAMPLES))
     first_ns = t_ns[0] if t_ns else 0
     duration_s = (t_ns[-1] - first_ns) / 1e9 if t_ns else 0.0
     return EpisodeInspection(
@@ -105,9 +107,12 @@ def _interventions(driving: list[tuple[int, str]], first_ns: int, duration_s: fl
 def first_tick_ns(path: Path) -> int | None:
     """The log time of the episode's first `/robot/state` sample, which an annotation's `t_s` counts from; `None` for
     one that recorded no tick."""
-    with path.open("rb") as stream:
-        for _schema, _channel, message in make_reader(stream).iter_messages(topics=[STATE_TOPIC]):
-            return message.log_time
+    try:
+        with path.open("rb") as stream:
+            for _schema, _channel, message in make_reader(stream).iter_messages(topics=[STATE_TOPIC]):
+                return message.log_time
+    except (McapError, struct.error) as error:
+        raise _unfinished(path=path, error=error) from error
     return None
 
 
@@ -128,7 +133,7 @@ def frame(path: Path, camera: str, t_s: float) -> bytes:
     compressed; refused for a camera the episode did not record."""
     try:
         return _frame(path=path, camera=camera, t_s=t_s)
-    except McapError as error:
+    except (McapError, struct.error) as error:
         raise _unfinished(path=path, error=error) from error
 
 
@@ -139,7 +144,7 @@ def _frame(path: Path, camera: str, t_s: float) -> bytes:
         first = next(reader.iter_decoded_messages(topics=[topic]), None)
         if first is None:
             message = f"episode #{path.stem} recorded no {camera} camera; Inspect's cameras are the ones it recorded"
-            raise ApiError(status_code=404, code="no_camera", message=message)
+            raise ApiError(status_code=404, code="not_found", message=message)
         start_ns = first[2].log_time + max(0, round(t_s * 1e9))
         found = next(reader.iter_decoded_messages(topics=[topic], start_time=start_ns), None)
         if found is None:
@@ -171,8 +176,8 @@ def _decoded(units: list[bytes]) -> bytes:
     decoded = subprocess.run(command, input=b"".join(units), capture_output=True, check=False)  # noqa: S603
     if decoded.returncode == NICE_NOT_FOUND:
         message = (
-            "the episode is compressed, and ffmpeg is not on PATH to decode it: Settings › Compression sets it up, as"
-            " does `anvil-robotics setup-ffmpeg`"
+            "the episode is compressed, and ffmpeg is not on PATH to decode it: POST /system/setup/ffmpeg "
+            "(Settings › Compression) sets it up, as does `anvil-robotics setup-ffmpeg`"
         )
         raise ApiError(status_code=503, code="no_ffmpeg", message=message)
     if decoded.returncode != 0 or not decoded.stdout:

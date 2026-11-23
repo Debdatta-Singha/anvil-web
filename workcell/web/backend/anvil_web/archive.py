@@ -35,9 +35,14 @@ def files(episodes: Collection[Path]) -> list[Path]:
 
 
 def stream(root: Path, paths: list[Path]) -> Iterator[bytes]:
-    """The tar of `paths`, each named by where it is under `root`, a chunk at a time."""
+    """The tar of `paths`, each named by where it is under `root`, a chunk at a time, leaving out one deleted before its
+    turn."""
     for path in paths:
-        with path.open("rb") as file:
+        try:
+            file = path.open("rb")
+        except FileNotFoundError:
+            continue
+        with file:
             info = tarfile.TarInfo(name=path.relative_to(root).as_posix())
             stat = os.fstat(file.fileno())
             info.size, info.mtime, info.mode = stat.st_size, int(stat.st_mtime), 0o644

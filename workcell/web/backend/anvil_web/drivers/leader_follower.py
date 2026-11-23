@@ -10,11 +10,10 @@ from typing import Any
 
 import anvil.control
 import anvil.workcell
-from pydantic import BaseModel
 
 from anvil_web import config
 from anvil_web.headset import Headset
-from anvil_web.models import ApiError, ForceFeedback, RobotStatus
+from anvil_web.models import RequestBody, RobotStatus
 from anvil_web.recorder import Recording
 
 NAME = "leader_follower"
@@ -24,7 +23,7 @@ CONTROLLER = anvil.control.LeaderFollowerController
 logger = logging.getLogger(__name__)
 
 
-class Options(BaseModel, extra="forbid"):
+class Options(RequestBody):
     """Nothing to choose: the follower gains are each arm's description's."""
 
 
@@ -67,21 +66,20 @@ def keep(patch: dict[str, Any]) -> None:
     config.update_preferences(change=kept)
 
 
-def kept(patch: dict[str, Any] | None = None) -> ForceFeedback:
-    """The force feedback the next robot with leaders comes up with: the controller's own, what an operator set laid
-    over it, and `patch`, a merge-patch, over that, a field it sets to null back at the controller's. Refused, naming
-    why, where the controller would refuse it."""
+def kept(patch: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The force feedback the next robot with leaders comes up with, as the controller's `ForceFeedback` JSON: the
+    controller's own, what an operator set laid over it, and `patch`, a merge-patch, over that, a field it sets to null
+    back at the controller's. Refused, naming why, for a field `patch` has that it does not, or a value the controller
+    refuses."""
     default = anvil.control.ForceFeedback()
     shipped = {"enabled": default.enabled, "stiffness_share": default.stiffness_share}
-    merged = {**shipped, **(config.load_preferences().force_feedback or {}), **(patch or {})}
-    try:
-        feedback = ForceFeedback.model_validate(
-            {name: shipped[name] if value is None else value for name, value in merged.items()}
-        )
-        anvil.control.ForceFeedback(enabled=feedback.enabled, stiffness_share=feedback.stiffness_share).validate()
-    except ValueError as error:
-        raise ApiError(status_code=422, code="refused", message=str(error)) from error
-    return feedback
+    # What was kept is read as a saved file is, a field a newer release kept passed over; only `patch` is refused one.
+    saved = {name: value for name, value in (config.load_preferences().force_feedback or {}).items() if name in shipped}
+    merged = {**shipped, **saved, **(patch or {})}
+    resolved = {name: shipped.get(name) if value is None else value for name, value in merged.items()}
+    feedback = anvil.control.ForceFeedback.from_json(wire=json.dumps(resolved))
+    feedback.validate()
+    return {"enabled": feedback.enabled, "stiffness_share": feedback.stiffness_share}
 
 
 class LeaderFollower:
@@ -99,7 +97,7 @@ class LeaderFollower:
         runtime.activate(controller=self._controller)
 
     def detach(self) -> None:
-        self._runtime.activate(controller=self._runtime.controller(kind=anvil.control.JointController))
+        """Nothing to stop: the loop runs `leader_follower` itself, until the robot hands the arms on."""
 
     def pause(self) -> None:
         """Nothing to stop: a motion takes the loop off `leader_follower` itself."""

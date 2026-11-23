@@ -174,7 +174,7 @@ class Gloves:
         try:
             teleop.set_mode(side=side, mode=mode)
         except anvil.InvalidArgumentError as error:
-            raise ApiError(status_code=409, code="refused", message=str(error)) from error
+            raise ApiError(status_code=409, code="gloves_not_ready", message=str(error)) from error
         with self._lock:
             self._hands[side].mode = mode
 
@@ -182,7 +182,9 @@ class Gloves:
         """Starts pairing a glove into `side`'s slot, on a thread; `status` follows it."""
         teleop = self._idle_teleop()
         if any(slot.side == side and slot.glove is not None for slot in teleop.slots()):
-            raise ApiError(status_code=409, code="refused", message=f"the {side} slot has a glove; unpair first")
+            raise ApiError(
+                status_code=409, code="gloves_not_ready", message=f"the {side} slot has a glove; unpair first"
+            )
         with self._lock:
             ends_at = time.monotonic() + self._procedure.pairing_s
             self._job = _Job(kind="pairing", side=side, ends_at=ends_at)
@@ -196,7 +198,7 @@ class Gloves:
         """Starts calibrating every paired glove, on a thread: each pose held in turn; `status` follows it."""
         teleop = self._idle_teleop()
         if not any(slot.glove for slot in teleop.slots()):
-            raise ApiError(status_code=409, code="refused", message="no glove is paired; pair one first")
+            raise ApiError(status_code=409, code="gloves_not_ready", message="no glove is paired; pair one first")
         with self._lock:
             self._job = _Job(kind="calibrating")
         threading.Thread(target=self._calibrate, args=(teleop,), name="gloves-calibrate", daemon=True).start()
@@ -268,7 +270,9 @@ class Gloves:
     def _idle_teleop(self) -> anvil.apps.GloveTeleop:
         with self._lock:
             if self._teleop is None:
-                raise ApiError(status_code=409, code="refused", message=self._error or "the glove receiver is not open")
+                raise ApiError(
+                    status_code=409, code="gloves_not_ready", message=self._error or "the glove receiver is not open"
+                )
             if self._job is not None and not self._job.done:
                 raise ApiError(status_code=409, code="busy", message=f"the gloves are {self._job.kind}")
             return self._teleop

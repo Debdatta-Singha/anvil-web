@@ -25,7 +25,7 @@ export function armPresetsOf(view: TuningProfiles | undefined, controller: strin
 /** Every gripper preset, the ones for a gripper the workcell carries first. */
 export function gripperPresetsOf(view: TuningProfiles | undefined): GripperPreset[] {
   const all = view?.gripper_presets ?? []
-  return [...all.filter((preset) => preset.fits), ...all.filter((preset) => !preset.fits)]
+  return [...all.filter((preset) => preset.fits !== false), ...all.filter((preset) => preset.fits === false)]
 }
 
 /** A number as a preset's line shows it: three significant figures, no trailing zeros. */
@@ -80,78 +80,54 @@ export function gripperPresetLine(preset: Pick<GripperPreset, 'kp' | 'kd' | 'ass
   return parts.join(' · ')
 }
 
-/** One chain joint's gains and gravity correction, as a controller's settings carry them (`JointGains`). */
-export interface JointGains {
-  kp: number
-  kd: number
-  gravity: { scale: number; offset_nm: number }
-}
+/** One chain joint's gains and gravity correction, as a controller's settings carry them. */
+export type JointGains = Schemas['JointGains']
 
-/** The gripper's force law (`GripAssist`). */
-export interface GripAssist {
-  max_torque_nm: number
-  stiffness_nm_per_m: number
-  opening_scale: number
-  shut_torque_nm: number
-}
+/** The gripper's force law. */
+export type GripAssist = Schemas['GripAssist']
 
-/** The gripper motor's gains and grip assist (`GripperTuning`); its width map is geometry, not tuning. */
-export interface GripperTuning {
-  kp: number
-  kd: number
-  assist: GripAssist
-  map?: unknown
-}
+/** The gripper motor's gains and grip assist; its width map is geometry, not tuning, absent in one read off the
+ * workcell. */
+export type GripperTuning = Omit<Schemas['GripperTuning'], 'map'> & { map?: Schemas['GripperMap'] }
 
-/** What the tick clamps an arm to (`JointGuards`): `null` is a guard that is off. */
-export interface JointGuards {
-  max_kp: number[] | null
-  max_kd: number[] | null
-  gain_slew_ns: number | null
-  limits: LimitGuards
-}
+/** What the tick clamps an arm to: `null` is a guard that is off. */
+export type JointGuards = Schemas['JointGuards']
 
-/** Which of the limits an arm's description states its targets are held to (`LimitGuards`). */
-export interface LimitGuards {
-  position: boolean
-}
+/** How fast a controller moves an arm's targets. */
+export type SpeedLimits = Schemas['SpeedLimits']
 
 /**
- * How fast a controller moves an arm's targets (`SpeedLimits`): each chain joint's, degrees per second, `null` up to
- * each joint's top speed, and the tool frame's, meters per second, `null` any.
+ * One arm's tuning as the page edits it: the controller's (`ArmTuning`), its guards `null` where it was read off the
+ * workcell, which the SDK derives them from, and under `ee_pose` the rest posture its IK leans toward, which the
+ * controller's settings carry beside the tuning, in `ik`: the page reads it in with `withRestPosture` and sends it back
+ * with `settingsPatch`.
  */
-export interface SpeedLimits {
-  max_dps: number[] | null
-  tcp_max_mps: number | null
-}
-
-/**
- * One arm's tuning (`ArmTuning`), chain joints only, and under `ee_pose` the rest posture its IK leans toward, which
- * the controller's settings carry beside the tuning, in `ik`: the page reads it in with `withRestPosture` and sends it
- * back with `settingsPatch`.
- */
-export interface ArmTuning {
-  joints: JointGains[]
+export type ArmTuning = Omit<Schemas['ArmTuning'], 'gripper' | 'guards'> & {
   gripper: GripperTuning | null
-  speed: SpeedLimits
   guards: JointGuards | null
   /** Each chain joint's rest posture as this arm sees it, degrees; absent for a controller that solves no IK. */
   rest_deg?: number[]
 }
 
-/** The IK parameters `ee_pose` runs an arm with (`IkParams`): of them the page edits only the rest posture. */
-export interface IkParams {
-  /** Radians, one per slot the solver has room for, the arm's chain joints first. */
-  rest_poses: number[]
-  [key: string]: unknown
+/** The IK parameters `ee_pose` runs an arm with: of them the page edits only the rest posture. */
+export type IkParams = Schemas['IkParams']
+
+/** A controller's settings as `GET /controllers/{c}/settings` gives them, its own settings type. */
+export type ControllerSettings =
+  | Schemas['JointControllerSettings']
+  | Schemas['JointTrajectoryControllerSettings']
+  | Schemas['EePoseControllerSettings']
+  | Schemas['LeaderFollowerControllerSettings']
+
+/** What Apply sends a controller: one tuning per arm, and `ee_pose`'s IK parameters. */
+export type SettingsPatch = {
+  tuning: (ArmTuning | null)[]
+  ik?: (IkParams | null)[]
 }
 
-/** A controller's settings as `GET /controllers/{c}/settings` gives them: one tuning per arm, the rest as is. */
-export interface ControllerSettings {
-  tuning: (ArmTuning | null)[]
-  /** `ee_pose`'s alone: one set of IK parameters per arm slot. */
-  ik?: (IkParams | null)[]
-  [key: string]: unknown
+/** `ee_pose`'s IK parameters per arm slot; `undefined` for a controller that solves no IK. */
+function iksOf(settings: ControllerSettings): (IkParams | null)[] | undefined {
+  return 'ik' in settings ? settings.ik : undefined
 }
 
 // Degrees as the page shows a rest posture: radians read back, rounded off the float noise of the conversion.
@@ -160,7 +136,7 @@ const restDeg = (rad: number) => Math.round(((rad * 180) / Math.PI) * 1e6) / 1e6
 /** `settings`' tuning, each arm carrying its IK rest posture in degrees where the controller solves IK. */
 export function withRestPosture(settings: ControllerSettings): (ArmTuning | null)[] {
   return settings.tuning.map((arm, armIndex) => {
-    const ik = settings.ik?.[armIndex]
+    const ik = iksOf(settings)?.[armIndex]
     if (arm === null || ik === null || ik === undefined) return arm
     return { ...arm, rest_deg: ik.rest_poses.slice(0, arm.joints.length).map(restDeg) }
   })
@@ -170,18 +146,16 @@ export function withRestPosture(settings: ControllerSettings): (ArmTuning | null
  * What Apply sends for `draft`: its tuning as the controller takes it, and where `settings` carry IK, each arm's IK
  * parameters as they are but for the rest posture `draft` states, the slots past its chain left as they were.
  */
-export function settingsPatch(
-  draft: (ArmTuning | null)[],
-  settings: ControllerSettings
-): Pick<ControllerSettings, 'tuning' | 'ik'> {
+export function settingsPatch(draft: (ArmTuning | null)[], settings: ControllerSettings): SettingsPatch {
   const tuning = draft.map((arm) => {
     if (arm === null) return null
     const sent = { ...arm }
     delete sent.rest_deg
     return sent
   })
-  if (settings.ik === undefined) return { tuning }
-  const ik = settings.ik.map((params, armIndex) => {
+  const iks = iksOf(settings)
+  if (iks === undefined) return { tuning }
+  const ik = iks.map((params, armIndex) => {
     const rest = draft[armIndex]?.rest_deg
     if (params === null || rest === undefined) return params
     const restPoses = [...params.rest_poses]
@@ -205,29 +179,21 @@ export function controllerLabel(controller: string): string {
 
 /** What the page says each controller is for, so the operator knows which one a run uses. */
 export const CONTROLLER_USES: Record<string, string> = {
-  joint: 'Holds the arms after Activate, and between motions.',
-  joint_trajectory: 'Plays the homing, rehoming and dehoming runs.',
-  ee_pose: 'Follows the end-effector pose the Quest, the keyboard or a program asks for, through IK.',
+  joint:
+    'Follows joint positions streamed to it one command at a time, as a policy sends them many times a second, and ' +
+    'holds the arms where they stand when nothing is sent: after Activate, and between motions.',
+  joint_trajectory:
+    'Plays a whole motion handed to it once, timed waypoints for every joint, and holds the last: the homing, rehoming ' +
+    'and dehoming runs, or a path a program planned. Joint is streamed to; this one is given the path and paces it itself.',
+  ee_pose:
+    'Follows a pose for each gripper, where it is and how it is turned, and solves the joints that reach it through IK: ' +
+    'what the Quest, Keyboard & Mouse and a program sending poses drive.',
   leader_follower: 'Follows the leader arms, joint for joint.',
 }
 
-interface DescriptionTuning {
-  joints: { name: string; gravity: { scale: number; offset_nm: number }; max_dps?: number | null }[]
-  gripper?: { kp: number; kd: number; grip_assist: GripAssist } | { external: unknown }
-  tuning?: Record<
-    string,
-    {
-      joints: { kp: number; kd: number }[]
-      max_dps: number[]
-      tcp_max_mps: number
-      /** `ee_pose`'s alone: the posture its IK leans each arm toward, degrees. */
-      ik?: { rest_pose_deg: number[] }
-    }
-  >
-}
-
-function descriptionOf(arm: ArmWire): DescriptionTuning {
-  return arm.description as unknown as DescriptionTuning
+/** Each controller's section of an arm's description's tuning, by the controller's name. */
+function sectionsOf(arm: ArmWire): Record<string, Schemas['ControllerTuningWire'] | Schemas['EePoseTuningWire']> {
+  return arm.description.tuning
 }
 
 /**
@@ -238,7 +204,7 @@ export function savedControllers(wire: WorkcellWire): string[] {
   const first = wire.robot.arms[0]
   if (first === undefined) return []
   const hasLeaders = wire.robot.arms.some((arm) => arm.role === 'leader')
-  return Object.keys(descriptionOf(first).tuning ?? {}).filter((name) => hasLeaders || name !== 'leader_follower')
+  return Object.keys(sectionsOf(first)).filter((name) => hasLeaders || name !== 'leader_follower')
 }
 
 /**
@@ -249,8 +215,8 @@ export function savedControllers(wire: WorkcellWire): string[] {
  */
 export function savedTuning(wire: WorkcellWire, controller: string): (ArmTuning | null)[] {
   return wire.robot.arms.map((arm) => {
-    const description = descriptionOf(arm)
-    const section = description.tuning?.[controller]
+    const description = arm.description
+    const section = sectionsOf(arm)[controller]
     if (section === undefined) return null
     const gripper = description.gripper
     return {
@@ -262,7 +228,7 @@ export function savedTuning(wire: WorkcellWire, controller: string): (ArmTuning 
       gripper: gripper && 'kp' in gripper ? { kp: gripper.kp, kd: gripper.kd, assist: gripper.grip_assist } : null,
       speed: { max_dps: section.max_dps, tcp_max_mps: section.tcp_max_mps },
       guards: null,
-      ...(section.ik ? { rest_deg: section.ik.rest_pose_deg.slice(0, section.joints.length) } : {}),
+      ...('ik' in section && section.ik ? { rest_deg: section.ik.rest_pose_deg.slice(0, section.joints.length) } : {}),
     }
   })
 }
@@ -276,8 +242,8 @@ export function savedWith(wire: WorkcellWire, controller: string, tuning: (ArmTu
   const next = structuredClone(wire)
   next.robot.arms.forEach((arm, index) => {
     const armTuning = tuning[index]
-    const description = descriptionOf(arm)
-    const section = description.tuning?.[controller]
+    const description = arm.description
+    const section = sectionsOf(arm)[controller]
     if (armTuning === null || armTuning === undefined || section === undefined) return
     armTuning.joints.forEach((gains, joint) => {
       const saved = section.joints[joint]
@@ -288,7 +254,7 @@ export function savedWith(wire: WorkcellWire, controller: string, tuning: (ArmTu
     if (armTuning.speed.max_dps !== null) section.max_dps = [...armTuning.speed.max_dps]
     if (armTuning.speed.tcp_max_mps !== null) section.tcp_max_mps = armTuning.speed.tcp_max_mps
     const rest = armTuning.rest_deg
-    if (rest !== undefined && section.ik) {
+    if (rest !== undefined && 'ik' in section && section.ik) {
       section.ik.rest_pose_deg = section.ik.rest_pose_deg.map((deg, joint) => rest[joint] ?? deg)
     }
     const gripper = description.gripper
@@ -303,7 +269,7 @@ export function savedWith(wire: WorkcellWire, controller: string, tuning: (ArmTu
 /** Each chain joint's name for the arm at `armIndex` of the saved workcell, `joint N` where it names none. */
 export function jointNames(wire: WorkcellWire | null | undefined, armIndex: number, count: number): string[] {
   const arm = wire?.robot.arms[armIndex]
-  const named = arm ? descriptionOf(arm).joints : []
+  const named = arm ? arm.description.joints : []
   return Array.from({ length: count }, (_, index) => named[index]?.name ?? `joint ${index + 1}`)
 }
 
@@ -317,7 +283,7 @@ export function topSpeeds(
   count: number
 ): (number | undefined)[] {
   const arm = wire?.robot.arms[armIndex]
-  const joints = arm ? descriptionOf(arm).joints : []
+  const joints = arm ? arm.description.joints : []
   return Array.from({ length: count }, (_, index) => joints[index]?.max_dps ?? undefined)
 }
 
@@ -366,6 +332,47 @@ export function withField(
     if (field.gripper === 'kp' || field.gripper === 'kd') arm.gripper[field.gripper] = value
     else arm.gripper.assist[field.gripper] = value
   }
+  return next
+}
+
+/**
+ * The tunings the page offers to start from, each a scale of the saved workcell's own: `gain` of every chain joint's kp,
+ * and its root of each kd so the damping holds, and `grip` of the grip assist's squeeze. The gripper motor's own gains
+ * are left alone. First guesses, to be tuned on the arms.
+ */
+export const STARTING_POINTS = [
+  { id: 'low', label: 'Low', about: 'Softer arms and a gentler grip', gain: 0.6, grip: 0.5 },
+  { id: 'medium', label: 'Medium', about: 'The workcell’s own tuning', gain: 1, grip: 1 },
+  { id: 'high', label: 'High', about: 'Stiffer arms and a firmer grip', gain: 1.4, grip: 1.5 },
+] as const
+export type StartingPoint = (typeof STARTING_POINTS)[number]
+
+// Three significant figures, as a gain is typed.
+const rounded = (value: number) => Number(value.toPrecision(3))
+
+/**
+ * `current` with each arm's gains and squeeze set to `point`'s scale of `workcell`'s, the saved workcell's tuning for
+ * the same controller, a gain held at the ceiling its guards give it; everything else as `current` has it.
+ */
+export function startingFrom(
+  current: (ArmTuning | null)[],
+  workcell: (ArmTuning | null)[],
+  point: StartingPoint
+): (ArmTuning | null)[] {
+  const next = structuredClone(current)
+  next.forEach((arm, armIndex) => {
+    const base = workcell[armIndex]
+    if (arm === null || base === null || base === undefined) return
+    arm.joints.forEach((gains, joint) => {
+      const saved = base.joints[joint]
+      if (saved === undefined) return
+      gains.kp = Math.min(rounded(saved.kp * point.gain), arm.guards?.max_kp?.[joint] ?? Infinity)
+      gains.kd = Math.min(rounded(saved.kd * Math.sqrt(point.gain)), arm.guards?.max_kd?.[joint] ?? Infinity)
+    })
+    if (arm.gripper !== null && base.gripper !== null) {
+      arm.gripper.assist.max_torque_nm = rounded(base.gripper.assist.max_torque_nm * point.grip)
+    }
+  })
   return next
 }
 

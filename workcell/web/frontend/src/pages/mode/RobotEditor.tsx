@@ -1,5 +1,5 @@
 import { Lock, Square } from 'lucide-react'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 
 import { call, client, type RobotStatus, type Schemas } from '@/api/client'
 import { useRobot } from '@/api/robot'
@@ -12,8 +12,8 @@ import { useRobotRun } from '@/components/robotRunContext'
 import { Button } from '@/components/ui/Button'
 
 import { ArmMap } from './ArmMap'
-import { armLinks, assignAndInfer, placedArms, savedEdits } from './armLinks'
-import { ControlOptions, RobotOptions } from './ModePicker'
+import { armLinks, assignAndInfer, confirmGuesses, placedArms, savedEdits, type Edits } from './armLinks'
+import { ControlOptions, RobotOptions, SourceOptions } from './ModePicker'
 import { ProofOfLife } from './ProofOfLife'
 import { armsAlive } from './armsAlive'
 import { pickRobot } from './robotChoice'
@@ -57,6 +57,8 @@ export interface EditorParts {
     failed: boolean
     /** A motor of an arm did not answer the fit check. */
     silent: boolean
+    /** The survey only guessed which arm is on which interface, and nobody has said yet: nothing is saved until then. */
+    unconfirmed: boolean
     pending: boolean
     /** Nothing can be saved: the robot is up, nothing is chosen yet, or a save is under way. */
     blocked: boolean
@@ -68,9 +70,10 @@ export interface EditorParts {
 }
 
 /**
- * The robot, how it is driven and whether in the sim or on the hardware, pre-selected from what the survey of the CAN
- * ports detected, each arm on the port it was found on, checked against the hardware, and saved as the workcell with the
- * control as the driver offered first and the sim or the hardware as what Activate brings it up on.
+ * The robot, how it is driven and whether in the sim or on the hardware, as saved, or with the hardware saved as the
+ * survey of the CAN ports detected, which runs once the hardware is chosen: each arm on the port it was found on,
+ * checked against the hardware, and saved as the workcell with the control as the driver offered first and the sim or the
+ * hardware as what Activate brings it up on.
  * `children` lays it out: the setup guide as a step, Settings as a card, the command center as a dialog. `onConverted`
  * is told an OpenYAM's arms were converted to the other mount, which saved the workcell.
  */
@@ -92,46 +95,41 @@ export function RobotEditor({
   children: (parts: EditorParts) => ReactNode
 }) {
   const robotDown = robot?.phase === 'down'
-  // `undefined` while the survey runs; it holds the robot down and configures every bus, but moves nothing.
+  // `undefined` until a survey answers. One holds the robot down and configures every bus, though it moves nothing, so it
+  // runs only once the hardware is chosen.
   const [probe, setProbe] = useState<Probe | undefined>(undefined)
   const [probeError, setProbeError] = useState<unknown>(null)
-  // Bumped to read the ports again, for an arm plugged in or powered since.
-  const [survey, setSurvey] = useState(0)
-  const asked = useRef(false)
+  const [surveying, setSurveying] = useState(false)
 
-  useEffect(() => {
-    if (asked.current || !robotDown) return
-    asked.current = true
-    Promise.all([call(client.GET('/api/v1/hardware')), sharedPresets()]).then(
-      ([hardware, presets]) => setProbe({ hardware, detected: detectedMode(hardware, presets, mode) }),
-      (refused: unknown) => {
-        setProbeError(refused)
-        setProbe({ hardware: null, detected: null })
-      }
-    )
-  }, [robotDown, mode, survey])
+  const read = useCallback(() => {
+    setSurveying(true)
+    Promise.all([call(client.POST('/api/v1/hardware/probe')), sharedPresets()])
+      .then(
+        ([hardware, presets]) => setProbe({ hardware, detected: detectedMode(hardware, presets, mode) }),
+        (refused: unknown) => {
+          setProbeError(refused)
+          setProbe({ hardware: null, detected: null })
+        }
+      )
+      .finally(() => setSurveying(false))
+  }, [mode])
+  /** Surveys the CAN ports once a visit; never while the robot is active, which holds them. */
+  const survey = useCallback(() => {
+    if (robotDown && !surveying && probe === undefined) read()
+  }, [robotDown, surveying, probe, read])
+  /** Reads the ports again, for an arm plugged in or powered since. */
   function reread() {
-    asked.current = false
     setProbe(undefined)
     setProbeError(null)
-    setSurvey((count) => count + 1)
+    read()
   }
-  // An active robot holds the buses, so nothing is surveyed and the saved mode stands.
-  const shown = robot === undefined ? undefined : !robotDown && probe === undefined ? null : probe
 
-  if (shown === undefined) {
+  if (robot === undefined) {
     return children({
       lead: '',
       body: (
-        <p className="flex items-center gap-2 text-muted">
-          {robot === undefined ? (
-            'Not connected to the robot’s computer: its CAN interfaces are read once it is back.'
-          ) : (
-            <>
-              <Spinner className="size-4" />
-              Reading the CAN interfaces…
-            </>
-          )}
+        <p className="text-muted">
+          Not connected to the robot’s computer: its CAN interfaces are read once it is back.
         </p>
       ),
       save: {
@@ -139,6 +137,7 @@ export function RobotEditor({
         checking: true,
         failed: false,
         silent: false,
+        unconfirmed: false,
         pending: false,
         blocked: true,
         run: () => {},
@@ -148,8 +147,10 @@ export function RobotEditor({
   }
   return (
     <Choice
-      probe={shown ?? { hardware: null, detected: null }}
+      probe={probe}
       probeError={probeError}
+      surveying={surveying}
+      onSurvey={survey}
       robot={robot}
       robotDown={robotDown}
       currentSim={robot?.sim === true}
@@ -181,8 +182,10 @@ function detectedMode(hardware: HardwareReport, presets: Preset[], saved: Mode |
 }
 
 function Choice({
-  probe: { hardware, detected },
+  probe,
   probeError,
+  surveying,
+  onSurvey,
   robot,
   robotDown,
   currentSim,
@@ -194,8 +197,12 @@ function Choice({
   onReread,
   children,
 }: {
-  probe: Probe
+  /** What a survey found; `undefined` until one answers. */
+  probe: Probe | undefined
   probeError: unknown
+  surveying: boolean
+  /** Asks for a survey of the ports, once a visit. */
+  onSurvey: () => void
   robot: RobotStatus | undefined
   robotDown: boolean
   currentSim: boolean
@@ -207,11 +214,13 @@ function Choice({
   onReread: () => void
   children: (parts: EditorParts) => ReactNode
 }) {
+  const hardware = probe?.hardware ?? null
+  const detected = probe?.detected ?? null
   const detectedSim = detectedSimOf(hardware)
   const isSaved = (preset: Preset) =>
     mode !== null && preset.mode.robot === mode.robot && preset.mode.control === presetControl(mode.control)
   // Someone's choices of port, by preset and then arm; the saved workcell's are where it starts.
-  const [edits, setEdits] = useState<Record<string, Record<string, string>>>({})
+  const [edits, setEdits] = useState<Record<string, Edits>>({})
   const editsOf = (preset: Preset) =>
     edits[preset.name] ?? (saved && hardware && isSaved(preset) ? savedEdits(preset.name, saved, hardware) : {})
   const linksOf = (preset: Preset) => (hardware ? armLinks(preset.name, preset.wire, hardware, editsOf(preset)) : [])
@@ -222,19 +231,39 @@ function Choice({
   const ports = (hardware?.interfaces ?? []).filter((port) => port.motors.length > 0).map((port) => port.interface)
   const choice = useModeChoice({
     current: mode,
-    // With nothing on the ports and the hardware saved, there is most likely no headset either: the keyboard drives.
-    initial:
-      detected ?? (detectedSim === true && !currentSim ? { robot: mode?.robot ?? null, control: 'keyboard' } : mode),
+    // What was saved, until a survey says otherwise of the hardware saved.
+    initial: mode,
     currentSim,
-    // The sim chosen stays, as it can always run; the hardware chosen gives way to the sim where nothing answers.
-    initialSim: currentSim || detectedSim === true,
+    initialSim: currentSim,
     saved,
     robotDown,
     armsOf: hardware ? (preset) => placedArms(preset.wire, linksOf(preset), hardware) : undefined,
-    // Held while a port is lit, whose motors the lighting holds; the check is of the arms as matched once it goes.
-    heldFor: () => lit !== null,
+    // Held while a port is lit, whose motors the lighting holds, and while the survey runs, which places the arms; the
+    // check is of the arms as matched once both are done.
+    heldFor: () => lit !== null || surveying,
   })
+  // The ports are read once the hardware is chosen, whether saved or picked here.
+  useEffect(() => {
+    if (!choice.sim) onSurvey()
+  }, [choice.sim, onSurvey])
+  // With the hardware saved, what the survey found is pre-selected once it answers, unless the sim was picked meanwhile:
+  // with nothing on the ports, the sim, and most likely no headset either, so the keyboard drives.
+  const preselected = useRef(false)
+  useEffect(() => {
+    if (probe === undefined || currentSim || choice.sim || preselected.current) return
+    preselected.current = true
+    if (detectedSim === true) {
+      choice.setSim(true)
+      choice.preselect({ robot: mode?.robot ?? null, control: 'keyboard' })
+    } else if (detected) {
+      choice.preselect(detected)
+    }
+    // Once, as the survey answers; what was chosen meanwhile is the operator's.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [probe])
   const { presets, loadError, preset, unchanged, checking, failed, result, apply } = choice
+  // A survey blocks the hardware's choices only: picking the sim again does not wait for it.
+  const reading = surveying && !choice.sim
   const links = preset ? linksOf(preset) : []
   const lives =
     !choice.sim && preset !== undefined && result !== undefined && 'report' in result
@@ -251,6 +280,15 @@ function Choice({
     setSaid((all) => ({ ...all, [chosen.name]: [...saidOf(chosen).filter((name) => name !== arm), arm] }))
   }
 
+  /** Keeps every arm the survey only guessed where it is, said by someone. */
+  function confirmArms(chosen: Preset) {
+    const guessed = links.filter((link) => link.placedBy === 'guess').map((link) => link.arm)
+    setEdits((all) => ({ ...all, [chosen.name]: confirmGuesses(links, editsOf(chosen)) }))
+    setSaid((all) => ({ ...all, [chosen.name]: [...new Set([...saidOf(chosen), ...guessed])] }))
+  }
+  // A guess saved is a guess driven: someone says which arm is which first.
+  const unconfirmed = mapped && links.some((link) => link.link !== null && link.placedBy === 'guess')
+
   const saveChoice = async () => unchanged || (await choice.applyMode())
   async function run() {
     if (await saveChoice()) onSaved()
@@ -260,15 +298,20 @@ function Choice({
   )
   const chosenMode = choice.robots.find((candidate) => candidate.robot === choice.chosenRobot)
 
-  const lead = !robotDown
-    ? ''
-    : detected
-      ? 'We read the CAN interfaces and pre-selected what we found. Change anything that looks wrong.'
-      : detectedSim
-        ? 'Nothing answers on the CAN interfaces, so the sim is pre-selected. Pick the robot to stand in it and how you will drive it.'
-        : mode
-          ? 'Nothing on the CAN interfaces made a robot we ship, so this is the robot and control saved on the robot’s computer. Change it if it looks wrong.'
-          : 'Nothing on the CAN interfaces made a robot we ship. Pick the one you have and how you will drive it.'
+  const lead =
+    !robotDown || reading
+      ? ''
+      : currentSim
+        ? mode
+          ? 'This is the robot and control saved for the sim. Change it if it looks wrong.'
+          : 'Pick the robot to stand in the sim and how you will drive it.'
+        : detected
+          ? 'We read the CAN interfaces and pre-selected what we found. Change anything that looks wrong.'
+          : detectedSim
+            ? 'Nothing answers on the CAN interfaces, so the sim is pre-selected. Pick the robot to stand in it and how you will drive it.'
+            : mode
+              ? 'Nothing on the CAN interfaces made a robot we ship, so this is the robot and control saved on the robot’s computer. Change it if it looks wrong.'
+              : 'Nothing on the CAN interfaces made a robot we ship. Pick the one you have and how you will drive it.'
 
   const chosen: Chosen | null =
     preset && presets
@@ -289,6 +332,12 @@ function Choice({
       {!robotDown && <Locked />}
       <ErrorNote error={probeError} />
       <ErrorNote error={loadError} />
+      {reading && (
+        <p className="flex items-center gap-2 text-sm text-muted" role="status">
+          <Spinner className="size-4" />
+          Reading the CAN interfaces…
+        </p>
+      )}
       {presets === null && loadError === null && (
         <p className="flex items-center gap-2 text-muted">
           <Spinner className="size-4" />
@@ -297,25 +346,30 @@ function Choice({
       )}
       {presets !== null && (
         <div inert={!robotDown} className={cn('flex flex-col gap-5', !robotDown && 'opacity-50')}>
-          <RobotOptions choice={choice} detected={detected?.robot} detectedSim={detectedSim} />
-          {chosen && <YourBuild chosen={chosen} robot={robot} apply={saveChoice} onConverted={onConverted} />}
-          {mapped && hardware && (
-            <ArmMap
-              wire={preset.wire}
-              links={links}
-              hardware={hardware}
-              lives={lives}
-              checking={choice.checking}
-              said={saidOf(preset)}
-              lit={lit}
-              onLit={setLit}
-              onAssign={(arm, port) => assignArm(preset, arm, port)}
-              onReread={onReread}
-            />
-          )}
-          <ProofOfLife choice={choice} robotDown={robotDown} guideLink={guideLink} perArm={!mapped} />
-          <ControlOptions choice={choice} />
-          <ErrorNote error={apply.error} />
+          <SourceOptions choice={choice} detectedSim={detectedSim} />
+          {/* Out of reach while the survey runs, which may change them; where the robot runs stays a choice. */}
+          <div inert={reading} className={cn('flex flex-col gap-5', reading && 'opacity-50')}>
+            <RobotOptions choice={choice} detected={detected?.robot} />
+            {chosen && <YourBuild chosen={chosen} robot={robot} apply={saveChoice} onConverted={onConverted} />}
+            {mapped && hardware && (
+              <ArmMap
+                wire={preset.wire}
+                links={links}
+                hardware={hardware}
+                lives={lives}
+                checking={choice.checking}
+                said={saidOf(preset)}
+                lit={lit}
+                onLit={setLit}
+                onAssign={(arm, port) => assignArm(preset, arm, port)}
+                onConfirm={() => confirmArms(preset)}
+                onReread={onReread}
+              />
+            )}
+            <ProofOfLife choice={choice} robotDown={robotDown} guideLink={guideLink} perArm={!mapped} />
+            <ControlOptions choice={choice} />
+            <ErrorNote error={apply.error} />
+          </div>
         </div>
       )}
     </>
@@ -329,8 +383,10 @@ function Choice({
       checking,
       failed,
       silent,
+      unconfirmed,
       pending: apply.pending !== null,
-      blocked: !preset || checking || choice.held || apply.pending !== null || (!unchanged && !robotDown),
+      blocked:
+        !preset || checking || choice.held || unconfirmed || apply.pending !== null || (!unchanged && !robotDown),
       run: () => void run(),
       apply: saveChoice,
     },
@@ -366,7 +422,15 @@ export function SaveButton({ save, className }: { save: EditorParts['save']; cla
   return (
     <Button variant="dark" size="md" className={className} disabled={save.blocked || save.unchanged} onClick={save.run}>
       {save.pending && <Spinner />}
-      {save.unchanged ? 'Saved' : save.checking ? 'Checking…' : save.failed || save.silent ? 'Save anyway' : 'Save'}
+      {save.unconfirmed
+        ? 'Confirm the arms to save'
+        : save.unchanged
+          ? 'Saved'
+          : save.checking
+            ? 'Checking…'
+            : save.failed || save.silent
+              ? 'Save anyway'
+              : 'Save'}
     </Button>
   )
 }

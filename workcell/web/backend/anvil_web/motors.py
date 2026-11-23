@@ -28,7 +28,7 @@ class Motors:
             kept = None if arm not in links else self._kept.get((links[arm], address.slave_id, address.master_id))
             if kept is None:
                 message = f"{arm} {joint} was not read before the robot came up; bring the robot down to read it"
-                raise ApiError(status_code=409, code="robot_running", message=message)
+                raise ApiError(status_code=409, code="robot_up", message=message)
             return kept.model_copy(update={"kept": True})
         with robot.held_down(doing=f"the {arm} {joint} motor's registers are being read"):
             details = _read(robot_config=load_workcell().robot, arm=arm, joint=joint)
@@ -39,29 +39,29 @@ class Motors:
 def _read(robot_config: anvil.workcell.RobotConfig, arm: str, joint: str) -> MotorDetails:
     address = _joint(robot_config=robot_config, arm=arm, joint=joint)
     index = [arm_config.name for arm_config in robot_config.arms].index(arm)
-    bus = DamiaoBus(interface=buses(robot=robot_config)[index].interface)
     motor = DamiaoMotor(slave_id=address.slave_id, master_id=address.master_id)
-    # Asked first so a motor that is not there fails on one read rather than on every register's.
-    try:
-        bus.versions(motor=motor)
-    except anvil.UnreachableError as error:
-        message = f"{arm} {joint} does not answer on {bus.interface}: {error}; check the arm is powered"
-        raise ApiError(status_code=422, code="refused", message=message) from error
-    return MotorDetails(
-        arm=arm,
-        joint=joint,
-        interface=bus.interface,
-        slave_id=motor.slave_id,
-        master_id=motor.master_id,
-        read_at=datetime.now(tz=UTC),
-        kept=False,
-        identity=bus.identity(motor=motor),
-        registers=[register for register in bus.registers(motor=motor) if register["name"] not in LIVE_REGISTERS],
-    )
+    with DamiaoBus(interface=buses(robot=robot_config)[index].interface) as bus:
+        # Asked first so a motor that is not there fails on one read rather than on every register's.
+        try:
+            bus.versions(motor=motor)
+        except anvil.UnreachableError as error:
+            message = f"{arm} {joint} does not answer on {bus.interface}: {error}; check the arm is powered"
+            raise ApiError(status_code=422, code="refused", message=message) from error
+        return MotorDetails(
+            arm=arm,
+            joint=joint,
+            interface=bus.interface,
+            slave_id=motor.slave_id,
+            master_id=motor.master_id,
+            read_at=datetime.now(tz=UTC),
+            kept=False,
+            identity=bus.identity(motor=motor),
+            registers=[register for register in bus.registers(motor=motor) if register["name"] not in LIVE_REGISTERS],
+        )
 
 
 def _joint(robot_config: anvil.workcell.RobotConfig, arm: str, joint: str) -> anvil.workcell.JointDescription:
-    """The joint named, the gripper's included; a 422 naming what there is."""
+    """The joint named, the gripper's included; a 404 naming what there is."""
     for arm_config in robot_config.arms:
         if arm_config.name != arm:
             continue
@@ -71,6 +71,6 @@ def _joint(robot_config: anvil.workcell.RobotConfig, arm: str, joint: str) -> an
             if candidate.name == joint:
                 return candidate
         names = ", ".join(candidate.name for candidate in joints)
-        raise ApiError(status_code=422, code="refused", message=f"no joint {joint} on {arm}; it has {names}")
+        raise ApiError(status_code=404, code="not_found", message=f"no joint {joint} on {arm}; it has {names}")
     names = ", ".join(arm_config.name for arm_config in robot_config.arms)
-    raise ApiError(status_code=422, code="refused", message=f"no arm {arm} in the workcell; it has {names}")
+    raise ApiError(status_code=404, code="not_found", message=f"no arm {arm} in the workcell; it has {names}")

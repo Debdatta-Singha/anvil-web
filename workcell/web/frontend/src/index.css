@@ -43,6 +43,21 @@
     }
   }
 
+  /* A lit CAN interface's wire runs toward its arm; an arm landing on an interface settles in. */
+  --animate-wire-flow: wire-flow 0.5s linear infinite;
+  @keyframes wire-flow {
+    to {
+      background-position-x: 12px;
+    }
+  }
+  --animate-pop: pop 0.22s ease-out;
+  @keyframes pop {
+    from {
+      transform: scale(0.94);
+      opacity: 0.4;
+    }
+  }
+
   --radius-sm: 10px;
   --radius-md: 14px;
   --radius-lg: 20px;

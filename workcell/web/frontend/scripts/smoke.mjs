@@ -2,7 +2,7 @@
 // The page in a browser against the backend in the sim: a sim server and `anvil-web serve --sim-server` on free ports, the sim
 // chosen through the API, with a scratch home holding OPENARM_V2_BIMANUAL, its four sim cameras added on the Cameras page with the robot down, then
 // every route loaded twice, the robot down and then up with its cameras open, the command center once more while an
-// episode records, the one before it queued for auto-compress, then the newest episode's Peek from the Teleop list and its Inspect
+// episode records, the one before it queued for auto-compress, then the newest episode's Inspect from the Teleop list
 // and from Data, compressed, with the check before replaying it on the robot, and a burn-in from Settings, failing on
 // any console error or uncaught exception.
 //
@@ -386,7 +386,10 @@ async function main() {
       await api(base, 'PATCH', '/preferences', { auto_compress: false })
       await api(base, 'DELETE', '/recording', { discard: false })
       failures += await visit(browser, base, '/', 'inspect', async (page) => {
-        const row = page.getByRole('button', { name: /^Peek at episode #\d+$/ }).first()
+        const row = page
+          .getByTestId('episodes')
+          .getByRole('link', { name: /^Inspect episode #\d+$/ })
+          .first()
         // Its row holds its shares and its length side by side, none drawn over another.
         const overflowing = await row.evaluate(
           (button) =>
@@ -397,16 +400,10 @@ async function main() {
           { timeout: ROUTE_TIMEOUT_MS }
         )
         if (overflowing.length) throw new Error(`the episode's row overflows: ${overflowing.join('; ')}`)
+        // Its Inspect page, stepped to the episode before and back.
         await row.click({ timeout: ROUTE_TIMEOUT_MS })
-        // Peek, stepped to the episode before and back, then opened in Inspect.
-        const peek = page.getByRole('dialog')
-        await peek.getByRole('button', { name: 'Previous episode' }).click({ timeout: ROUTE_TIMEOUT_MS })
-        await peek.getByRole('button', { name: 'Next episode' }).click({ timeout: ROUTE_TIMEOUT_MS })
-        if (args.screenshots) {
-          await sleep(SETTLE_MS)
-          await page.screenshot({ path: join(args.screenshots, 'peek-home.png') })
-        }
-        await peek.getByRole('link', { name: /^Inspect episode #\d+$/ }).click({ timeout: ROUTE_TIMEOUT_MS })
+        await page.getByRole('link', { name: 'Previous episode' }).click({ timeout: ROUTE_TIMEOUT_MS })
+        await page.getByRole('link', { name: 'Next episode' }).click({ timeout: ROUTE_TIMEOUT_MS })
         await page
           .getByRole('img', { name: /joint angles/ })
           .first()
@@ -468,7 +465,7 @@ async function main() {
       })
       // Deleted from the Teleop list in two clicks, as from Data: its trash, then the confirmation.
       failures += await visit(browser, base, '/', 'deleted', async (page) => {
-        const rows = page.getByTestId('episodes').getByRole('button', { name: /^Peek at episode #\d+$/ })
+        const rows = page.getByTestId('episodes').getByRole('link', { name: /^Inspect episode #\d+$/ })
         await rows.first().waitFor({ timeout: ROUTE_TIMEOUT_MS })
         const before = await rows.count()
         await page
@@ -485,7 +482,7 @@ async function main() {
         await page.getByRole('button', { name: 'Start', exact: true }).click()
         await page.getByRole('button', { name: 'Stop, back to rest' }).waitFor({ timeout: ROUTE_TIMEOUT_MS })
         await page.getByRole('button', { name: 'Stop, back to rest' }).click()
-        await page.getByText(/at rest$/).waitFor({ timeout: 4 * ROUTE_TIMEOUT_MS })
+        await page.getByText(/^Last burn-in/).waitFor({ timeout: 4 * ROUTE_TIMEOUT_MS })
       })
     } finally {
       await browser.close()

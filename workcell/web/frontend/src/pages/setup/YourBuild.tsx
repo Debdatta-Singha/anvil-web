@@ -14,9 +14,19 @@ import { presetAs } from './presetAs'
 
 const RobotPreview = lazy(() => import('./RobotPreview'))
 
+// What tells a family's versions apart where the whole robot does not: its wrist, close up, and what each version's
+// shows there.
+const WRISTS: Record<string, Record<number, string>> = {
+  openarm: {
+    1: 'Wrist linkage unmarked',
+    2: 'Wrist linkage marked 1.1',
+  },
+}
+
 /**
  * The robot chosen, standing on its table, for the operator to hold theirs against: an OpenYAM with the base orientation
- * its motors say and a way to change it; a family whose versions look apart with each to compare.
+ * its motors say and a way to change it; a family whose versions look apart with each to compare, close up on the
+ * wrist where that is what differs.
  */
 export function YourBuild({
   chosen,
@@ -42,6 +52,7 @@ export function YourBuild({
   ].sort()
   const mount = mode.family === 'openyam' ? OPENYAM_MOUNTS.find((found) => found.version === mode.version) : undefined
   const named = robotName(mode.family, mode.version)
+  const wrists = WRISTS[mode.family]
 
   return (
     <section
@@ -96,7 +107,11 @@ export function YourBuild({
         <Dialog open={open} onOpenChange={setOpen}>
           <DialogContent
             title={`${familyLabel(mode.family)} versions`}
-            description="Pick the one that looks like yours."
+            description={
+              wrists
+                ? 'Both have a metal linkage at the wrist: 2.0’s is marked 1.1. Pick the one that looks like yours.'
+                : 'Pick the one that looks like yours.'
+            }
             className="max-w-4xl"
           >
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -126,16 +141,24 @@ export function YourBuild({
                   >
                     <Suspense fallback={<div className="h-56" />}>
                       {preset && (
-                        <RobotPreview name={preset.name} wire={preset.wire} className="pointer-events-none h-56" />
+                        <RobotPreview
+                          name={preset.name}
+                          wire={preset.wire}
+                          wrist={wrists !== undefined}
+                          className="pointer-events-none h-56"
+                        />
                       )}
                     </Suspense>
-                    <span className="flex items-center gap-2 px-2 pb-1">
-                      <span className="font-semibold">{robotName(mode.family, version)}</span>
-                      {foundVersions.includes(version) && (
-                        <span className="rounded-[5px] bg-ink px-1.5 py-0.5 text-[11px] font-semibold text-white">
-                          Detected on CAN
-                        </span>
-                      )}
+                    <span className="flex flex-col gap-0.5 px-2 pb-1">
+                      <span className="flex items-center gap-2">
+                        <span className="font-semibold">{robotName(mode.family, version)}</span>
+                        {foundVersions.includes(version) && (
+                          <span className="rounded-[5px] bg-ink px-1.5 py-0.5 text-[11px] font-semibold text-white">
+                            Detected on CAN
+                          </span>
+                        )}
+                      </span>
+                      {wrists?.[version] && <span className="text-[13px] text-muted">{wrists[version]}</span>}
                     </span>
                   </button>
                 )

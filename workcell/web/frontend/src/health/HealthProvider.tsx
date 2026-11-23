@@ -192,9 +192,10 @@ export function HealthProvider({ children }: { children: ReactNode }) {
       system,
     ]
   )
+  const lostPct = preferences.value?.health_lost_pct
   const categories = useMemo(
-    () => categoriesOf({ glance, canDrops, canDropsRising, cameraDropsRising, disconnected }),
-    [glance, canDrops, canDropsRising, cameraDropsRising, disconnected]
+    () => categoriesOf({ glance, canDrops, canDropsRising, cameraDropsRising, disconnected, lostPct }),
+    [glance, canDrops, canDropsRising, cameraDropsRising, disconnected, lostPct]
   )
 
   // The notices hold each problem for as long as it lasts, and say when it comes and when it goes.

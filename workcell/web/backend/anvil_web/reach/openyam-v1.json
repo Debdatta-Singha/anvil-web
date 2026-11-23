@@ -1,6 +1,6 @@
 {
  "variant": "openyam/v1",
- "inputs_sha256": "e0a2aa5dcca9e665bca1dad5d96dc38443ec8f0a11d01f8bd9f50891603dc821",
+ "inputs_sha256": "adc7ce35ca740d9895ba6470df8449e528681fc807b4d01d35f1e7982fdaa8a8",
  "samples": 2000000,
  "voxel_m": 0.015,
  "arms": [

@@ -12,6 +12,7 @@ const camera = (name: string, device: string, link: string | null): CameraConfig
   role: 'scene',
   link,
   lens: 'standard',
+  controls: {},
 })
 
 describe('camerasFor', () => {
@@ -33,13 +34,15 @@ describe('camerasFor', () => {
   })
 })
 
-const arm = (name: string, role: ArmWire['role'], version: number, kp: number, gripper: unknown): ArmWire => ({
-  name,
-  bus: `${role}_${name}`,
-  role,
-  side: null,
-  description: { family: 'openarm', version, joints: [{ kp }], gripper },
-})
+// As much of an arm as the merge reads.
+const arm = (name: string, role: ArmWire['role'], version: number, kp: number, gripper: unknown) =>
+  ({
+    name,
+    bus: `${role}_${name}`,
+    role,
+    side: null,
+    description: { family: 'openarm', version, joints: [{ kp }], gripper },
+  }) as unknown as ArmWire
 const mount = (prefix: string, x: number) => ({ prefix, xyz_m: [x, 0, 0], yaw_rad: 0, roll_rad: 0, pitch_rad: 0 })
 const BOX = { name: 'bin', center_m: [0.4, 0, 0.1], size_m: [0.1, 0.1, 0.1] }
 const EXTERNAL = {

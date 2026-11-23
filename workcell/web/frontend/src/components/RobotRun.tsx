@@ -1,8 +1,9 @@
 import { Power, Square, Undo2 } from 'lucide-react'
 import { useCallback, useMemo, useState, type ReactNode } from 'react'
+import { Link } from 'react-router'
 
 import { track } from '@/api/analytics'
-import { call, client } from '@/api/client'
+import { ApiError, call, client } from '@/api/client'
 import { useRobot } from '@/api/robot'
 import { activate, restart, STEP_LABELS, type Step, type StepId } from '@/api/teleop'
 import { ErrorNote } from '@/components/ErrorNote'
@@ -147,14 +148,39 @@ export function RunNotes() {
     <>
       {run?.failed && robot?.phase !== 'estopped' && (
         <div className="flex shrink-0 flex-col gap-1">
-          <span className="text-sm font-semibold text-bad-ink">
-            {run.kind === 'activate' ? 'Activate' : 'Restart'} stopped while{' '}
-            {STEP_LABELS[run.failed.id].replace('…', '').toLowerCase()}:
-          </span>
+          {heldByStrictStart(run.failed.error) ? (
+            <div className="flex flex-col gap-0.5 text-sm">
+              <span className="font-semibold text-bad-ink">
+                {run.kind === 'activate' ? 'Activate' : 'Restart'} was blocked by strict start: the robot was not
+                brought up.
+              </span>
+              <span className="text-muted">
+                Strict start waits for every motor but the grippers', every CAN interface and every camera to answer,
+                and those below did not. Power and wire them, then Activate again, or turn strict start off in{' '}
+                <Link to="/settings?tab=startup" className="font-medium text-ink underline underline-offset-2">
+                  Settings › Startup
+                </Link>{' '}
+                to bring the robot up without them.
+              </span>
+            </div>
+          ) : (
+            <span className="text-sm font-semibold text-bad-ink">
+              {run.kind === 'activate' ? 'Activate' : 'Restart'} stopped while{' '}
+              {STEP_LABELS[run.failed.id].replace('…', '').toLowerCase()}:
+            </span>
+          )}
           <ErrorNote error={run.failed.error} />
         </div>
       )}
       <ErrorNote error={stopError} />
     </>
   )
+}
+
+/** Whether `error` is a readiness check that strict start alone held up: every part that held it up did not answer,
+ * which a start with strict start off comes up without. */
+function heldByStrictStart(error: unknown): boolean {
+  if (!(error instanceof ApiError) || error.code !== 'readiness_failed') return false
+  const blocking = error.findings.filter((finding) => finding.holds_up)
+  return blocking.length > 0 && blocking.every((finding) => finding.severity === 'missing')
 }

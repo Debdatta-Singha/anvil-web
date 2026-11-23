@@ -33,7 +33,7 @@ describe('initialPicks', () => {
       ['wrist_cam', '', 'wrist_cam', 'wrist'],
     ])
     const saved: CameraConfig[] = [
-      { name: 'front', device: '', mode: MODE, role: 'scene', link: 'chest_cam', lens: 'standard' },
+      { name: 'front', device: '', mode: MODE, role: 'scene', link: 'chest_cam', lens: 'standard', controls: {} },
     ]
     expect(initialPicks([], saved, ['chest_cam', 'wrist_cam']).map((pick) => pick.name)).toEqual(['front', 'wrist_cam'])
   })
@@ -49,7 +49,7 @@ describe('initialPicks', () => {
         lens: 'fisheye',
         controls: { gain: 7 },
       },
-      { name: 'cam0', device: '/dev/video9', mode: MODE, role: 'scene', link: null, lens: 'standard' },
+      { name: 'cam0', device: '/dev/video9', mode: MODE, role: 'scene', link: null, lens: 'standard', controls: {} },
     ]
     const picks = initialPicks(devices, saved)
     expect(picks.map((pick) => [pick.name, pick.included, pick.plugged])).toEqual([

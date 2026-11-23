@@ -34,7 +34,7 @@ const RUNNING_CAN: CheckRow = {
   id: 'can',
   kind: 'can',
   label: 'CAN interfaces',
-  call: 'GET /hardware',
+  call: 'POST /hardware/probe',
   state: 'running',
   result: 'Checking…',
   lines: [],
@@ -53,7 +53,7 @@ function useHardwareRows(run: number, robot: RobotStatus | undefined, saved: Wor
     const answer = (rows: CheckRow[]) => {
       if (!stale) setAnswered({ run, rows })
     }
-    call(client.GET('/api/v1/hardware')).then(
+    call(client.POST('/api/v1/hardware/probe')).then(
       (report) => answer(canRows(report, saved)),
       (refused: unknown) =>
         answer([{ ...RUNNING_CAN, state: 'warn', result: 'Not checked', lines: [errorText(refused)] }])

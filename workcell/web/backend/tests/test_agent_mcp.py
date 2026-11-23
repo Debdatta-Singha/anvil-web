@@ -23,7 +23,7 @@ def _camera_links() -> list[str]:
 
 @API.put("/api/v1/driving")
 def _refused() -> JSONResponse:
-    refusal = {"code": "no_robot", "message": "the robot is not up; Activate it first"}
+    refusal = {"code": "no_robot", "message": "the robot is not up; POST /robot (Activate) first"}
     return JSONResponse(status_code=409, content=refusal)
 
 
@@ -58,4 +58,4 @@ def test_a_robot_tool_says_what_its_route_answered_and_what_to_do() -> None:
     is_error, text = asyncio.run(call(name="drive", arguments={"by": "policy"}))
     assert is_error
     assert "PUT /api/v1/driving answered 409 Conflict" in text
-    assert "the robot is not up; Activate it first" in text
+    assert "the robot is not up; POST /robot (Activate) first" in text

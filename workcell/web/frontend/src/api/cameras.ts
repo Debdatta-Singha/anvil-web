@@ -77,6 +77,8 @@ export class CameraStream extends ReconnectingSocket {
     for (const want of this.wants) {
       if (want.camera === frame.header.camera) want.listener.frame(frame)
     }
+    // Handled, so the backend may send more: it sends a page only a few frames ahead of what it has said it handled.
+    this.send({ ack: 1 })
   }
 
   private retryLater(): void {

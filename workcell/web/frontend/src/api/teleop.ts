@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 
 import { useAction } from '@/lib/useAction'
 
-import { ApiError, call, client, type RobotStatus, type Schemas } from './client'
+import { call, client, type RobotStatus, type Schemas } from './client'
 import { stream, useEvents, type StreamEvent } from './stream'
 import { CONTROLS, drivesOf, modeOf, savedWorkcell, type Drives } from './workcell'
 
@@ -326,12 +326,7 @@ async function modeDrivers(): Promise<{ drives: Drives; teleop: DriverChoice | n
 
 /** The attached driver's name, `null` with none. */
 async function attachedDriver(): Promise<string | null> {
-  try {
-    return (await call(client.GET('/api/v1/driver'))).name
-  } catch (error) {
-    if (error instanceof ApiError && error.code === 'no_driver') return null
-    throw error
-  }
+  return (await call(client.GET('/api/v1/driver'))).name ?? null
 }
 
 type OnStep = (id: StepId, step: Step) => void
@@ -395,6 +390,8 @@ async function bringDown(): Promise<string> {
     const changed = nextPhase(POLL_MS)
     const status = await call(client.GET('/api/v1/robot'))
     if (status.phase === 'down') return robot.homed ? 'back at rest, torque off' : 'torque off'
+    // A stop a lost interface cut short fails, and stays failed until the next Deactivate.
+    if (status.phase === 'failed') throw new Error(status.error ?? 'the robot failed going down')
     if (Date.now() > deadline) {
       throw new Error(
         `the robot is still ${status.phase} after ${DOWN_TIMEOUT_MS / 1000} s; it was not brought up again`

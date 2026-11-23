@@ -95,8 +95,8 @@ export function Keyboard() {
     <div className="flex flex-col gap-4">
       <p className="px-1 text-sm leading-5 text-muted">
         {view.attached
-          ? 'Web controls are on: a change here takes effect at once, and is kept for next time.'
-          : 'Kept for the next time web controls are on; Activate turns them on.'}
+          ? 'Keyboard & Mouse is on: a change here takes effect at once, and is kept for next time.'
+          : 'Kept for the next time Keyboard & Mouse is on; Activate turns it on.'}
       </p>
       <ErrorNote error={action.error ?? error} />
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1fr_1.4fr]">

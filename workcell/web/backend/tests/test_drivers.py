@@ -5,6 +5,7 @@ import math
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import anvil.apps
 import anvil.control
@@ -23,8 +24,9 @@ DRIVER = "/api/v1/driver"
 POLICY = "/api/v1/policy"
 COMMAND = f"{POLICY}/command"
 QUEST = "/api/v1/quest"
-# How near the last home row the arms stay while nothing drives them.
-AT_HOME_RAD = 0.02
+# How near the last home row the arms stay while nothing drives them: the yam's joint_3 rests 0.028 rad short of it,
+# held there by its friction against its gains.
+AT_HOME_RAD = 0.035
 # How far a policy moves the first joint: enough to see, small enough to be safe anywhere near home.
 POLICY_STEP_RAD = 0.2
 # How far the keyboard flies the gripper up and a click sends it aside, and how near the tip has to come.
@@ -32,7 +34,9 @@ KEYBOARD_RISE_M = 0.03
 CLICK_ASIDE_M = 0.04
 # How far from its solve a policy's ee_pose target 3 m off is, at least: what tells the client it is out of reach.
 OUT_OF_REACH_M = 1.0
-ARRIVED_M = 0.01
+# How near its goal the tip comes: the yam's joints rest short of their targets, held there by their friction against
+# their gains, 14 mm at the tip.
+ARRIVED_M = 0.02
 # How long the arms are watched floating: longer than the controller holds a stream it has stopped hearing.
 FLOAT_S = 1.0
 # How far a policy moves and turns the tool frame by a delta, and how near its goal the measured tool comes.
@@ -56,6 +60,9 @@ def _haptic_is_a_setting_and_a_pulse_needs_a_headset(client: TestClient) -> None
     haptics = client.patch("/api/v1/quest/config", json=patch).json()["config"]["haptics"]
     assert haptics["contact"]["right"]["enabled"]
     assert not haptics["contact"]["left"]["enabled"], "the rest as they were"
+    unrepeated = {"haptics": {"contact": {"right": {"repeat_ns": None}}}}
+    haptics = client.patch("/api/v1/quest/config", json=unrepeated).json()["config"]["haptics"]
+    assert haptics["contact"]["right"]["repeat_ns"] is None, "a repeat is turned off as the Settings page turns it off"
     refused = client.post("/api/v1/quest/feel", json=FEEL)
     assert refused.status_code == 422, refused.text
     assert "1.3.0" in refused.json()["message"]
@@ -97,7 +104,7 @@ def test_the_quest_drives_through_ee_pose_and_hands_back_to_joint(client: TestCl
     assert (shared["watched"], shared["driving"]) == (True, True), "the driver drives with the manager the page watches"
     client.delete(QUEST)
     assert client.get(QUEST).json()["driving"], "the driver still holds it"
-    assert client.post(f"{ROBOT}/activate", json={"controller": "joint"}).json()["code"] == "driver_attached"
+    assert client.post(f"{ROBOT}/controller", json={"controller": "joint"}).json()["code"] == "driver_attached"
     deadline_s = time.monotonic() + HOMING_TIMEOUT_S
     while client.get(DRIVER).json()["status"]["arms"][0]["state"] is None:
         assert time.monotonic() < deadline_s, "the driver never polled"
@@ -126,7 +133,7 @@ def test_the_quest_drives_through_ee_pose_and_hands_back_to_joint(client: TestCl
 
     assert client.delete(DRIVER).status_code == 200
     assert client.get(ROBOT).json()["active"] == "joint"
-    assert client.get(DRIVER).json()["code"] == "no_driver"
+    assert client.get(DRIVER).json() == {"name": None, "options": {}, "status": {}}
     assert client.get(QUEST).json()["checks"] == [], "neither holds the manager, so it is gone"
     assert client.request("DELETE", ROBOT, json={"dehome": False}).status_code == 202
     wait_for_phase(client=client, phase="down")
@@ -163,7 +170,9 @@ def test_leader_follower_follows_on_a_workcell_with_leaders(client: TestClient) 
     engagement = "/api/v1/engagement"
     assert client.get(engagement).json() == {"engaged": True}
     assert client.put(engagement, json={"engaged": False}).json() == {"engaged": False}
-    assert client.post("/api/v1/controllers/leader_follower/settings/reset").status_code == 200
+    reset = client.post("/api/v1/controllers/leader_follower/settings/reset")
+    assert reset.status_code == 200
+    assert reset.json()["engaged"] is False, "the answer is what the controller runs, every field of its settings"
     assert client.get(engagement).json() == {"engaged": False}
     assert client.put(engagement, json={"engaged": True}).json() == {"engaged": True}
     assert client.request("DELETE", ROBOT, json={"dehome": False}).status_code == 202
@@ -248,6 +257,12 @@ def test_force_feedback_is_set_live_and_kept_for_the_next_robot_up(client: TestC
     assert client.patch(feedback, json={"stiffness_share": 0.1}).json() == {"enabled": False, "stiffness_share": 0.1}
     assert client.patch(feedback, json={"stiffness_share": 1.5}).status_code == 422
     assert config.load_preferences().force_feedback == {"stiffness_share": 0.1}
+    newer = {"stiffness_share": 0.1, "added_since": True}
+    config.update_preferences(change=lambda preferences: preferences.model_copy(update={"force_feedback": newer}))
+    assert client.get(feedback).json() == {"enabled": False, "stiffness_share": 0.1}, "a newer release's field is read"
+    config.update_preferences(
+        change=lambda preferences: preferences.model_copy(update={"force_feedback": {"stiffness_share": 0.1}})
+    )
     _save(preset="OPENYAM_V1_SINGLE_LEADER_FOLLOWER")
     assert client.post(ROBOT).status_code == 200
     assert client.get(feedback).json() == {"enabled": False, "stiffness_share": 0.1}
@@ -272,12 +287,11 @@ def test_force_feedback_is_set_live_and_kept_for_the_next_robot_up(client: TestC
     wait_for_phase(client=client, phase="down")
 
 
-def test_a_driver_detaching_under_a_read_is_no_driver(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_driver_detaching_under_a_read_is_none(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     """A detach clears the driver's fields one by one; a read between them is no driver, not a 500."""
     monkeypatch.setattr(app.robot, "driver", object())
     monkeypatch.setattr(app.robot, "driver_module", None)
-    response = client.get(DRIVER)
-    assert (response.status_code, response.json()["code"]) == (404, "no_driver")
+    assert client.get(DRIVER).json()["name"] is None
 
 
 def test_a_policy_drives_each_controller_only_once_handed_the_arms(client: TestClient) -> None:
@@ -292,6 +306,7 @@ def test_a_policy_drives_each_controller_only_once_handed_the_arms(client: TestC
     assert client.post(f"{ROBOT}/home").status_code == 202
     wait_for_phase(client=client, phase="up")
     assert client.put(DRIVER, json={"name": "keyboard"}).status_code == 200
+    assert client.put(DRIVER, json={"name": "keyboard"}).status_code == 200, "the same attach again is no change"
     assert client.put(POLICY, json={"client": "policy@1"}).status_code == 204
     assert client.post("/api/v1/recording").status_code == 202
     while not (recording := client.get("/api/v1/recording").json())["recording"]:
@@ -319,9 +334,26 @@ def test_a_policy_drives_each_controller_only_once_handed_the_arms(client: TestC
         time.sleep(POLL_S)
     trajectory["points"][0]["time_from_start_ns"] = 0
     assert client.post(COMMAND, json=trajectory).json()["code"] == "refused", "a step is joint's job"
+    short = {"controller": "joint", "q_rad": q_rad[:3], "grips": [{"opening_m": 0.0}]}
+    assert (client.post(COMMAND, json=short).json()["code"], client.get(ROBOT).json()["active"]) == (
+        "refused",
+        "joint_trajectory",
+    ), "refused before its controller is made active"
 
     _policy_poses_go_through_the_sdk(client=client, deadline_s=deadline_s)
 
+    _the_headset_takes_the_arms_back(client=client, deadline_s=deadline_s, target=target, recording=recording)
+    assert client.post(f"{ROBOT}/hold").status_code == 200
+    assert client.post(COMMAND, json=target).json()["code"] == "nothing_driving", "no teleop to say drives"
+    assert client.request("DELETE", ROBOT, json={"dehome": False}).status_code == 202
+    wait_for_phase(client=client, phase="down")
+
+
+def _the_headset_takes_the_arms_back(
+    client: TestClient, deadline_s: float, target: dict[str, Any], recording: dict[str, Any]
+) -> None:
+    """The headset's toggle hands the arms back, the policy refused though seen to run, and the episode recorded
+    meanwhile says who drove when, its takeover read as an intervention."""
     app.robot.requests.put("take_over")
     while client.get(POLICY).json()["driving"] != "teleop":
         assert time.monotonic() < deadline_s, "the headset's toggle never handed the arms back"
@@ -340,10 +372,6 @@ def test_a_policy_drives_each_controller_only_once_handed_the_arms(client: TestC
     inspected = client.get(f"/api/v1/episodes/{recording['session']}/{int(Path(recording['path']).stem)}/inspect")
     interventions = inspected.json()["interventions"]
     assert [span["end_s"] for span in interventions] == [inspected.json()["duration_s"]], "taken over once, to the end"
-    assert client.post(f"{ROBOT}/hold").status_code == 200
-    assert client.post(COMMAND, json=target).json()["code"] == "nothing_driving", "no teleop to say drives"
-    assert client.request("DELETE", ROBOT, json={"dehome": False}).status_code == 202
-    wait_for_phase(client=client, phase="down")
 
 
 def _policy_poses_go_through_the_sdk(client: TestClient, deadline_s: float) -> None:
@@ -386,7 +414,7 @@ def test_a_pose_delta_moves_along_and_turns_about_the_frame_it_names() -> None:
     def moved(frame: str, position_m: list[float], rotation_rad: list[float]) -> list[float]:
         """Where the delta puts the tool frame, then where it turns the gripper's x."""
         delta = {"position_m": position_m, "rotation_rad": rotation_rad, "grip_m": 0.0}
-        target = policy.EePoseTarget(arms=[delta], relative_to_t_ns=1, frame=frame)
+        target = policy.EePoseTarget(controller="ee_pose", arms=[delta], relative_to_t_ns=1, frame=frame)
         arm = policy.absolute_pose(target=target, observed=observed).arms[0]
         return [*arm.position_m, *_x_axis(orientation=arm.orientation)]
 
@@ -509,7 +537,7 @@ def _tip_m(client: TestClient) -> list[float]:
 def test_the_keyboard_flies_the_arm_and_a_click_sends_it_to_a_spot(client: TestClient) -> None:
     """A key rebound with no robot up is kept and attached with. Held keys said again and again move the measured tip;
     once nobody says them the arm stops. A goal clicked aside is where the tip ends up. Keys for a driver that is not
-    attached have nowhere to go."""
+    attached have nowhere to go. Detached while e-stopped, it leaves the arms frozen."""
     robot_config = anvil.workcell.WorkcellConfig.presets()[PRESET].robot
     rebound = client.patch("/api/v1/keyboard/config", json={"bindings": {"e": None, "i": "move_up"}})
     assert rebound.status_code == 200, rebound.text
@@ -548,6 +576,10 @@ def test_the_keyboard_flies_the_arm_and_a_click_sends_it_to_a_spot(client: TestC
         time.sleep(POLL_S)
     status = client.get(DRIVER).json()["status"]
     assert status["driven"] == arm
+    assert client.post(f"{ROBOT}/estop").status_code == 200
+    detached = client.delete(DRIVER)
+    assert detached.status_code == 200, detached.text
+    assert (client.get(ROBOT).json()["phase"], client.get(ROBOT).json()["active"]) == ("estopped", None)
     assert client.request("DELETE", ROBOT, json={"dehome": False}).status_code == 202
     wait_for_phase(client=client, phase="down")
 

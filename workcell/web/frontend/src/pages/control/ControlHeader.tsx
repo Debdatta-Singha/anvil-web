@@ -5,7 +5,7 @@ import { Link } from 'react-router'
 
 import { call, client } from '@/api/client'
 import { readNetwork } from '@/api/network'
-import { gapLabel, holdOf, pairLabel, type NearCollision } from '@/api/collisions'
+import { gapLabel, holdOf, pairLabel, STATE_LABELS, type NearCollision } from '@/api/collisions'
 import { controlLabel } from '@/api/workcell'
 import { BoxAddress } from '@/components/BoxAddress'
 import { FaultIndicator, Version } from '@/components/Header'
@@ -151,12 +151,13 @@ function shownOf(collisions: NearCollision[] | undefined): NearCollision | undef
 
 /** Every collision rule acting now, a line each, as a title says them. */
 function titleOf(collisions: NearCollision[]): string {
-  return collisions.map((near) => `${near.state === 'holding' ? 'Collision hold' : 'Warning'}: ${near.why}`).join('\n')
+  return collisions.map((near) => `${STATE_LABELS[near.state]}: ${near.why}`).join('\n')
 }
 
 /**
  * Beside the robot's state, what a collision rule does and how near: `Collision hold · 43 mm` in amber, flashing as the stop
- * takes hold, or `Warn · 18 mm`, quieter; nothing while none acts. What else, its title and the tabs' bar say.
+ * takes hold, or `Warn · 18 mm` or `Homing exempt · 0 mm`, quieter; nothing while none acts. What else, its title and the
+ * tabs' bar say.
  */
 function CollisionLine({ collisions }: { collisions: NearCollision[] | undefined }) {
   const shown = shownOf(collisions)
@@ -173,7 +174,7 @@ function CollisionLine({ collisions }: { collisions: NearCollision[] | undefined
     >
       <ExperimentalBadge className="size-4 border-0 bg-transparent" />
       {held ? <OctagonPause className="size-3" /> : <TriangleAlert className="size-3" />}
-      {held ? 'Collision hold' : 'Warn'} · {gapLabel(shown.distance_m)}
+      {STATE_LABELS[shown.state]} · {gapLabel(shown.distance_m)}
     </span>
   )
 }
@@ -186,7 +187,7 @@ function CollisionDot({ collisions }: { collisions: NearCollision[] | undefined 
   const shown = shownOf(collisions)
   if (collisions === undefined || shown === undefined) return null
   const held = shown.state === 'holding'
-  const label = `${held ? 'Collision hold' : 'Collision warning'}: ${pairLabel(shown)}, ${gapLabel(shown.distance_m)}`
+  const label = `${STATE_LABELS[shown.state]}: ${pairLabel(shown)}, ${gapLabel(shown.distance_m)}`
   return (
     <span
       role="status"

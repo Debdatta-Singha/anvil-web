@@ -45,11 +45,13 @@ export function YourSystem({
           actions={
             <NextButton
               label={
-                save.unchanged
-                  ? 'Continue'
-                  : save.failed || save.silent
-                    ? 'Save anyway and continue'
-                    : 'Save and continue'
+                save.unconfirmed
+                  ? 'Confirm the arms to continue'
+                  : save.unchanged
+                    ? 'Continue'
+                    : save.failed || save.silent
+                      ? 'Save anyway and continue'
+                      : 'Save and continue'
               }
               disabled={save.blocked}
               onClick={save.run}

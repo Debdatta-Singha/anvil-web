@@ -3,10 +3,11 @@ import { describe, expect, it } from 'vitest'
 import type { Schemas } from '@/api/client'
 import type { ArmWire, WorkcellWire } from '@/api/workcell'
 
-import { armLinks, assignAndInfer, placedArms, savedEdits } from './armLinks'
+import { armLinks, assign, assignAndInfer, confirmGuesses, placedArms, savedEdits } from './armLinks'
 
 type PlacedBy = Schemas['DetectedArm']['placed_by']
 
+// As much of an arm as the links read.
 function arm(name: string, bus: string): ArmWire {
   return {
     name,
@@ -15,7 +16,7 @@ function arm(name: string, bus: string): ArmWire {
     side: name === 'left' ? 'left' : 'right',
     bus_overridden: false,
     description: { family: 'openarm', version: 2, joints: [] },
-  }
+  } as unknown as ArmWire
 }
 
 function link(name: string, namedFor: string | null): Schemas['SurveyedInterface'] {
@@ -32,7 +33,10 @@ function link(name: string, namedFor: string | null): Schemas['SurveyedInterface
   }
 }
 
-const WIRE: WorkcellWire = { robot: { arms: [arm('left', 'follower_l'), arm('right', 'follower_r')] }, cameras: [] }
+const WIRE = {
+  robot: { arms: [arm('left', 'follower_l'), arm('right', 'follower_r')] },
+  cameras: [],
+} as unknown as WorkcellWire
 
 function hardware(placedBy: PlacedBy): Schemas['HardwareReport'] {
   return {
@@ -52,8 +56,13 @@ function hardware(placedBy: PlacedBy): Schemas['HardwareReport'] {
 }
 
 describe('armLinks', () => {
-  it('moves an arm the port names placed, naming the link its declared bus does not', () => {
-    const found = hardware('link_name')
+  it("reads an arm its port's name placed as a guess, for someone to confirm", () => {
+    const links = armLinks('BIMANUAL', WIRE, hardware('link_name'), {})
+    expect(links.map((placed) => placed.placedBy)).toEqual(['guess', 'guess'])
+  })
+
+  it('moves an arm placed for certain, naming the link its declared bus does not', () => {
+    const found = hardware('only')
     const links = armLinks('BIMANUAL', WIRE, found, { left: 'can1', right: 'can0' })
     expect(placedArms(WIRE, links, found).map((placed) => placed.bus)).toEqual(['can1', 'can0'])
     // Unmoved, each keeps the bus it is declared on.
@@ -66,7 +75,7 @@ describe('armLinks', () => {
     // Left as guessed, the guess shown is saved as set by hand too, so what runs is what was shown.
     for (const edits of [{}, { left: 'can1', right: 'can0' }] as Record<string, string>[]) {
       const links = armLinks('BIMANUAL', WIRE, found, edits)
-      const saved = { ...WIRE, robot: { arms: placedArms(WIRE, links, found) } }
+      const saved = { ...WIRE, robot: { ...WIRE.robot, arms: placedArms(WIRE, links, found) } }
       expect(saved.robot.arms.map((placed) => placed.bus_overridden)).toEqual([true, true])
       const reread = armLinks('BIMANUAL', WIRE, found, savedEdits('BIMANUAL', saved, found))
       expect(reread.map((placed) => placed.link)).toEqual(links.map((placed) => placed.link))
@@ -75,12 +84,38 @@ describe('armLinks', () => {
   })
 })
 
+describe('assign', () => {
+  it('takes the arm that was on a port off it where the arm put there came from none', () => {
+    // No link stands for either arm's bus, so nothing detected places neither.
+    const found = { ...hardware('guess'), interfaces: [link('can0', null)], presets: [] }
+    const first = assign(armLinks('BIMANUAL', WIRE, found, {}), {}, 'left', 'can0')
+    const links = armLinks(
+      'BIMANUAL',
+      WIRE,
+      found,
+      assign(armLinks('BIMANUAL', WIRE, found, first), first, 'right', 'can0')
+    )
+    expect(links.map((placed) => placed.link)).toEqual([null, 'can0'])
+  })
+})
+
+describe('confirmGuesses', () => {
+  it("keeps each guessed arm where it is as someone's choice, a guess no longer", () => {
+    const found = hardware('guess')
+    const links = armLinks('BIMANUAL', WIRE, found, confirmGuesses(armLinks('BIMANUAL', WIRE, found, {}), {}))
+    expect(links).toEqual([
+      { arm: 'left', link: 'can0', placedBy: null },
+      { arm: 'right', link: 'can1', placedBy: null },
+    ])
+  })
+})
+
 describe('assignAndInfer', () => {
   it('puts the last arm on the last port once every other is said', () => {
-    const quad: WorkcellWire = {
+    const quad = {
       robot: { arms: ['a', 'b', 'c'].map((name, index) => arm(name, `can${index}`)) },
       cameras: [],
-    }
+    } as unknown as WorkcellWire
     const found = { ...hardware('guess'), interfaces: ['can0', 'can1', 'can2'].map((name) => link(name, null)) }
     const links = armLinks('BIMANUAL', quad, found, {})
     const ports = ['can0', 'can1', 'can2']

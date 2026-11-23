@@ -14,9 +14,10 @@ homed is dehomed to rest first; the first leg goes from there straight to the st
 arms stop where they are and go straight back to rest.
 
 Nothing stops a run on its own: a drive that stops reporting Enabled, or a joint further than the error limit off its
-target, is said with the pose, the cycle, the joint and what it saw, and the run goes on. Freezing on a fault or on an
-error makes either one freeze the run instead: the arms stop where they actually are, drives on, rather than pushing on
-toward the target, and resume goes on once every drive is Enabled again. A line per pose says how it went, and the
+target, is said with the pose, the cycle, the joint and what it saw, and the run goes on. A gripper is judged against
+a limit of its own, since a grip assist can hold it off its target by design. Freezing on a fault or on an error makes
+either one freeze the run instead: the arms stop where they actually are, drives on, rather than pushing on toward the
+target, and resume goes on with the pose, once every drive is Enabled again. A line per pose says how it went, and the
 account says the first fault and the pose it came on, the worst tracking error per joint, the range each joint reached
 against what the sequence asked for, and the hottest each drive ran.
 """
@@ -336,7 +337,10 @@ def robot_key(robot_config: anvil.workcell.RobotConfig) -> tuple[str, int]:
     """What picks a robot's sequences: its arms' variant and how many there are. Refused for a robot with leader
     arms, whose sequences are not written, or with arms of more than one variant."""
     if any(arm.role == anvil.workcell.Role.LEADER for arm in robot_config.arms):
-        message = "burn-in runs on follower arms only; choose Quest control of this robot in Robot & control first"
+        message = (
+            "burn-in runs on follower arms only; save the workcell without leader arms with PUT /workcell (Quest "
+            "control in Robot & control) first"
+        )
         raise ApiError(status_code=422, code="no_sequence", message=message)
     variants = {arm.description.variant for arm in robot_config.arms}
     if len(variants) != 1:
@@ -459,10 +463,10 @@ class Fault:
 
 
 def new_faults(
-    status_names: list[str], q_error_rad: list[float], max_error_rad: float, down: set[int], over: set[int]
+    status_names: list[str], q_error_rad: list[float], max_error_rad: list[float], down: set[int], over: set[int]
 ) -> list[Fault]:
-    """Each actuator whose drive has stopped reporting Enabled, then each Enabled one further than `max_error_rad` off
-    its target, leaving out the actuators in `down` and `over`, which were said already."""
+    """Each actuator whose drive has stopped reporting Enabled, then each Enabled one further than its `max_error_rad`
+    off its target, leaving out the actuators in `down` and `over`, which were said already."""
     faults = [
         Fault(actuator=actuator, status=status, error_rad=q_error_rad[actuator])
         for actuator, status in enumerate(status_names)
@@ -471,7 +475,7 @@ def new_faults(
     faults += [
         Fault(actuator=actuator, status=ENABLED, error_rad=error_rad)
         for actuator, error_rad in enumerate(q_error_rad)
-        if status_names[actuator] == ENABLED and abs(error_rad) > max_error_rad and actuator not in over
+        if status_names[actuator] == ENABLED and abs(error_rad) > max_error_rad[actuator] and actuator not in over
     ]
     return faults
 
@@ -515,10 +519,19 @@ class BurnIn:
         self.show = show
         self.targets = pose_targets(sequence=sequence, robot_config=robot_config)
         self.num_actuators = robot_config.num_actuators
-        self.chain_actuators = [actuator for arm in robot_config.arms for actuator in arm.chain_actuators]
+        # A drive the robot came up without is never driven: nothing it reads is a fault, and no joint is judged by it.
+        driven = runtime.latest().driven
+        self.undriven = {actuator for actuator in range(self.num_actuators) if not driven[actuator]}
+        self.chain_actuators = [
+            actuator for arm in robot_config.arms for actuator in arm.chain_actuators if actuator not in self.undriven
+        ]
         self.actuator_names = robot_config.layout().actuator_names
         self.joint_speed_radps = math.radians(start.joint_speed_dps)
-        self.max_error_rad = math.radians(start.max_error_deg)
+        grippers = {arm.gripper_actuator for arm in robot_config.arms if arm.gripper_actuator is not None}
+        self.max_error_rad = [
+            math.radians(start.gripper_max_error_deg if actuator in grippers else start.max_error_deg)
+            for actuator in range(self.num_actuators)
+        ]
         self.freeze_on_fault = start.freeze_on_fault
         self.freeze_on_error = start.freeze_on_error
         self.cycles = start.cycles
@@ -592,8 +605,8 @@ class BurnIn:
             status_names=status_names,
             q_error_rad=q_error_rad,
             max_error_rad=self.max_error_rad,
-            down=self.down,
-            over=self.over,
+            down=self.down | self.undriven,
+            over=self.over | self.undriven,
         )
         for fault in faults:
             self.say(fault=fault)
@@ -630,7 +643,7 @@ class BurnIn:
         self.report(f"paused at {self.where()}")
 
     def resume(self) -> None:
-        """Goes on with the pose it stopped on; a frozen run only once every drive is Enabled again."""
+        """Goes on with the pose it stopped on; a frozen run only once every drive it drives is Enabled again."""
         if self.mode == Mode.RUN:
             raise ApiError(status_code=409, code="running", message="the burn-in is running already")
         if self.mode == Mode.FREEZE:
@@ -638,7 +651,7 @@ class BurnIn:
             down = [
                 f"{self.actuator_names[actuator]} {status}"
                 for actuator, status in enumerate(names)
-                if status != ENABLED
+                if status != ENABLED and actuator not in self.undriven
             ]
             if down:
                 message = f"still frozen, not every drive is Enabled: {', '.join(down)}"
@@ -719,7 +732,8 @@ class BurnIn:
 
     def pose_done(self) -> None:
         self.poses_done += 1
-        worst = max(range(self.num_actuators), key=lambda actuator: self.pose_error_rad[actuator])
+        # A chain joint's: a gripper's grip assist can hold it off its target, so it would always be the worst.
+        worst = max(self.chain_actuators, key=lambda actuator: self.pose_error_rad[actuator])
         self.show(
             f"{self.where()} · {self.run_s:.0f} s · worst {self.actuator_names[worst]} "
             f"{math.degrees(self.pose_error_rad[worst]):.2f}° off · hottest drive {max(self.peak_mos_c)} °C, "
@@ -740,13 +754,14 @@ class BurnIn:
             self.hold_measured()
             self.mode = Mode.FREEZE
             self.freezes += 1
-            self.report(f"FROZEN at {said} — resume goes on once every drive is Enabled")
+            waits_on = "once every drive is Enabled" if drive_down else "at once"
+            self.report(f"FROZEN at {said} — resume goes on with the pose {waits_on}")
             return
         self.report(f"{'DRIVE DOWN' if drive_down else 'OFF TARGET'} at {said}")
 
     def summary(self) -> str:
         """The run's account in one line."""
-        worst = max(range(self.num_actuators), key=lambda actuator: self.peak_error_rad[actuator])
+        worst = max(self.chain_actuators, key=lambda actuator: self.peak_error_rad[actuator])
         return (
             f"{self.sequence.name} ended after {self.run_s:.0f} s: {self.poses_done} poses, {self.faults} faults, "
             f"{self.freezes} freezes, worst {self.actuator_names[worst]} "
@@ -804,7 +819,9 @@ class BurnIns:
         """A new run's account, before the robot is taken for it, so a start that fails says so here too."""
         with self._lock:
             if self.running:
-                raise ApiError(status_code=409, code="busy", message="a burn-in is running; stop it first")
+                raise ApiError(
+                    status_code=409, code="busy", message="a burn-in is running; stop it with DELETE /burn-in first"
+                )
             self.running, self.run, self.error, self.mount = True, None, None, mount
             self.started_at = datetime.now(tz=UTC)
             self.lines.clear()
@@ -821,13 +838,15 @@ class BurnIns:
         robot_config: anvil.workcell.RobotConfig,
         sequence: Sequence,
         start: BurnInStart,
-        failed: Callable[[], bool],
+        stopped_by: Callable[[], str | None],
     ) -> None:
-        """The run, on the robot's worker, until it ends or is stopped; then back to rest, unless the robot failed,
-        which leaves it nothing to move."""
+        """The run, on the robot's worker, until it ends or is stopped; then back to rest, unless the robot stopped it,
+        e-stopped or failed, which leaves it nothing to move. `stopped_by` says why the robot stopped it, `None` while
+        it has not; the account keeps that as its error."""
         run = None
         try:
-            self.say(f"{sequence.name}: {len(sequence.poses_deg)} poses at {start.joint_speed_dps:g} °/s")
+            resuming = f", resuming at pose {start.start_pose + 1}" if start.start_pose else ""
+            self.say(f"{sequence.name}: {len(sequence.poses_deg)} poses at {start.joint_speed_dps:g} °/s{resuming}")
             run = BurnIn(
                 runtime=runtime,
                 robot_config=robot_config,
@@ -839,39 +858,49 @@ class BurnIns:
             self.run = run
             period_s = 1.0 / POLL_HZ
             going = True
-            while going and not self._stop.is_set() and not failed():
+            while going and not self._stop.is_set() and stopped_by() is None:
                 self._answer(run=run)
                 going = run.poll()
                 time.sleep(period_s)
             if self._stop.is_set():
                 self.say(f"stopped at {run.where()}")
-            if not failed():
+            if (why := stopped_by()) is not None:
+                self.error = why
+                self.say(f"ended at {run.where()}: {why}")
+            else:
                 run.leave()
         except Exception as error:
             self.error = str(error)
             self.say(f"the burn-in stopped: {error}")
             raise
         finally:
-            self.running = False
+            # Said before the run reads as over, so whoever waits on that finds the account there.
             if run is not None:
-                logger.info("burn-in: %s", run.summary())
+                self.say(run.summary())
+            self.running = False
 
-    def ask(self, what: str) -> None:
-        """`pause`, `resume` or `stop`, done on the run's worker at its next pass; refused with no run under way, and
-        a pause unless it is running or a resume while it is."""
+    def ask(self, what: str) -> bool:
+        """`pause`, `resume` or `stop`, done on the run's worker at its next pass; refused with no run under way, but
+        for a stop, which is `False` then, and a pause unless it is running or a resume while it is."""
         run = self.run
         if not self.running:
+            if what == "stop":
+                return False
             raise ApiError(status_code=409, code="no_burn_in", message="no burn-in is running; start one first")
         # Taken however far the start has got: the run checks for it before its first pose.
         if what == "stop":
             self._stop.set()
-            return
+            return True
+        if self._stop.is_set():
+            message = "the burn-in is stopping, then going back to rest; wait for it to end"
+            raise ApiError(status_code=409, code="stopping", message=message)
         if run is None:
             raise ApiError(status_code=409, code="busy", message="the burn-in is still starting; ask again")
         if (what == "pause") != (run.mode == Mode.RUN):
             message = f"the burn-in is {run.mode}; {'resume' if what == 'pause' else 'pause'} it instead"
             raise ApiError(status_code=409, code=f"burn_in_{run.mode}", message=message)
         self._asks.append(what)
+        return True
 
     def say(self, line: str) -> None:
         """Shows `line` on the page and logs it."""

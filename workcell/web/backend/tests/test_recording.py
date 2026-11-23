@@ -80,9 +80,13 @@ def test_a_camera_that_will_not_open_is_left_out(client: TestClient) -> None:
         anvil.workcell.CameraConfig(
             name=name, device=f"/dev/v4l/by-id/{name}", mode=MODE, role=anvil.workcell.CameraRole.SCENE, link=name
         )
-        for name in (CAMERA_LINKS[0], "no_such_cam")
+        for name in (CAMERA_LINKS[0], CAMERA_LINKS[1])
     ]
     workcell.save(path=config.WORKCELL_PATH)
+    # A save refuses a link the robot lacks, so it is one a hand edited in, as an older release saved it.
+    saved = json.loads(config.WORKCELL_PATH.read_text())
+    saved["cameras"][1] |= {"name": "no_such_cam", "device": "/dev/v4l/by-id/no_such_cam", "link": "no_such_cam"}
+    config.WORKCELL_PATH.write_text(json.dumps(saved))
     errors = {camera["name"]: camera["error"] for camera in _opened(client=client, names=CAMERA_LINKS[:1])}
     assert errors["no_such_cam"].startswith("the workcell's no_such_cam camera did not open: "), errors
     assert client.post(ROBOT).status_code == 200
@@ -178,7 +182,7 @@ def test_the_cameras_stream_and_an_episode_records_them(client: TestClient, monk
 def _check_refused_while_recording(client: TestClient, episode_url: str) -> None:
     """The episode being recorded is neither compressed nor deleted under the recorder."""
     refused = client.post(f"{episode_url}/compress")
-    assert (refused.status_code, refused.json()["code"]) == (409, "not_idle"), refused.text
+    assert (refused.status_code, refused.json()["code"]) == (409, "already_recording"), refused.text
     kept = client.delete(episode_url)
     assert (kept.status_code, kept.json()["code"]) == (409, "already_recording"), kept.text
 
@@ -314,7 +318,7 @@ def _check_inspect(client: TestClient, episode_url: str) -> None:
     )
     past_end = client.get(f"{episode_url}/inspect/frame", params={"camera": CAMERA_LINKS[0], "t_s": 99})
     assert past_end.content.startswith(JPEG_START), past_end.text
-    assert client.get(f"{episode_url}/inspect/frame", params={"camera": "no_such_cam"}).json()["code"] == "no_camera"
+    assert client.get(f"{episode_url}/inspect/frame", params={"camera": "no_such_cam"}).json()["code"] == "not_found"
 
 
 def _check_annotated(client: TestClient, episode_url: str) -> list[dict]:

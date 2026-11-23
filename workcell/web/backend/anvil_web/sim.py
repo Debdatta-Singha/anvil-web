@@ -14,8 +14,12 @@ import anvil.workcell
 OFFERED_SCENES = ("workbench", "fruit_bowl")
 
 
-def offered_scenes() -> list[str]:
-    """The scenes the page offers to stand the robot in, those of `OFFERED_SCENES` the sim ships."""
+def offered_scenes(robot: anvil.workcell.RobotConfig) -> list[str]:
+    """The scenes the page offers to stand `robot` in, those of `OFFERED_SCENES` the sim ships, and none for a robot on
+    no stand: each stands it on the lift beside the workbench, at the height the lift is drawn at for a robot whose
+    stand says none, where a yam reaches into the bench."""
+    if robot.stand is None:
+        return []
     return [scene for scene in OFFERED_SCENES if scene in anvil.sim.scenes()]
 
 
@@ -44,7 +48,7 @@ class Sim:
         did. Sets none up where none stands."""
         with self._lock:
             if self._world is None or (
-                self._world_scene == self._scene() and self._world.robot.to_json() == robot.to_json()
+                self._world_scene == self._scene_for(robot=robot) and self._world.robot.to_json() == robot.to_json()
             ):
                 return False
             self._set_up(robot=robot)
@@ -56,8 +60,13 @@ class Sim:
             self._world.close()
             # Dropped before the new one is built, so a build that fails leaves none rather than a closed one cached.
             self._world = None
-        self._world_scene = self._scene()
+        self._world_scene = self._scene_for(robot=robot)
         self._world = anvil.sim.World(robot=robot, address=self.address, scene=self._world_scene)
+
+    def _scene_for(self, robot: anvil.workcell.RobotConfig) -> str | None:
+        """The scene chosen now, unless it is one offered to other robots and not `robot`, which stands on its own."""
+        scene = self._scene()
+        return None if scene in OFFERED_SCENES and scene not in offered_scenes(robot=robot) else scene
 
     def close(self) -> None:
         """Closes the world, and with it a server it started once nothing drives it."""

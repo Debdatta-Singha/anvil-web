@@ -45,7 +45,8 @@ def test_state_arrives_at_the_rate_asked_and_events_as_they_happen(client: TestC
             assert time.monotonic() < deadline_s, "no event followed the homing"
         assert (envelope["data"]["kind"], envelope["data"]["message"]) == ("phase", "the robot is homing")
 
-        socket.send_text(json.dumps({"subscribe": {"nonsense": 1}}))
+        # As bytes, which a socket may send as well as text.
+        socket.send_bytes(json.dumps({"subscribe": {"nonsense": 1}}).encode())
         while (envelope := socket.receive_json())["topic"] != "events" or envelope["data"]["kind"] != "refused":
             pass
         assert "nonsense" in envelope["data"]["message"]
@@ -117,7 +118,18 @@ def test_a_client_that_falls_behind_is_closed_to_reconnect_afresh(
     monkeypatch.setattr(stream, "CLIENT_BACKLOG", 0)
     with client.websocket_connect("/api/v1/stream") as socket:
         socket.send_text(json.dumps({"subscribe": {"events": True}}))
-        socket.send_text(json.dumps({"subscribe": {"nonsense": 1}}))
+        # As bytes, which a socket may send as well as text.
+        socket.send_bytes(json.dumps({"subscribe": {"nonsense": 1}}).encode())
         with pytest.raises(WebSocketDisconnect) as closed:
             socket.receive_json()
     assert closed.value.code == stream.CLOSE_TRY_AGAIN
+
+
+def test_a_state_sampled_again_for_another_client_keeps_the_older_ones() -> None:
+    """Two clients' passes can sample one tick; its stamp seen again is no restarted clock, so older states stay."""
+    hub = stream.Hub()
+    for t_ns in (1, 2, 2):
+        hub._keep_state(t_ns=t_ns, data={"state": {"q": [float(t_ns)]}})  # noqa: SLF001
+    assert hub.measured_q(t_ns=1) == [1.0]
+    hub._keep_state(t_ns=0, data={"state": {"q": [0.0]}})  # noqa: SLF001
+    assert hub.measured_q(t_ns=1) is None, "a stamp before the newest is a new clock"

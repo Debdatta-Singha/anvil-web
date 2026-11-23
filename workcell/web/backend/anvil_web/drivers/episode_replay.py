@@ -12,17 +12,17 @@ import queue
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 import anvil.apps
 import anvil.control
 import anvil.hw
 import anvil.workcell
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from anvil_web import config, recorder
 from anvil_web.headset import Headset
-from anvil_web.models import ApiError, ReplayCheck, RobotStatus
+from anvil_web.models import LAX, ApiError, ReplayCheck, RequestBody, RobotStatus
 from anvil_web.recorder import Recording
 
 NAME = "episode_replay"
@@ -33,16 +33,16 @@ COMMAND_HZ = 200.0
 logger = logging.getLogger(__name__)
 
 
-class Options(BaseModel, extra="forbid"):
+class Options(RequestBody):
     """The episode, by its session and index, and how to replay it: `mode` what of it, `speed` how fast, 1 the pace it
     was recorded at, and in `commands` mode `overrides`, whether each command's own tuning overrides and IK parameters
     go out with it."""
 
     session: str
     index: int
-    mode: anvil.apps.ReplayMode = anvil.apps.ReplayMode.JOINT_ANGLES
+    mode: Annotated[anvil.apps.ReplayMode, LAX] = anvil.apps.ReplayMode.JOINT_ANGLES
     speed: float = Field(default=1.0, gt=0.0, le=1.0)
-    overrides: anvil.apps.ReplayOverrides = anvil.apps.ReplayOverrides.APPLY
+    overrides: Annotated[anvil.apps.ReplayOverrides, LAX] = anvil.apps.ReplayOverrides.APPLY
 
 
 def fits(workcell: anvil.workcell.WorkcellConfig) -> list[str]:  # noqa: ARG001  an episode is checked against it on attach
@@ -59,17 +59,21 @@ def preconditions(robot_status: RobotStatus) -> list[str]:
     return reasons
 
 
-def _path(options: Options) -> Path:
-    return recorder.episode_path(
-        root=config.load_preferences().episodes_root, session=options.session, index=options.index
+def _path(options: Options, recording: Recording) -> Path:
+    return recording.finished(
+        path=recorder.episode_path(
+            root=config.load_preferences().episodes_root, session=options.session, index=options.index
+        )
     )
 
 
-def _opened(options: Options, robot_config: anvil.workcell.RobotConfig) -> anvil.apps.EpisodeReplay:
+def _opened(
+    options: Options, robot_config: anvil.workcell.RobotConfig, recording: Recording
+) -> anvil.apps.EpisodeReplay:
     """The replay `options` asks for on `robot_config`; a 422 saying why the app refused it."""
     try:
         return anvil.apps.EpisodeReplay(
-            path=_path(options=options),
+            path=_path(options=options, recording=recording),
             robot=robot_config,
             mode=options.mode,
             speed=options.speed,
@@ -105,6 +109,7 @@ def check(
     robot_config: anvil.workcell.RobotConfig | None,
     robot_status: RobotStatus,
     readiness: anvil.hw.Report | None,
+    recording: Recording,
 ) -> ReplayCheck:
     """What replaying the episode would do, before anything moves: how long it plays, what is worth a look first, and
     every reason an attach would refuse it."""
@@ -112,7 +117,7 @@ def check(
         return ReplayCheck(plan="", duration_s=0.0, warnings=[], refusals=["the robot is not up; activate it first"])
     refusals = preconditions(robot_status=robot_status)
     try:
-        replay = _opened(options=options, robot_config=robot_config)
+        replay = _opened(options=options, robot_config=robot_config, recording=recording)
     except ApiError as error:
         return ReplayCheck(plan="", duration_s=0.0, warnings=[], refusals=[*refusals, error.body.message])
     duration_s = replay.duration_s / options.speed
@@ -120,7 +125,7 @@ def check(
     warnings = hardware_warnings(recorded=replay.hardware, running=None if readiness is None else readiness.hardware)
     if leaders := robot_config.arms_where(role=anvil.workcell.Role.LEADER):
         names = " and ".join(arm.name for arm in leaders)
-        warnings.append(f"the leader arms {names} move too, on their own: stand clear of them")
+        warnings.append(f"leader arms move too, on their own ({names}): stand clear of them")
     return ReplayCheck(plan=plan, duration_s=duration_s, warnings=warnings, refusals=refusals)
 
 
@@ -129,10 +134,14 @@ class EpisodeReplay:
     flight."""
 
     def __init__(
-        self, runtime: anvil.control.Runtime, robot_config: anvil.workcell.RobotConfig, options: Options
+        self,
+        runtime: anvil.control.Runtime,
+        robot_config: anvil.workcell.RobotConfig,
+        options: Options,
+        recording: Recording,
     ) -> None:
         self._runtime = runtime
-        self._replay = _opened(options=options, robot_config=robot_config)
+        self._replay = _opened(options=options, robot_config=robot_config, recording=recording)
         self._num_actuators = robot_config.num_actuators
         self._options = options
         self._kind: type = anvil.control.JointTrajectoryController
@@ -158,7 +167,6 @@ class EpisodeReplay:
     def detach(self) -> None:
         self._stopped.set()
         self._thread.join()
-        self._runtime.activate(controller=self._runtime.controller(kind=anvil.control.JointController))
 
     def pause(self) -> None:
         with self._lock:
@@ -255,6 +263,6 @@ def attach(  # noqa: PLR0913, PLR0917  every driver is attached with the same pa
     options: Options,
     requests: queue.SimpleQueue,  # noqa: ARG001  nothing here asks the backend for anything
     headset: Headset,  # noqa: ARG001  nothing here drives the headset
-    recording: Recording,  # noqa: ARG001  the operator records a replay as anything else, with the usual buttons
+    recording: Recording,
 ) -> EpisodeReplay:
-    return EpisodeReplay(runtime=runtime, robot_config=robot_config, options=options)
+    return EpisodeReplay(runtime=runtime, robot_config=robot_config, options=options, recording=recording)

@@ -1,6 +1,7 @@
 import { ChevronRight, Play } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 
+import type { Schemas } from '@/api/client'
 import { type Collisions, useCollisions } from '@/api/collisions'
 import { useExperimental } from '@/api/experimental'
 import { Card, CardLabel } from '@/components/ui/Card'
@@ -22,14 +23,7 @@ export type Hand = 'left' | 'right'
 const HANDS: Hand[] = ['left', 'right']
 
 /** One controller's haptic for one cue, as `GET /quest/config` carries it; only a cue that lasts has a repeat. */
-interface HapticWire {
-  enabled: boolean
-  amplitude: number
-  duration_ns: number
-  count: number
-  gap_ns: number
-  repeat_ns?: number | null
-}
+type HapticWire = Schemas['HapticWire'] & Partial<Pick<Schemas['HeldHapticWire'], 'repeat_ns'>>
 
 type HapticField = 'enabled' | 'amplitude' | 'duration_ns' | 'count' | 'gap_ns' | 'repeat_ns'
 
@@ -66,9 +60,7 @@ const CUES = [
 export type CueName = (typeof CUES)[number]['name']
 
 /** What the controllers feel, each cue for each hand, and how far from its path an arm's contact is felt. */
-export type HapticsWire = Record<CueName, Record<Hand, HapticWire>> & {
-  contact_range: { deadband_m: number; full_m: number }
-}
+type HapticsWire = Schemas['HapticsWire']
 
 /** One cue on one hand: what a row of the table sets. */
 interface Slot {
@@ -270,8 +262,8 @@ function Row({
   onToggle?: () => void
   feel?: (hand: Hand) => void
 }) {
-  const values = slots.map(({ cue, hand }) => haptics[cue][hand])
-  const held = slots.filter(({ cue }) => isHeld(cue)).map(({ cue, hand }) => haptics[cue][hand])
+  const values: HapticWire[] = slots.map(({ cue, hand }) => haptics[cue][hand])
+  const held = slots.filter(({ cue }) => isHeld(cue)).map(({ cue, hand }): HapticWire => haptics[cue][hand])
   const of = <K extends HapticField>(field: K, from = values) => shared(from.map((haptic) => haptic[field]))
   const enabled = of('enabled')
   const count = of('count')

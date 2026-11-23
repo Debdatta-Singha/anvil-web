@@ -83,8 +83,8 @@ const FLASH_MS = 600
 const FLASH_STEPS = 10
 const PICKED_GLOW = 0x401400
 // The links a collision rule acts on glow amber, and a line runs across the gap between them, drawn through whatever
-// hides it: bright while the collision stop holds the arms, fainter for a warning.
-const CLOSE = { holding: 0x7a5200, warning: 0x3d2900 } as const
+// hides it: bright while the collision stop holds the arms, fainter for a warning or a hold homing passes by.
+const CLOSE = { holding: 0x7a5200, warning: 0x3d2900, exempt: 0x3d2900 } as const
 const GAP_LINE = 0xf59e0b
 const GAP_END_M = 0.006
 const GHOST = 0x4f7cac

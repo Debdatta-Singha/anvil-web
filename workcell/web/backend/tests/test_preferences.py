@@ -35,6 +35,7 @@ def test_a_preferences_patch_leaves_what_it_does_not_name(client: TestClient) ->
         {"no_such_field": True},
         {"setup_guide": {"hiden": True}},
         {"annotation_presets": None},
+        {"motor_protection": {"warn_torque_share": 5}},
         {"episodes_root": ""},
         {"pinned_session": "../folds"},
     ):
@@ -127,10 +128,10 @@ def test_preferences_that_are_not_json_are_set_aside_by_the_next_save_and_the_de
     config.PREFERENCES_PATH.write_text('{"driver": "quest", "strict_')
     assert client.get("/api/v1/preferences").json() == config.Preferences().model_dump(mode="json")
     assert config.PREFERENCES_PATH.read_text() == '{"driver": "quest", "strict_', "a read leaves the file"
-    patched = client.patch("/api/v1/preferences", json={"strict_start": True})
+    patched = client.patch("/api/v1/preferences", json={"strict_start": False})
     assert patched.status_code == 200, patched.text
     assert config.UNREADABLE_PREFERENCES_PATH.read_text() == '{"driver": "quest", "strict_'
-    assert config.load_preferences().strict_start
+    assert not config.load_preferences().strict_start
 
 
 @pytest.mark.usefixtures("client")
@@ -159,9 +160,9 @@ def test_preferences_save_only_what_differs_from_the_defaults_and_ones_a_newer_r
     newer = config.PREFERENCES_VERSION + 1
     config.PREFERENCES_PATH.write_text(json.dumps(saved | {"version": newer}))
     assert not config.load_preferences().auto_compress, "the defaults hold"
-    config.update_preferences(change=lambda preferences: preferences.model_copy(update={"strict_start": True}))
+    config.update_preferences(change=lambda preferences: preferences.model_copy(update={"strict_start": False}))
     assert json.loads(config.PREFERENCES_PATH.with_suffix(f".json.v{newer}").read_text())["auto_compress"]
-    assert config.load_preferences().strict_start
+    assert not config.load_preferences().strict_start
 
 
 def test_a_field_this_release_cannot_read_or_does_not_know_is_kept_through_a_save_until_it_is_changed() -> None:
@@ -173,10 +174,10 @@ def test_a_field_this_release_cannot_read_or_does_not_know_is_kept_through_a_sav
     preferences = config.load_preferences()
     assert (preferences.health_window, preferences.auto_compress) == (config.HealthWindow.EPISODE, True)
 
-    config.update_preferences(change=lambda preferences: preferences.model_copy(update={"strict_start": True}))
+    config.update_preferences(change=lambda preferences: preferences.model_copy(update={"strict_start": False}))
     assert json.loads(config.PREFERENCES_PATH.read_text()) == newer | {
         "saved_by": config.SAVED_BY,
-        "strict_start": True,
+        "strict_start": False,
     }
     config.update_preferences(
         change=lambda preferences: preferences.model_copy(update={"health_window": config.HealthWindow.LAST_60_S})
@@ -192,8 +193,9 @@ def changed_preferences() -> config.Preferences:
     it, and the keyboard's each edited, the force feedback turned on, the motor protection's levels changed, the
     robot's start and limits, a collision rule and a keep-out box's, a slower gain slew, a tuning profile, its presets
     each holding an arm tuned apart, an annotation, the alpha features, a glove's calibration, the 3D view's overlays,
-    coordinate frames and camera views, the cameras kept to the box, the health window and the sim's scene. A version 5
-    file holds the first of those, up to the annotation, but for the arms tuned apart."""
+    coordinate frames and camera views, the cameras kept to the box, the health window, the shares of frames lost the
+    header and an episode are held to, and the sim's scene. A version 5 file holds the first of those, up to the
+    annotation, but for the arms tuned apart."""
     quest_config = anvil.apps.QuestConfig.shipped(family="openyam")
     quest_config.position_scale = 1.7
     quest_config.axis_lock = ["world:z", "gripper:z"]
@@ -220,7 +222,7 @@ def changed_preferences() -> config.Preferences:
             "temperature": {"levels": [{"below_cutoff_c": 12.5, "action": "disable"}], "clear_c": 7.5},
             "torque": {"levels": [{"share": 0.45, "for_s": 1.5, "action": "park"}], "clear_share": 0.1},
         },
-        strict_start=True,
+        strict_start=False,
         position_limits=False,
         self_collision=config.CollisionRule(action=config.CollisionAction.WARN, margin_m=0.03),
         keep_out_rules={
@@ -279,6 +281,8 @@ def changed_preferences() -> config.Preferences:
         ),
         cameras_on_box_only=True,
         health_window=config.HealthWindow.LAST_10_S,
+        health_lost_pct=12.5,
+        episode_lost_pct=7.5,
         sim_scene="fruit_bowl",
     )
 
@@ -329,6 +333,32 @@ def test_a_quest_button_that_carried_its_axis_lock_reads_as_the_arms_lock() -> N
     config.PREFERENCES_PATH.write_text(json.dumps({"version": 1, "quest_configs": {"openyam": {"bindings": bindings}}}))
     kept = config.load_preferences().quest_configs["openyam"]
     assert (kept["bindings"]["right_a"], kept["axis_lock"]) == ("toggle_axis_lock:right", ["gripper:z", "world:x"])
+
+
+def test_a_quest_pivot_kept_past_the_wrist_reads_as_the_bound_on_its_side() -> None:
+    """Version 3 refuses a pivot further than `PIVOT_MAX_M` out, which would cost one kept before its configuration."""
+    config.PREFERENCES_PATH.parent.mkdir(parents=True, exist_ok=True)
+    kept = {"openarm": {"pivot_m": 1e200, "position_scale": 1.7}, "openyam": {"pivot_m": -0.11}}
+    config.PREFERENCES_PATH.write_text(json.dumps({"version": 2, "quest_configs": kept}))
+    read = config.load_preferences().quest_configs
+    assert read == {"openarm": {"pivot_m": config.PIVOT_MAX_M, "position_scale": 1.7}, "openyam": {"pivot_m": -0.11}}
+
+
+def test_a_quest_protection_or_driver_value_a_check_now_refuses_reads_as_the_shipped_one() -> None:
+    """Version 3 checks both closer: each refused field is dropped, and the others kept beside them still read."""
+    config.PREFERENCES_PATH.parent.mkdir(parents=True, exist_ok=True)
+    haptics = json.loads(anvil.apps.QuestConfig.shipped(family="openyam").to_json())["haptics"]
+    haptics["recording_start"]["left"] |= {"duration_ns": 10**12, "count": 10**6}
+    quest = {"position_scale": 1.7, "haptics": haptics, "grip_open_m": -1.0}
+    never_cool = {"levels": [{"below_cutoff_c": 1e9, "action": "park"}]}
+    protection = {"temperature": never_cool, "torque": {"clear_share": 0.1}}
+    options = {"command_hz": 1.0, "motion_frame": "world"}
+    saved = {"version": 2, "quest_configs": {"openyam": quest}, "motor_protection": protection, "options": options}
+    config.PREFERENCES_PATH.write_text(json.dumps(saved))
+    preferences = config.load_preferences()
+    assert preferences.quest_configs == {"openyam": {"position_scale": 1.7}}
+    assert preferences.motor_protection == {"torque": {"clear_share": 0.1}}
+    assert preferences.options == {"motion_frame": "world"}
 
 
 def _shape(text: str) -> dict[str, object]:

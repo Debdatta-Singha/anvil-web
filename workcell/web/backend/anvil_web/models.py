@@ -12,10 +12,35 @@ import anvil.control
 import anvil.hw
 import anvil.recorder
 import anvil.workcell
-from pydantic import BaseModel, Field, PlainSerializer, PlainValidator, StringConstraints, WithJsonSchema
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PlainSerializer,
+    PlainValidator,
+    Strict,
+    StringConstraints,
+    WithJsonSchema,
+    field_validator,
+)
+from pydantic_core import PydanticCustomError
 
 from . import config
 from .config import ArmPreset, GripperPreset, TuningProfile
+from .port import MAX_PORT, MIN_PORT
+from .sdk_schemas import KeyboardConfig, ProtectionLimits, QuestConfig
+
+# On a request field whose type JSON can only state as its value, an enum given as its text or a tuple as an array,
+# which strict parsing refuses as not that type; what such a field holds is parsed strictly still.
+LAX = Strict(strict=False)
+
+
+class RequestBody(BaseModel):
+    """A request's body, parsed strictly: a `"yes"` is no bool and a `"1"` no number, and a field it does not have is
+    refused rather than passed over."""
+
+    model_config = ConfigDict(strict=True, extra="forbid")
+
 
 # What a profile or a preset is called: how the operator tells them apart, so never blank.
 type Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
@@ -28,7 +53,7 @@ def _from_base64(value: object) -> bytes:
         return value
     if not isinstance(value, str):
         message = "give the bytes as base64 text"
-        raise TypeError(message)
+        raise ValueError(message)  # noqa: TRY004  pydantic answers a ValueError with a 422
     try:
         return base64.b64decode(value, validate=True)
     except binascii.Error as error:
@@ -70,13 +95,13 @@ class PresetShape(BaseModel):
     leaders: bool
 
 
-class RobotDown(BaseModel, extra="forbid"):
+class RobotDown(RequestBody):
     """`DELETE /robot`. `dehome` plays the homing run backwards to rest first, when the robot is homed."""
 
     dehome: bool = True
 
 
-class ZeroInPlace(BaseModel, extra="forbid"):
+class ZeroInPlace(RequestBody):
     """`POST /zeroing/zero`: every joint of the workcell's arm `arm` zeroed and saved, `kind` being `working`, zeroed
     where it stands, or `restore`, its working zero put back to the factory zero; the factory zero itself is never
     written. `interface` is the link, else the one the arm is found on."""
@@ -86,31 +111,31 @@ class ZeroInPlace(BaseModel, extra="forbid"):
     kind: Literal["working", "restore"] = "working"
 
 
-class ZeroingStart(BaseModel, extra="forbid"):
-    """`POST /zeroing`: a `sweep`, the arm held passive while someone moves each joint through its range by hand, or
-    the `auto` run, which drives the arm into its hard stops by itself once started. `motors` limits a sweep to those
-    joints, as `["J1", "J2"]`, and the automatic run to `["J1"]`, an OpenYAM's base alone; `allow_missing` lets a sweep
-    go on without one that does not answer. `version` zeroes against that version of the arm's family rather than the
-    saved workcell's, the build a mount switch makes it."""
+class ZeroingStart(RequestBody):
+    """`POST /zeroing`: a `sweep`, the arm held passive while someone moves each joint through its range by hand, or the
+    `auto` run, which drives the arm into its hard stops by itself once started. `joints` limits a sweep to those
+    joints, as `["joint_1", "gripper"]`, and the automatic run to `["joint_1"]`, an OpenYAM's base alone;
+    `allow_missing` lets a sweep go on without one that does not answer. `version` zeroes against that version of the
+    arm's family rather than the saved workcell's, the build a mount switch makes it."""
 
     arm: str
     interface: str | None = None
     run: Literal["sweep", "auto"]
-    motors: list[str] | None = None
+    joints: list[str] | None = None
     allow_missing: bool = False
     version: int | None = None
 
 
-class WorkcellVersion(BaseModel, extra="forbid"):
+class WorkcellVersion(RequestBody):
     """`PUT /workcell/version`: the saved workcell's arms rebuilt as `version` of their family."""
 
     version: int
 
 
-class ZeroingCommit(BaseModel, extra="forbid"):
-    """`POST /zeroing/commit`: `motor` zeroes that one joint of a sweep, which carries on; without it, the run whole."""
+class ZeroingCommit(RequestBody):
+    """`POST /zeroing/commit`: `joint` zeroes that one joint of a sweep, which carries on; without it, the run whole."""
 
-    motor: str | None = None
+    joint: str | None = None
 
 
 class ZeroingStatus(BaseModel):
@@ -132,22 +157,57 @@ class ZeroingStatus(BaseModel):
     error: str | None
 
 
-class EnableLink(BaseModel, extra="forbid"):
-    """`PUT /hardware/enabled`: the link whose motors to enable limp."""
+class MotorAddress(RequestBody):
+    """A motor on a link, by the address it listens on and the one it replies from."""
+
+    slave: int = Field(ge=0, le=255)
+    master: int = Field(ge=0, le=255)
+
+
+class EnableLink(RequestBody):
+    """`PUT /hardware/enabled`: the link and its motors to enable limp, as `GET /hardware` surveyed them, so lighting
+    them does not wait on a sweep of the link's every address again."""
 
     interface: str
+    motors: list[MotorAddress]
 
 
-class Activate(BaseModel, extra="forbid"):
-    """`POST /robot/activate`: the controller to make active, by the name the runtime knows it by."""
+class ControllerChoice(RequestBody):
+    """`POST /robot/controller`: the controller to make active, by the name the runtime knows it by."""
 
     controller: str
 
 
-class SimChoice(BaseModel, extra="forbid"):
+class SimChoice(RequestBody):
     """`PUT /robot/sim`: whether Activate brings the robot up in the sim, rather than on the drives."""
 
     sim: bool
+
+
+class SimPick(RequestBody):
+    """`POST /robot/sim/pick`: a point of a picture `GET /robot/sim/view` sent, each fraction 0 to 1 from the top left,
+    and the picture's width over its height."""
+
+    x_frac: float
+    y_frac: float
+    aspect_ratio: float
+
+
+class SimPicked(BaseModel):
+    """What the sim's free camera sees at a point of its picture: the body there, by name, the point on it in the sim's
+    world frame, and the same point in the robot's own, the frame `tcp` is in and an `ee_pose` target is written in."""
+
+    body: str
+    point_m: tuple[float, float, float]
+    robot_point_m: tuple[float, float, float]
+
+
+class ActuatorJoint(BaseModel):
+    """An actuator, by its index in actuator order and the arm and joint it drives."""
+
+    actuator: int
+    arm: str
+    joint: str
 
 
 class JointFault(BaseModel):
@@ -160,13 +220,13 @@ class JointFault(BaseModel):
     status: str
 
 
-class KeepOutBox(BaseModel, extra="forbid"):
+class KeepOutBox(RequestBody):
     """A box in the workcell the robot is kept out of, as `anvil.workcell.KeepOutBox` states it: square to the robot
     URDF's root frame, `center_m` its middle and `size_m` its length along each of that frame's axes."""
 
     name: str
-    center_m: tuple[float, float, float]
-    size_m: tuple[float, float, float]
+    center_m: Annotated[tuple[float, float, float], LAX]
+    size_m: Annotated[tuple[float, float, float], LAX]
 
 
 class CollisionBox(KeepOutBox):
@@ -175,18 +235,21 @@ class CollisionBox(KeepOutBox):
     rule: config.CollisionRule = config.CollisionRule()
 
 
-class Collisions(BaseModel, extra="forbid"):
+class Collisions(RequestBody):
     """What happens as a link of one arm closes on one of another arm or of the torso, `self_collision`, as two links
     of one arm close, `within_arm_collision`, and as the arms close on every keep-out box of the workcell, each with its
     own rule, in the workcell's order. Box names are unique: a rule is kept by its box's name. `default_margins_m` is
-    the margin a rule doing each action holds unless it states its own, which a request's is passed over for."""
+    the margin a rule doing each action holds unless it states its own. `collision_avoidance` is whether the rules act
+    at all: while it is off, as the experimental preference ships, every rule does nothing whatever its action says,
+    until `PATCH /preferences` turns it on. A request's last two are passed over."""
 
     self_collision: config.CollisionRule
     within_arm_collision: config.CollisionRule
     boxes: list[CollisionBox]
-    default_margins_m: dict[config.CollisionAction, float] = {
+    default_margins_m: dict[Annotated[config.CollisionAction, LAX], float] = {
         action: config.default_margin_m(action=action) for action in config.CollisionAction
     }
+    collision_avoidance: bool = False
 
 
 class KeepOutGap(BaseModel):
@@ -199,11 +262,13 @@ class KeepOutGap(BaseModel):
 
 
 class CollisionState(StrEnum):
-    """What a collision rule does about something near now: the collision stop holds the arms for it, or a rule that
-    only warns warns of it."""
+    """What a collision rule does about something near now: the collision stop holds the arms for it, a rule that only
+    warns warns of it, or a rule that holds would hold the arms for it but the run under way, homing or its way back,
+    passes the stop by."""
 
     HOLDING = "holding"
     WARNING = "warning"
+    EXEMPT = "exempt"
 
 
 class NearCollision(BaseModel):
@@ -268,19 +333,19 @@ class Placement(BaseModel):
     nearest_pair: NearestPair | None
 
 
-class MountChange(BaseModel, extra="forbid"):
+class MountChange(RequestBody):
     """Where the copy of the unit `prefix` names now stands, how far it is turned about the vertical, and how far it is
-    tilted, as `anvil.workcell.Mount` states each."""
+    tilted, as `anvil.workcell.Mount` states each; one left out keeps what it had."""
 
     prefix: str
-    xyz_m: tuple[float, float, float]
-    yaw_rad: float
-    roll_rad: float
-    pitch_rad: float
+    xyz_m: Annotated[tuple[float, float, float], LAX] | None = None
+    yaw_rad: float | None = None
+    roll_rad: float | None = None
+    pitch_rad: float | None = None
 
 
-class PlacementChange(BaseModel, extra="forbid"):
-    """`PUT /workcell/placement`: each mount moved, by its prefix, and each arm's new finger set, by the arm's name; a
+class PlacementChange(RequestBody):
+    """`PATCH /workcell/placement`: each mount moved, by its prefix, and each arm's new finger set, by the arm's name; a
     mount or an arm left out keeps what it had."""
 
     mounts: list[MountChange] = []
@@ -329,11 +394,14 @@ class Homing(BaseModel):
 
 class TcpPose(BaseModel):
     """One arm's tool frame where its measured joints put it, in the world frame, as an `ee_pose` target is written:
-    `position_m` x y z and `orientation` a unit quaternion x y z w. `ik_residual_m` is how far from its target the
-    `ee_pose` controller's latest solve for the arm ended, meters, which a target out of reach leaves large: the arm
-    goes to the nearest pose it can reach instead. 0 before its first solve, `None` while another controller is
+    `position_m` x y z and `orientation` a unit quaternion x y z w. On a gripper the stack drives it sits between the
+    jaws just back from the fingertips, its z out along the fingers and the jaws closing along its y, so a grasp puts
+    it where the object is to be held; on an arm without one it is the flange. `ik_residual_m` is how far from its
+    target the `ee_pose` controller's latest solve for the arm ended, meters, which a target out of reach leaves large:
+    the arm goes to the nearest pose it can reach instead. 0 before its first solve, `None` while another controller is
     active. `grip_m` is the jaw opening its gripper's measured angle comes to, as an `ee_pose` target's `grip_m` is
-    written, `None` for an arm whose gripper the stack does not drive."""
+    written, `None` for an arm whose gripper the stack does not drive: a little below 0 while the jaws squeeze shut
+    past the closed angle the description maps."""
 
     position_m: list[float]
     orientation: list[float]
@@ -371,53 +439,31 @@ class OverloadedMotor(BaseModel):
     action: anvil.control.ProtectionAction
 
 
+class UnwatchedMotor(BaseModel):
+    """One motor no protection level can be judged for now, as `anvil.control.UnwatchedMotor` reports it, with the arm
+    and joint its actuator is, and `why`: its drive has not said the temperature its windings or its driver stage cut
+    out at, or has stopped answering."""
+
+    actuator: int
+    arm: str
+    joint: str
+    why: anvil.control.Unwatched
+
+
 class MotorProtection(BaseModel):
     """What motor protection makes of the robot now: `action` the most severe any motor is over a level for, `None`
     while none is, since `since`; `hot` each motor over a temperature level, the nearest its cutoff first, and
-    `overloaded` each over a torque level, the nearest its full scale first; and `why` the one that asks for `action`,
-    as a person reads it. While `action` is `hold`, `park` or `disable`, nothing new may drive the arms."""
+    `overloaded` each over a torque level, the nearest its full scale first; `unwatched` each motor it cannot judge,
+    which no level protects, and `unwatched_why` those as a person reads them; and `why` the one that asks for
+    `action`, as a person reads it. While `action` is `hold`, `park` or `disable`, nothing new may drive the arms."""
 
     action: anvil.control.ProtectionAction | None = None
     hot: list[HotMotor] = []
     overloaded: list[OverloadedMotor] = []
+    unwatched: list[UnwatchedMotor] = []
+    unwatched_why: str | None = None
     since: datetime | None = None
     why: str | None = None
-
-
-class TemperatureLevel(BaseModel, extra="forbid"):
-    """One temperature level, as `anvil.control.TemperatureLevel` states it."""
-
-    below_cutoff_c: float
-    action: anvil.control.ProtectionAction
-
-
-class TemperatureLimits(BaseModel, extra="forbid"):
-    """The temperature levels, as `anvil.control.TemperatureLimits` states them."""
-
-    levels: list[TemperatureLevel]
-    clear_c: float
-
-
-class TorqueLevel(BaseModel, extra="forbid"):
-    """One torque level, as `anvil.control.TorqueLevel` states it."""
-
-    share: float
-    for_s: float
-    action: anvil.control.ProtectionAction
-
-
-class TorqueLimits(BaseModel, extra="forbid"):
-    """The torque levels, as `anvil.control.TorqueLimits` states them."""
-
-    levels: list[TorqueLevel]
-    clear_share: float
-
-
-class ProtectionLimits(BaseModel, extra="forbid"):
-    """The limits motor protection holds the robot to, as `anvil.control.ProtectionLimits` states them."""
-
-    temperature: TemperatureLimits
-    torque: TorqueLimits
 
 
 class ProtectionView(BaseModel):
@@ -435,11 +481,22 @@ class Driving(StrEnum):
     POLICY = "policy"
 
 
+class EeTarget(BaseModel):
+    """One arm's absolute target in the policy's last `ee_pose` command, as an `ee_pose` target is written."""
+
+    position_m: list[float]
+    orientation: list[float]
+    grip_m: float | None
+
+
 class PolicyState(BaseModel):
     """`GET /policy`: who has the arms, the teleop driver or the policy, and the policy's side since the robot came up:
     the client it was last named as, the controller the last command it took named, `None` before the first, how many
     commands it took and how many it refused while teleop drove or a motion had the arms, how long ago the client last
-    sent one, either way, `None` before the first, and whether a motion has it paused."""
+    sent one, either way, `None` before the first, and whether a motion has it paused. `ee_targets` is where the last
+    command, an `ee_pose` one, sends each arm, while the policy still drives them there, `None` for an arm it held:
+    what a move by a step goes on from, since the arm settles a little short of its target. `None` while there is no
+    such command."""
 
     driving: Driving
     client: str | None
@@ -448,12 +505,13 @@ class PolicyState(BaseModel):
     blocked: int
     since_last_sent_s: float | None
     paused: bool
+    ee_targets: list[EeTarget | None] | None = None
 
 
-class DrivingChange(BaseModel, extra="forbid"):
+class DrivingChange(RequestBody):
     """`PUT /driving`: who the arms go to."""
 
-    by: Driving
+    by: Annotated[Driving, LAX]
 
 
 class RobotStatus(BaseModel):
@@ -461,15 +519,25 @@ class RobotStatus(BaseModel):
     is every drive reporting a fault right now: the robot stays `up` through one, and the page says what to do.
     `estoppable` is whether `POST /robot/estop` has something moving the arms to stop. `started_despite` is each part
     that did not answer when the robot came up with strict start off, which it would otherwise have refused on.
-    `position_limits` is whether the controllers hold the arms to their travel, `None` while the robot is down.
+    `position_limits` is whether the controllers hold the arms to their travel, and `collision_avoidance` whether the
+    collision rules act on the arms, each `None` while the robot is down.
     `keep_out` is how near the arms stand to each of the workcell's keep-out boxes, as the collision stop last
-    looked. `collisions` is what the collision stop holds the arms for and each warning a rule gives now, the hold
-    first, then nearest first; empty while nothing is that near or the robot is not up. `tcp` is each arm's tool frame,
-    in the workcell's arm order, empty while there is no loop to read. `sim` is whether the robot is in the sim: up,
+    looked. `collisions` is what the collision stop holds the arms for and each warning a rule gives now, and while a
+    homing run plays each hold it passes by, the hold first, then nearest first; empty while nothing is that near or
+    the robot is not up. `tcp` is each arm's tool frame, in the workcell's arm order, empty while there is no loop to
+    read, and `q_rad` each actuator's measured position, as a `joint` command's `q_rad` is written, `None` while there
+    is none. An actuator whose drive has not answered since the robot came up, or has gone silent, has no measured
+    position: its `q_rad` entry is `None`, and so is its arm's `tcp`, or for a gripper's drive only the `tcp`'s
+    `grip_m`. `sim` is whether the robot is in the sim: up,
     what it came up on; down, what Activate brings it up on, as `PUT /robot/sim` chose. `protection` is what motor
     protection makes of the motors' temperatures and torques, nothing over any level while the robot is down.
     `policy` is who has the arms and what the policy has sent, `None` until the policy is first handed them since the
-    robot came up."""
+    robot came up. `t_ns` is the hw interface's stamp on the tick the loop's numbers, `tcp` and `q_rad` were read at, as
+    a `state` message from `WS /stream` is stamped: `CLOCK_MONOTONIC` on real drives, simulated time in the sim.
+    `achieved_hz` is the loop's ticks per second averaged since the robot came up, not its rate now. Those numbers,
+    `t_ns`, `tcp` and `q_rad` are the tick the robot failed on, not live, while `fault_tick` is true.
+    `guards_fired_since_activation` is a bitmask, bit n for actuator n as `q_rad` orders them, of the actuators a guard
+    clamped since the active controller took over; `guards_fired_since_activation_joints` names the same actuators."""
 
     phase: Phase
     homed: bool
@@ -484,14 +552,19 @@ class RobotStatus(BaseModel):
     total_us: int | None = None
     most_late_us: int | None = None
     guards_fired_since_activation: int | None = None
+    guards_fired_since_activation_joints: list[ActuatorJoint] = []
+    t_ns: int | None = None
+    fault_tick: bool = False
     faults: list[JointFault] = []
     error: str | None = None
     started_despite: list[str] = []
     position_limits: bool | None = None
+    collision_avoidance: bool | None = None
     keep_out: list[KeepOutGap] = []
     collisions: list[NearCollision] = []
     protection: MotorProtection = MotorProtection()
-    tcp: list[TcpPose] = []
+    tcp: list[TcpPose | None] = []
+    q_rad: list[float | None] | None = None
     policy: PolicyState | None = None
 
 
@@ -514,7 +587,7 @@ class DriverInfo(BaseModel):
     options_schema: dict[str, Any]
 
 
-class DriverAttach(BaseModel, extra="forbid"):
+class DriverAttach(RequestBody):
     """`PUT /driver`: the driver to attach, by name, and its options; those left out take its defaults."""
 
     name: str
@@ -534,9 +607,10 @@ class ReplayCheck(BaseModel):
 
 
 class DriverState(BaseModel):
-    """The attached driver: its name, the options it was attached with, and its own status."""
+    """The attached driver: its name, the options it was attached with, and its own status; with none attached, a
+    `None` name and both empty."""
 
-    name: str
+    name: str | None
     options: dict[str, Any]
     status: dict[str, Any]
 
@@ -554,15 +628,7 @@ class HeadsetStatus(BaseModel):
     about: anvil.apps.QuestAbout | None
 
 
-class ForceFeedback(BaseModel):
-    """`GET /force-feedback`: how hard each leader is pulled toward where its follower stands, the controller's own
-    `ForceFeedback`. `stiffness_share` is each leader joint's kp as a share of its follower's, 0 to 0.4."""
-
-    enabled: bool
-    stiffness_share: float
-
-
-class Engagement(BaseModel, extra="forbid"):
+class Engagement(RequestBody):
     """`GET /engagement`: whether the followers mirror their leaders. Off, they hold still and the leaders float, so
     the leaders can be repositioned; turned on, each follower is moved to its leader before mirroring resumes."""
 
@@ -570,7 +636,7 @@ class Engagement(BaseModel, extra="forbid"):
 
 
 class TuningProfileView(TuningProfile):
-    """One profile as `GET /tuning/profiles` lists it: why its arm preset cannot be applied to the workcell's arms,
+    """One profile as `GET /tuning/profiles` lists it: why its arm preset cannot be applied to the workcell's robot,
     `null` when it can, and whether its controller is on it, which the next robot up starts the controller on."""
 
     unfit: str | None
@@ -578,7 +644,7 @@ class TuningProfileView(TuningProfile):
 
 
 class ArmPresetView(ArmPreset):
-    """One arm preset as `GET /tuning/profiles` lists it: why it cannot be applied to the workcell's arms, `null` when
+    """One arm preset as `GET /tuning/profiles` lists it: why it cannot be applied to the workcell's robot, `null` when
     it can, and the profiles made with it, by number."""
 
     unfit: str | None
@@ -586,23 +652,25 @@ class ArmPresetView(ArmPreset):
 
 
 class GripperPresetView(GripperPreset):
-    """One gripper preset as `GET /tuning/profiles` lists it: whether an arm of the workcell carries its gripper, and
-    the profiles made with it, by number."""
+    """One gripper preset as `GET /tuning/profiles` lists it: whether an arm of the workcell carries its gripper,
+    `null` with no workcell to judge it against, and the profiles made with it, by number."""
 
-    fits: bool
+    fits: bool | None
     profiles: list[int]
 
 
 class TuningProfiles(BaseModel):
     """`GET /tuning/profiles`: every tuning profile and the arm and gripper presets they are made of, judged against the
-    workcell the robot is up with, else the saved one."""
+    workcell the robot is up with, else the saved one: its arms and the controllers its robot holds. `judged` is false
+    with neither, every `unfit` and `fits` then `null`."""
 
+    judged: bool
     profiles: list[TuningProfileView]
     arm_presets: list[ArmPresetView]
     gripper_presets: list[GripperPresetView]
 
 
-class TuningProfileCreate(BaseModel, extra="forbid"):
+class TuningProfileCreate(RequestBody):
     """`POST /tuning/profiles`: a profile of `controller` made of the arm preset `arm_preset` numbers, one of that
     controller's, and the gripper preset `gripper_preset` numbers, or none."""
 
@@ -612,23 +680,33 @@ class TuningProfileCreate(BaseModel, extra="forbid"):
     gripper_preset: int | None = None
 
 
-class TuningProfilePatch(BaseModel, extra="forbid"):
-    """`PATCH /tuning/profiles/{id}`: a new name, another arm preset, another gripper preset (`null` for none). A
-    profile its controller is on is applied again once edited."""
+class TuningProfilePatch(RequestBody):
+    """`PATCH /tuning/profiles/{id}`: a new name, another arm preset, another gripper preset (`null` for none); a field
+    left out is kept, and a profile has a name and an arm preset, so `null` for either is refused. A profile its
+    controller is on is applied again once edited."""
 
     name: Name | None = None
     arm_preset: int | None = None
     gripper_preset: int | None = None
 
+    @field_validator("name", "arm_preset")
+    @classmethod
+    def _not_removed(cls, value: object) -> object:
+        if value is None:
+            # Worded as pydantic's own, which the error handler reads as `<field> should ...`.
+            error_type, message = "kept", "Input should be left out to keep it, since a profile always has one"
+            raise PydanticCustomError(error_type, message)
+        return value
 
-class ArmPresetCreate(BaseModel, extra="forbid"):
+
+class ArmPresetCreate(RequestBody):
     """`POST /tuning/arm-presets`: a preset saved from the arm gains and speeds `controller` runs now."""
 
     name: Name
     controller: str
 
 
-class ArmPresetPatch(BaseModel, extra="forbid"):
+class ArmPresetPatch(RequestBody):
     """`PATCH /tuning/arm-presets/{id}`: a new name, and `capture` takes the arm gains and speeds its controller runs
     now. Every profile made with it that its controller is on is applied again once edited."""
 
@@ -636,7 +714,7 @@ class ArmPresetPatch(BaseModel, extra="forbid"):
     capture: bool = False
 
 
-class GripperPresetCreate(BaseModel, extra="forbid"):
+class GripperPresetCreate(RequestBody):
     """`POST /tuning/gripper-presets`: a preset saved from the settings `controller` runs `gripper` (`family/vN`)
     with now, the first arm's gripper when none is named."""
 
@@ -645,7 +723,7 @@ class GripperPresetCreate(BaseModel, extra="forbid"):
     gripper: str | None = None
 
 
-class GripperPresetPatch(BaseModel, extra="forbid"):
+class GripperPresetPatch(RequestBody):
     """`PATCH /tuning/gripper-presets/{id}`: a new name, and `capture_from` names the controller whose gripper settings
     the preset takes as it runs them now. Every profile made with it that its controller is on is applied again once
     edited."""
@@ -664,12 +742,12 @@ class QuestConfigView(BaseModel):
 
     family: str
     attached: bool
-    config: dict[str, Any]
+    config: QuestConfig
     buttons: list[str]
     actions: list[str]
 
 
-class AnnotationPresetEdit(BaseModel, extra="forbid"):
+class AnnotationPresetEdit(RequestBody):
     """One annotation of `PUT /annotation-presets`: `id` as `GET` gave it, or `None` for a new one."""
 
     id: int | None = None
@@ -677,11 +755,11 @@ class AnnotationPresetEdit(BaseModel, extra="forbid"):
     value: str = ""
 
 
-class QuestFeel(BaseModel, extra="forbid"):
+class QuestFeel(RequestBody):
     """`POST /quest/feel`: play one cue on one controller as its haptic is set, as the Settings page lets it be felt."""
 
-    cue: anvil.apps.QuestCue
-    hand: anvil.apps.QuestHand
+    cue: Annotated[anvil.apps.QuestCue, LAX]
+    hand: Annotated[anvil.apps.QuestHand, LAX]
 
 
 class GloveSlotView(BaseModel):
@@ -742,20 +820,20 @@ class GlovesStatus(BaseModel):
     procedure: GloveProcedureView
 
 
-class GloveSide(BaseModel, extra="forbid"):
+class GloveSide(RequestBody):
     """`POST /gloves/pair`: the slot to pair a glove into."""
 
-    side: anvil.workcell.Side
+    side: Annotated[anvil.workcell.Side, LAX]
 
 
-class GloveModeChange(BaseModel, extra="forbid"):
+class GloveModeChange(RequestBody):
     """`PUT /gloves/mode`: the hand to switch, and the mode to put it in, as its glove's B would."""
 
-    side: anvil.workcell.Side
-    mode: anvil.apps.GloveMode
+    side: Annotated[anvil.workcell.Side, LAX]
+    mode: Annotated[anvil.apps.GloveMode, LAX]
 
 
-class QuestEnabled(BaseModel):
+class QuestEnabled(RequestBody):
     """`GET /quest/enabled`: which controllers may drive. A disabled one's side trigger reads as released however far
     it is squeezed, as a controller strapped to a glove needs, its mount holding the trigger down; enabled again with
     the trigger squeezed, it clutches in from where the arm stands."""
@@ -769,18 +847,18 @@ class KeyboardConfigView(BaseModel):
     attach will; every key its `bindings` may bind and every action it may bind one to."""
 
     attached: bool
-    config: dict[str, Any]
+    config: KeyboardConfig
     keys: list[str]
     actions: list[str]
 
 
-class CameraControlSet(BaseModel, extra="forbid"):
+class CameraControlSet(RequestBody):
     """`PUT /cameras/devices/controls`: one of a device's settings, by the key `GET /cameras/devices/controls` gives it,
     and the value to set it to."""
 
     device: str
     key: str
-    value: int
+    value: int = Field(ge=-(2**63), le=2**63 - 1)
 
 
 class CameraStatus(BaseModel):
@@ -810,7 +888,7 @@ class LensFov(BaseModel):
     fov_v_deg: float
 
 
-class RecordingStart(BaseModel, extra="forbid"):
+class RecordingStart(RequestBody):
     """`POST /recording`: the session the episode goes in, the pinned one when `None`, and what its episodes are of
     and who records them, each `None` keeping what the session last said."""
 
@@ -819,7 +897,7 @@ class RecordingStart(BaseModel, extra="forbid"):
     operator: str | None = None
 
 
-class SessionCreate(BaseModel, extra="forbid"):
+class SessionCreate(RequestBody):
     """`POST /sessions`: a session by name, a generated one when `None`, what its episodes are of and who records
     them, and whether recording goes into it from now on, the headset's record buttons included."""
 
@@ -841,28 +919,29 @@ class SessionInfo(BaseModel):
     pinned: bool
 
 
-class SessionRename(BaseModel, extra="forbid"):
+class SessionRename(RequestBody):
     """`POST /sessions/{name}/rename`: the session's new name, its directory's under the episodes root."""
 
     name: str
 
 
 class Discarded(BaseModel):
-    """What `DELETE /sessions/{name}/episodes/last` deleted: the episode, e.g. `0003`, or `None` for an empty one."""
+    """What `DELETE /sessions/{name}/episodes/last` deleted: the episode's index, as `/episodes/{session}/{index}` takes
+    it."""
 
-    episode: str | None
+    index: int
 
 
-class RecordingStop(BaseModel, extra="forbid"):
+class RecordingStop(RequestBody):
     """`DELETE /recording`. `outcome` is how the episode went, `success` or `failure`, and `note` why, both written into
     the file; left out, it is `unlabeled`. `discard` deletes the episode's file once it is finished."""
 
     discard: bool = False
-    outcome: anvil.recorder.Outcome = anvil.recorder.Outcome.UNLABELED
+    outcome: Annotated[anvil.recorder.Outcome, LAX] = anvil.recorder.Outcome.UNLABELED
     note: str | None = None
 
 
-class ChannelSchema(BaseModel, extra="forbid"):
+class ChannelSchema(RequestBody):
     """The schema a channel's messages follow, as `anvil.recorder.Schema` states it: the type it describes, e.g.
     `acme.WristForce`, how it is encoded, e.g. `protobuf` or `jsonschema`, and the schema itself, as base64."""
 
@@ -871,7 +950,7 @@ class ChannelSchema(BaseModel, extra="forbid"):
     data: Base64
 
 
-class RecordingChannel(BaseModel, extra="forbid"):
+class RecordingChannel(RequestBody):
     """`PUT /recording/channels`: a channel of a client's own, a sensor's say, as `anvil.recorder.Channel` states it:
     its topic, e.g. `/wrist/force`, how its messages are encoded, `json`, `protobuf`, `cdr`, `ros1`, `flatbuffer`,
     `cbor` or `msgpack`, and the schema they follow, required for all but JSON, CBOR and msgpack."""
@@ -903,16 +982,17 @@ class RecordingChannel(BaseModel, extra="forbid"):
         )
 
 
-class LoggedMessage(BaseModel, extra="forbid"):
+class LoggedMessage(RequestBody):
     """One message on a declared channel, encoded as it says, as base64, and `t_ns`, when its source took it on the
-    box's `CLOCK_MONOTONIC`; `None` stamps it when the web app received it, all a program off the box can give."""
+    box's `CLOCK_MONOTONIC`, and after the episode began; `None` stamps it as the web app writes it, all a program off
+    the box can give."""
 
     topic: str
     data: Base64
-    t_ns: int | None = None
+    t_ns: int | None = Field(default=None, ge=0, lt=2**64)
 
 
-class LoggedMessages(BaseModel, extra="forbid"):
+class LoggedMessages(RequestBody):
     """`POST /recording/messages`: messages, written in order into the episode being recorded."""
 
     messages: list[LoggedMessage]
@@ -1008,13 +1088,13 @@ class Episode(BaseModel):
     queued: bool
 
 
-class DatasetExportStart(BaseModel, extra="forbid"):
+class DatasetExportStart(RequestBody):
     """`POST /lerobot/datasets`: every episode of each of `sessions` and each of `episodes`, `<session>/<index>`, into
     one new LeRobot dataset, its videos encoded with `codec`."""
 
     sessions: list[str] = []
     episodes: list[str] = []
-    codec: anvil.recorder.VideoCodec = anvil.recorder.VideoCodec.H264
+    codec: Annotated[anvil.recorder.VideoCodec, LAX] = anvil.recorder.VideoCodec.H264
 
 
 class Dataset(BaseModel):
@@ -1030,19 +1110,21 @@ class Dataset(BaseModel):
     modified_at: datetime | None = None
 
 
-class EpisodeOutcome(BaseModel, extra="forbid"):
+class EpisodeOutcome(RequestBody):
     """`PUT /episodes/{session}/{index}/outcome`: how the episode went, and the note saying why, `None` for none."""
 
-    outcome: anvil.recorder.Outcome
+    outcome: Annotated[anvil.recorder.Outcome, LAX]
     note: str | None = None
 
 
-class BurnInStart(BaseModel, extra="forbid"):
+class BurnInStart(RequestBody):
     """`POST /burn-in`: the mount a yam is bolted to, `None` for the default, `table`, and for a robot with one
-    sequence; the pose to start from; when to stop, at the end of a pose, after `cycles` passes or `duration_s` of
-    running, whichever comes first, or never with neither; the average speed of each pose's largest joint move; how
-    far off its target a joint is said to be off target; and whether a drive down, or a joint off target, freezes the
-    run where the arms are rather than being said as it goes on."""
+    sequence; the pose to resume a run at, the poses before it counted as done in the first cycle, so a run stopped at
+    `pose` resumes there with its `cycles` less the ones it finished; when to stop, at the end of a pose, after `cycles`
+    passes or `duration_s` of running, whichever comes first, or never with neither; the average speed of each pose's
+    largest joint move; how far off its target a chain joint, and a gripper, which a grip assist can hold a few degrees
+    off by design, is said to be off target; and whether a drive down, or a joint off target, freezes the run where the
+    arms are rather than being said as it goes on."""
 
     mount: Literal["table", "stand"] | None = None
     start_pose: int = Field(default=0, ge=0)
@@ -1052,6 +1134,9 @@ class BurnInStart(BaseModel, extra="forbid"):
     # them into its pedestal.
     joint_speed_dps: float = Field(default=30.0, gt=0, le=60.0)
     max_error_deg: float = Field(default=10.0, gt=0)
+    # Past the 7° a gripper sits off under its grip assist in the sim; a gripper that does not open or close at all is
+    # off by most of its stroke.
+    gripper_max_error_deg: float = Field(default=30.0, gt=0)
     freeze_on_fault: bool = False
     freeze_on_error: bool = False
 
@@ -1124,7 +1209,7 @@ class EpisodeInspection(BaseModel):
     interventions: list[Intervention]
 
 
-class EpisodeAnnotation(BaseModel, extra="forbid"):
+class EpisodeAnnotation(RequestBody):
     """One thing said about an episode, a `key` and its `value`: on the whole episode where `t_s` is `None`, else pinned
     `t_s` seconds after its first tick, as `EpisodeInspection.t_s` counts. The file holds it as a log time, to the
     nanosecond, which a page's numbers could not carry."""
@@ -1174,7 +1259,7 @@ class SoftwareStatus(BaseModel):
     log: list[str]
 
 
-class SoftwareUpdate(BaseModel, extra="forbid"):
+class SoftwareUpdate(RequestBody):
     """`POST /system/software/update`: the password of the user the web app runs as, which sudo asks for where the web
     app is a service, never stored and never logged; and whether to install the newest beta, where it is newer than the
     newest final release, as `anvil-web update --betas` does."""
@@ -1201,10 +1286,10 @@ class WebPort(BaseModel):
     restartable: bool
 
 
-class PortChange(BaseModel, extra="forbid"):
+class PortChange(RequestBody):
     """`PUT /system/port`: the port to restart the web app onto; the one it serves on now just restarts it."""
 
-    port: int = Field(ge=1024, le=65535)
+    port: int = Field(ge=MIN_PORT, le=MAX_PORT)
 
 
 class HostSetup(BaseModel):
@@ -1217,7 +1302,7 @@ class HostSetup(BaseModel):
     needs_password: bool
 
 
-class HostSetupRequest(BaseModel, extra="forbid"):
+class HostSetupRequest(RequestBody):
     """`POST /system/setup/<what>`: the password of the user the web app runs as, which sudo asks for on Linux; never
     stored, and never logged."""
 
@@ -1233,7 +1318,7 @@ class RemoteSupport(BaseModel):
     active: bool
 
 
-class RemoteSupportChange(BaseModel, extra="forbid"):
+class RemoteSupportChange(RequestBody):
     """`PUT /system/remote-support`: on or off, now and at every boot, and the password of the user the web app runs
     as, which switching it as root takes; never stored, and never logged."""
 
@@ -1241,14 +1326,14 @@ class RemoteSupportChange(BaseModel, extra="forbid"):
     password: str | None = None
 
 
-class PageEvent(BaseModel, extra="forbid"):
+class PageEvent(RequestBody):
     """`POST /telemetry/events`: something only the page knows happened, named as Amplitude names events, with what it
     carries, in the session the page keeps: the start of this browser's run of events, milliseconds since the Unix
     epoch."""
 
     event: str = Field(min_length=1)
     properties: dict[str, Any] = {}
-    session_id: int = Field(gt=0)
+    session_id: int = Field(gt=0, le=2**64 - 1)
 
 
 class NetworkInterface(BaseModel):
@@ -1273,11 +1358,11 @@ class NetworkStatus(BaseModel):
     page_urls: list[str]
 
 
-class ProjectCreate(BaseModel):
+class ProjectCreate(RequestBody):
     """`POST /projects`: the new project's name, its directory under the `projects_root` preference and its package's
-    name."""
+    name, which ends in a letter or digit, as a Python package's does."""
 
-    name: Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_-]{0,63}$")]
+    name: Annotated[str, StringConstraints(pattern=r"^[a-z]([a-z0-9_-]{0,62}[a-z0-9])?$")]
 
 
 class Project(BaseModel):
@@ -1286,29 +1371,131 @@ class Project(BaseModel):
     path: str
 
 
+class ErrorCode(StrEnum):
+    """What a client branches on in an error: one cause each, always answered with the same status."""
+
+    # 400
+    BAD_REQUEST = "bad_request"
+    # 403
+    CAMERAS_PRIVATE = "cameras_private"
+    FOREIGN_ORIGIN = "foreign_origin"
+    PASSWORD_REQUIRED = "password_required"  # noqa: S105  a code, not a password
+    WRONG_PASSWORD = "wrong_password"  # noqa: S105  a code, not a password
+    # 404
+    NOT_FOUND = "not_found"
+    NO_WORKCELL = "no_workcell"
+    # 405
+    METHOD_NOT_ALLOWED = "method_not_allowed"
+    # 409
+    ALPHA_OFF = "alpha_off"
+    ALREADY_COMPRESSED = "already_compressed"
+    ALREADY_RECORDING = "already_recording"
+    BURN_IN_FROZEN = "burn_in_frozen"
+    BURN_IN_PAUSED = "burn_in_paused"
+    BURN_IN_RUNNING = "burn_in_running"
+    BUSY = "busy"
+    COMPRESSING = "compressing"
+    DRIVER_ATTACHED = "driver_attached"
+    DRIVES_DOWN = "drives_down"
+    ESTOPPED = "estopped"
+    EXISTS = "exists"
+    EXPORTING = "exporting"
+    FAILED = "failed"
+    GLOVES_NOT_READY = "gloves_not_ready"
+    MOTOR_PROTECTION = "motor_protection"
+    NO_BURN_IN = "no_burn_in"
+    NO_CAMERAS = "no_cameras"
+    NO_DOCS = "no_docs"
+    NO_EPISODE = "no_episode"
+    NO_KEYBOARD_DRIVER = "no_keyboard_driver"
+    NO_POLICY = "no_policy"
+    NO_QUEST_DRIVER = "no_quest_driver"
+    NO_ROBOT = "no_robot"
+    NO_RUN = "no_run"
+    NO_SUDO = "no_sudo"
+    NO_UV = "no_uv"
+    NOT_A_TOOL = "not_a_tool"
+    NOT_EXPORTING = "not_exporting"
+    NOT_IDLE = "not_idle"
+    NOT_INSTALLED = "not_installed"
+    NOT_RECORDING = "not_recording"
+    NOT_RUNNING = "not_running"
+    NOT_SERVING = "not_serving"
+    NOT_SIM = "not_sim"
+    NOT_STOPPED = "not_stopped"
+    NOTHING_DRIVING = "nothing_driving"
+    PAUSED = "paused"
+    POLICY_DRIVING = "policy_driving"
+    ROBOT_UP = "robot_up"
+    RUNNING = "running"
+    STOPPING = "stopping"
+    TELEOP_DRIVING = "teleop_driving"
+    UPDATING = "updating"
+    # 413
+    TOO_LARGE = "too_large"
+    # 422
+    CAN_CARD_LOST = "can_card_lost"
+    DRIVER_DOESNT_FIT = "driver_doesnt_fit"
+    NO_MODE = "no_mode"
+    NO_SEQUENCE = "no_sequence"
+    NOT_AN_EPISODE = "not_an_episode"
+    NOT_HOMED = "not_homed"
+    NOTHING_PICKED = "nothing_picked"
+    NOTHING_TO_COMPRESS = "nothing_to_compress"
+    PROFILE_DOESNT_FIT = "profile_doesnt_fit"
+    READINESS_FAILED = "readiness_failed"
+    REFUSED = "refused"
+    UNDECLARED = "undeclared"
+    UNFINISHED = "unfinished"
+    UNKNOWN_STATE = "unknown_state"
+    # 500
+    COMMAND_FAILED = "command_failed"
+    INTERNAL = "internal"
+    UNDECODABLE = "undecodable"
+    UV_FAILED = "uv_failed"
+    # 502
+    PYPI_UNREACHABLE = "pypi_unreachable"
+    # 503
+    CAMERA_NOT_OPEN = "camera_not_open"
+    HW_FAULT = "hw_fault"
+    NO_FFMPEG = "no_ffmpeg"
+    UNREACHABLE = "unreachable"
+    # 504
+    NO_FRAME = "no_frame"
+    TIMED_OUT = "timed_out"
+    # 507
+    DISK_FULL = "disk_full"
+
+
 class ErrorBody(BaseModel):
     """Every error the API replies with. `findings` is the readiness report's, for a robot that would not come up."""
 
-    code: str
+    code: ErrorCode
     message: str
     findings: list[anvil.hw.Finding] | None = None
 
 
+# A refusal while the robot is not up. A message names the route that would do what it asks, with the page's word for
+# it in parentheses, since the page shows the same message.
+NOT_UP = "the robot is not up; POST /robot (Activate) first"
+
+
 class ApiError(Exception):
-    """A refusal the backend states itself, with the HTTP status and the code a client branches on."""
+    """A refusal the backend states itself, with the HTTP status and the code a client branches on, one of
+    `ErrorCode`'s."""
 
     def __init__(
         self, status_code: int, code: str, message: str, findings: list[anvil.hw.Finding] | None = None
     ) -> None:
         super().__init__(message)
         self.status_code = status_code
-        self.body = ErrorBody(code=code, message=message, findings=findings)
+        self.body = ErrorBody(code=ErrorCode(code), message=message, findings=findings)
 
 
 class Event(BaseModel):
-    """What happened: `kind` one of phase, fault, driver, settings, recording, lerobot, refused, and headset for what a
-    headset button did, to an episode or to how the headset drives; `t_ns` on the backend host's CLOCK_MONOTONIC and
-    `at` on its wall clock."""
+    """What happened: `kind` one of phase, fault, driver, settings, recording, lerobot, refused, collision as the
+    collision stop takes hold of the arms and lets them go, and headset for what a headset button did, to an episode or
+    to how the headset drives; `t_ns` on the backend host's CLOCK_MONOTONIC and `at` on its wall clock."""
 
     kind: str
     message: str

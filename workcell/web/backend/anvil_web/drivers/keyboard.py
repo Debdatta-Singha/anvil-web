@@ -18,11 +18,11 @@ import anvil.apps
 import anvil.control
 import anvil.recorder
 import anvil.workcell
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from anvil_web import config
 from anvil_web.headset import Headset
-from anvil_web.models import ApiError, RobotStatus
+from anvil_web.models import ApiError, RequestBody, RobotStatus
 from anvil_web.recorder import Recording
 
 NAME = "keyboard"
@@ -35,29 +35,29 @@ INPUT_TOPIC = "/keyboard/input"
 logger = logging.getLogger(__name__)
 
 
-class Options(BaseModel, extra="forbid"):
+class Options(RequestBody):
     """`command_hz` is how often the app is polled and its command sent."""
 
-    command_hz: float = Field(default=100.0, gt=0.0)
+    command_hz: float = Field(default=100.0, ge=config.MIN_COMMAND_HZ, le=1000.0)
 
 
-class Goal(BaseModel, extra="forbid"):
+class Goal(RequestBody):
     """Where to send an arm's gripper, by the arm's name: x y z in the world frame, meters."""
 
     arm: str
     position_m: list[float] = Field(min_length=3, max_length=3)
 
 
-class KeyboardInput(BaseModel, extra="forbid"):
+class KeyboardInput(RequestBody):
     """What the page says, as often as it says it: every key `held` now, by name; how far its on-screen sliders are
     pushed, `move_view` and `turn_view` along and about the view's forward, left and up, each from -1 to 1; the keys
     `pressed` since it last said, once each; the way its view faces, `heading_rad` about world +z from +x, what W drives
     toward; and, where the operator chose one, the arm to `drive` or a spot clicked as a `goal`."""
 
-    held: list[str] = []
+    held: list[str] = Field(default=[])
     move_view: list[float] = Field(default=[0.0, 0.0, 0.0], min_length=3, max_length=3)
     turn_view: list[float] = Field(default=[0.0, 0.0, 0.0], min_length=3, max_length=3)
-    pressed: list[str] = []
+    pressed: list[str] = Field(default=[])
     heading_rad: float = 0.0
     drive: str | None = None
     goal: Goal | None = None
@@ -105,7 +105,7 @@ class Keyboard:
         self._thread.start()
 
     def input(self, keyboard_input: KeyboardInput) -> None:
-        """Takes what the page said; an arm the workcell does not have is refused before anything of it is taken."""
+        """Takes what the page said, whole or, refused, none of it."""
         drive = None if keyboard_input.drive is None else self._arm(name=keyboard_input.drive)
         goal = keyboard_input.goal
         goal_at = None if goal is None else (self._arm(name=goal.arm), goal.position_m)
@@ -114,33 +114,26 @@ class Keyboard:
                 raise ApiError(
                     status_code=409, code="paused", message="the robot is moving on its own; drive again after"
                 )
-            if drive is not None:
-                self._app.drive(arm=drive)
-            for key in keyboard_input.pressed:
-                self._app.press(key=key)
-            if goal_at is not None:
-                self._app.go_to(arm=goal_at[0], position_m=goal_at[1])
-            self._app.hold(
+            self._app.input(
                 keys=keyboard_input.held,
                 heading_rad=keyboard_input.heading_rad,
                 t_ns=time.monotonic_ns(),
                 move_view=keyboard_input.move_view,
                 turn_view=keyboard_input.turn_view,
+                pressed=keyboard_input.pressed,
+                drive=drive,
+                goal=goal_at,
             )
-        self._recording.log(
-            topic=INPUT_TOPIC, message=keyboard_input.model_dump_json().encode(), t_ns=time.monotonic_ns()
-        )
+        self._recording.log(topic=INPUT_TOPIC, message=keyboard_input.model_dump_json().encode())
 
     def config_json(self) -> str:
         with self._lock:
             return self._app.config.to_json()
 
-    def set_config_json(self, wire: str) -> None:
-        """Takes the configuration from the next poll, and keeps it for the next attach."""
-        keyboard_config = anvil.apps.KeyboardConfig.from_json(wire=wire)
+    def set_config(self, keyboard_config: anvil.apps.KeyboardConfig) -> None:
+        """Takes the configuration from the next poll; keeping it for the next attach is the caller's."""
         with self._lock:
             self._app.config = keyboard_config
-        keep(keyboard_config=keyboard_config)
 
     def _arm(self, name: str) -> int:
         if name not in self._arm_names:
@@ -151,7 +144,6 @@ class Keyboard:
     def detach(self) -> None:
         self._stopped.set()
         self._thread.join()
-        self._runtime.activate(controller=self._runtime.controller(kind=anvil.control.JointController))
 
     def pause(self) -> None:
         with self._lock:
@@ -237,18 +229,12 @@ def configured() -> anvil.apps.KeyboardConfig:
     return anvil.apps.KeyboardConfig()
 
 
-def keep(keyboard_config: anvil.apps.KeyboardConfig) -> None:
-    """Keeps `keyboard_config` in the preferences as the one the driver attaches with."""
-    config.update_preferences(
-        change=lambda preferences: preferences.model_copy(
-            update={
-                "keyboard_config": config.differences(
-                    shipped=json.loads(anvil.apps.KeyboardConfig().to_json()),
-                    kept=json.loads(keyboard_config.to_json()),
-                )
-            }
-        )
+def kept(preferences: config.Preferences, keyboard_config: anvil.apps.KeyboardConfig) -> config.Preferences:
+    """`preferences` keeping `keyboard_config` as the one the driver attaches with."""
+    differing = config.differences(
+        shipped=json.loads(anvil.apps.KeyboardConfig().to_json()), kept=json.loads(keyboard_config.to_json())
     )
+    return preferences.model_copy(update={"keyboard_config": differing})
 
 
 def attach(  # noqa: PLR0913, PLR0917  every driver is attached with the same parts

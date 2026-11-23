@@ -95,5 +95,5 @@ def _rows(arm: anvil.workcell.ArmConfig) -> list[dict[str, Any]]:
 def _existing(rows: list[dict[str, Any]], index: int) -> int:
     if not 0 <= index < len(rows):
         message = f"the homing run has rows 0 to {len(rows) - 1}; there is no row {index}"
-        raise ApiError(status_code=404, code="refused", message=message)
+        raise ApiError(status_code=404, code="not_found", message=message)
     return index

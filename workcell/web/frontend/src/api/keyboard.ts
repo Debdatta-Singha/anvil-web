@@ -5,24 +5,11 @@ import { useEvents, type StreamEvent } from './stream'
 
 export type KeyboardConfigView = Schemas['KeyboardConfigView']
 
-/** The configuration's fields the page reads; the rest passes through `PATCH /keyboard/config` untouched. */
-export interface KeyboardConfig {
-  speed_mps: number
-  turn_radps: number
-  fast_scale: number
-  accel_mps2: number
-  turn_accel_radps2: number
-  goal_speed_mps: number
-  grip_mps: number
-  grip_creep_mps: number
-  lead_m: number
-  lead_rad: number
-  /** Key name to action name; a key bound to nothing is left out. */
-  bindings: Record<string, string>
-}
+/** The keyboard's configuration, as the app takes it (`KeyboardConfigWire`). */
+export type KeyboardConfig = Schemas['KeyboardConfigWire']
 
 export function configOf(view: KeyboardConfigView): KeyboardConfig {
-  return view.config as unknown as KeyboardConfig
+  return view.config
 }
 
 // The keys whose `KeyboardEvent.code` is not simply a letter or a digit, by the name the app takes them by.

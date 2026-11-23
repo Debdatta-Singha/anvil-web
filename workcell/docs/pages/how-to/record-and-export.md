@@ -31,9 +31,10 @@ layout written beside it.
 [`DatasetExport`][anvil.recorder.DatasetExport] writes the episodes, in the order given, into a new dataset directory
 that LeRobot opens with `LeRobotDataset(root=...)`. The episodes must be of one robot, the same arms with the same
 cameras at the same rates; a retune or a homing run taught between them is no matter. The dataset runs at the anchor
-camera's rate, the first camera by name unless you name one: each frame is the anchor's, carrying each actuator's
-measured position as `observation.state` and its commanded position as `action`.
-Frames where the loop commanded no position, as while no controller is active, are left out.
+camera's rate, the first camera by name unless you name one, or the rate the state was recorded at for episodes with
+no camera: each frame is the anchor's, carrying each actuator's measured position as `observation.state` and its
+commanded position as `action`, or its measured one where it was commanded with no position gain, as an arm floating
+under the hand. Frames where the loop was idle, as while no controller is active, are left out.
 
 Encoding the video is the slow part, several core-seconds per second of video per camera, and needs `ffmpeg` on `PATH`.
 It runs at the lowest priority; on the robot, call [`cancel`][anvil.recorder.DatasetExport.cancel] from another thread

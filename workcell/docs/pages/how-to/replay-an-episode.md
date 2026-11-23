@@ -10,8 +10,8 @@ replays first.
 
 1. **Open the episode** with [`EpisodeReplay`][anvil.apps.EpisodeReplay], for the robot that is running. It refuses an
    episode recorded on other arms, variants or grippers. Choose what to play back with
-   [`ReplayMode`][anvil.apps.ReplayMode]: the joint angles the arms measured, the commands each controller was sent,
-   or what the drives were told. `speed` below 1 plays it slower.
+   [`ReplayMode`][anvil.apps.ReplayMode]: the joint angles the arms were driven to, the commands each controller was
+   sent, or what the drives were told. `speed` below 1 plays it slower.
 2. **Hold the controllers it names** in the runtime: the joint trajectory controller for the approach, and the joint
    controller for the rest, or, replaying commands, every controller the episode was driven by.
 3. **Poll it at a steady pace**, with the time since the first poll and the measured joints.

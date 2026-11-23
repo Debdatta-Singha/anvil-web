@@ -84,7 +84,7 @@ const GROUPS: { label: string; sections: Section[] }[] = [
     sections: [
       { id: 'quest', label: 'Quest', icon: Gamepad2 },
       { id: 'leader-follower', label: 'Leader–Follower', icon: Hand },
-      { id: 'keyboard', label: 'Web controls', icon: KeyboardIcon },
+      { id: 'keyboard', label: 'Keyboard & Mouse', icon: KeyboardIcon },
       { id: 'gloves', label: 'Gloves', icon: Grab, experimental: 'udcap_gloves' },
     ],
   },

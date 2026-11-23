@@ -1,27 +1,24 @@
 import { ApiError, call, client, type Schemas } from './client'
 
-/** One arm of a workcell's wire JSON, as much of it as the page reads. */
-export interface ArmWire {
-  name: string
-  bus: string
-  role: 'follower' | 'leader'
-  side: 'left' | 'right' | null
-  bus_overridden?: boolean
-  description: { family: string; version: number; joints: unknown[]; gripper?: unknown }
-}
+/** One arm of a workcell's wire JSON (`ArmConfigWire`). */
+export type ArmWire = Schemas['ArmConfigWire']
 
 /**
  * A gripper the stack does not drive, as the wire states one in place of a description's: the customer's own, which
  * their code drives on the arm's bus on `can_ids`, its weight carried on the arm's hand.
  */
-export interface ExternalGripper {
-  can_ids: number[]
-  inertial: { mass_kg: number; com_m: number[]; inertia_kgm2: number[] }
-}
+export type ExternalGripper = Schemas['ExternalGripperWire']
 
 /** The external gripper `arm` carries; `null` for one the stack drives. */
 export function externalGripperOf(arm: ArmWire): ExternalGripper | null {
-  return (arm.description.gripper as { external?: ExternalGripper } | undefined)?.external ?? null
+  const gripper = arm.description.gripper
+  return 'external' in gripper ? gripper.external : null
+}
+
+/** The gripper the stack drives on `arm`, as its description states it; `null` for an external one. */
+export function drivenGripperOf(arm: ArmWire): Schemas['GripperWire'] | null {
+  const gripper = arm.description.gripper
+  return 'external' in gripper ? null : gripper
 }
 
 /** Whether `wire`'s followers end in an external gripper: something the customer's own code drives, a hand say. */
@@ -51,19 +48,8 @@ export function withGripper(arms: ArmWire[], saved: WorkcellWire | null, externa
   })
 }
 
-/** A camera of a workcell, as `PUT /workcell` takes it (`CameraConfig`). */
-export interface CameraConfig {
-  name: string
-  device: string
-  mode: Schemas['Mode']
-  role: Schemas['CameraRole']
-  /** The robot link it rides on, one of `GET /workcell/camera-links`, which the sim renders as it; `null` on none. */
-  link: string | null
-  /** The lens fitted to it, one of `GET /workcell/lenses`. */
-  lens: Schemas['Lens']
-  /** The camera's own settings written when it opens, by the key `GET /cameras/devices/controls` gives each. */
-  controls?: Record<string, number>
-}
+/** A camera of a workcell, as `PUT /workcell` takes it (`CameraConfigWire`). */
+export type CameraConfig = Schemas['CameraConfigWire']
 
 // The mode a camera is set up in, where its device offers it: small enough for every camera on a box.
 const PREFERRED_MODE = { width_px: 640, height_px: 480 }
@@ -76,12 +62,8 @@ export function defaultMode(offered: Schemas['Mode'][]): Schemas['Mode'] {
   return preferred ?? offered[0] ?? { ...PREFERRED_MODE, fps: 30 }
 }
 
-/** A workcell's wire JSON, as `GET /workcell` gives it and `PUT /workcell` takes it; the rest passes through. */
-export interface WorkcellWire {
-  robot: { arms: ArmWire[]; [key: string]: unknown }
-  cameras: unknown[]
-  [key: string]: unknown
-}
+/** A workcell's wire JSON, as `GET /workcell` gives it and `PUT /workcell` takes it (`WorkcellConfigWire`). */
+export type WorkcellWire = Schemas['WorkcellConfigWire']
 
 /** The ways teleop drives the arms, by the driver that does it. */
 export type Control = 'quest' | 'leader_follower' | 'keyboard'
@@ -105,7 +87,7 @@ export const CONTROLS: { id: Control; label: string; description: string }[] = [
     label: 'Leader–Follower',
     description: 'Move the leader arms by hand, and the followers mirror them',
   },
-  { id: 'keyboard', label: 'Web controls', description: 'Keyboard and mouse, right in the web app' },
+  { id: 'keyboard', label: 'Keyboard & Mouse', description: 'Drive the arms right in the web app' },
 ]
 
 /** What Activate brings the robot up on, as Change mode offers it: the drives on the CAN ports, or the sim. */
@@ -118,12 +100,20 @@ export const SOURCES: { sim: boolean; label: string; description: string }[] = [
 export type RemoteController = 'ee_pose' | 'joint' | 'joint_trajectory'
 
 export const REMOTE_CONTROLLERS: { id: RemoteController; label: string; description: string }[] = [
-  { id: 'ee_pose', label: 'End-effector pose', description: 'A gripper pose per arm, solved through IK and paced' },
-  { id: 'joint', label: 'Joint', description: 'A position per joint, tracked as sent: send small steps' },
+  {
+    id: 'ee_pose',
+    label: 'End-effector pose',
+    description: 'Where each gripper should be: IK finds the joints, and the move there is paced',
+  },
+  {
+    id: 'joint',
+    label: 'Joint',
+    description: 'A stream of joint positions, followed as each arrives: send small steps, often',
+  },
   {
     id: 'joint_trajectory',
     label: 'Joint trajectory',
-    description: 'Timed waypoints for every joint, sent once and played through',
+    description: 'A whole path of timed joint waypoints, sent once and played through for you',
   },
 ]
 
@@ -280,7 +270,7 @@ function controlOf(wire: WorkcellWire, preference: DriverPreference): Pick<Mode,
 /** The saved workcell, `null` while none has been saved. */
 export async function savedWorkcell(): Promise<WorkcellWire | null> {
   try {
-    return (await call(client.GET('/api/v1/workcell'))) as WorkcellWire
+    return await call(client.GET('/api/v1/workcell'))
   } catch (error) {
     if (error instanceof ApiError && error.code === 'no_workcell') return null
     throw error
@@ -292,7 +282,7 @@ export async function savedWorkcell(): Promise<WorkcellWire | null> {
  * from one page keeps what another saved since.
  */
 export async function updateWorkcell(change: (saved: WorkcellWire) => WorkcellWire): Promise<void> {
-  const saved = (await call(client.GET('/api/v1/workcell'))) as WorkcellWire
+  const saved = await call(client.GET('/api/v1/workcell'))
   await call(client.PUT('/api/v1/workcell', { body: change(saved) }))
 }
 
@@ -309,9 +299,7 @@ export async function presets(): Promise<Preset[]> {
   const shapes = await call(client.GET('/api/v1/workcell/presets'))
   return Promise.all(
     shapes.map(async (shape) => {
-      const wire = (await call(
-        client.GET('/api/v1/workcell/presets/{name}', { params: { path: { name: shape.name } } })
-      )) as WorkcellWire
+      const wire = await call(client.GET('/api/v1/workcell/presets/{name}', { params: { path: { name: shape.name } } }))
       return { name: shape.name, shape, wire, mode: modeOf(wire) }
     })
   )

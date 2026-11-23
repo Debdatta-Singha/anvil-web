@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { call, client, type RobotStatus, type Schemas } from '@/api/client'
 import { useOnReconnect } from '@/api/stream'
 import { armsOf, type Motor } from '@/api/motors'
-import type { WorkcellWire } from '@/api/workcell'
+import { drivenGripperOf, type WorkcellWire } from '@/api/workcell'
 import { usePoll } from '@/lib/usePoll'
 
 import type { ArmLabel } from './scene'
@@ -73,7 +73,7 @@ export function useHardware(robot: RobotStatus | undefined) {
     setScanning(true)
     setError(null)
     try {
-      setRead({ live: false, report: await call(client.GET('/api/v1/hardware')) })
+      setRead({ live: false, report: await call(client.POST('/api/v1/hardware/probe')) })
     } catch (refused) {
       setError(refused)
     } finally {
@@ -106,18 +106,12 @@ export function armLabel(wire: WorkcellWire | null | undefined, arm: string): st
   return `${stated.side === 'left' ? 'Left' : 'Right'} ${role}`
 }
 
-interface JointWire {
-  name: string
-  slave_id: number
-}
-
 /** A motor's CAN ID, its slave ID as the saved workcell's description states it; `undefined` where it states none. */
 export function slaveIdOf(wire: WorkcellWire | null | undefined, arm: string, joint: string): number | undefined {
-  const description = armOf(wire, arm)?.description as
-    | { joints: JointWire[]; gripper?: { joint?: JointWire } }
-    | undefined
-  if (description === undefined) return undefined
-  const stated = [...description.joints, ...(description.gripper?.joint ? [description.gripper.joint] : [])]
+  const statedArm = armOf(wire, arm)
+  if (statedArm === undefined) return undefined
+  const gripper = drivenGripperOf(statedArm)
+  const stated = [...statedArm.description.joints, ...(gripper ? [gripper.joint] : [])]
   return stated.find((candidate) => candidate.name === joint)?.slave_id
 }
 

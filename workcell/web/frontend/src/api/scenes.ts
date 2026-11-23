@@ -4,7 +4,7 @@ export const STAND = 'stand'
 // What each of the sim's scenes is called and holds, by its name; `null` is the robot's stand alone.
 export const SCENES: Record<string, { label: string; description: string }> = {
   stand: { label: 'Just the stand', description: 'The robot on its stand, the ground around it' },
-  workbench: { label: 'Workbench', description: 'A Devbox 2.0, a leader handle and two cameras to push and pick' },
+  workbench: { label: 'Workbench', description: 'A Devbox 2.0, a gripper finger and two cameras to push and pick' },
   fruit_bowl: { label: 'Fruit bowl', description: 'Fruit in a bowl and a cutting board, to pick and place' },
 }
 

@@ -10,6 +10,7 @@ import anvil
 import anvil.control
 
 from . import config
+from .models import UnwatchedMotor
 
 logger = logging.getLogger(__name__)
 
@@ -45,13 +46,11 @@ def limits() -> anvil.control.ProtectionLimits:
         return anvil.control.ProtectionLimits()
 
 
-def keep(limits: anvil.control.ProtectionLimits) -> None:
-    """Keeps `limits` in the preferences, as the fields that differ from the shipped ones, for every robot to come up
+def kept(preferences: config.Preferences, limits: anvil.control.ProtectionLimits) -> config.Preferences:
+    """`preferences` keeping `limits`, as the fields that differ from the shipped ones, for every robot to come up
     with."""
     differing = config.differences(shipped=shipped(), kept=json.loads(limits.to_json()))
-    config.update_preferences(
-        change=lambda preferences: preferences.model_copy(update={"motor_protection": differing or None})
-    )
+    return preferences.model_copy(update={"motor_protection": differing or None})
 
 
 def said(over: anvil.control.HotMotor | anvil.control.OverloadedMotor, arm: str, joint: str) -> str:
@@ -66,6 +65,31 @@ def said(over: anvil.control.HotMotor | anvil.control.OverloadedMotor, arm: str,
         f"{arm} {joint}'s {sensor} read {over.temp_c} °C, within {over.cutoff_c - over.trips_at_c:g} °C of the "
         f"{over.cutoff_c:g} °C its drive lets go of the joint at"
     )
+
+
+# Why a motor cannot be judged, and what to do about it, as an event and the page say it.
+UNWATCHED = {
+    anvil.control.Unwatched.WINDING_CUTOFF_UNKNOWN: (
+        "its drive has not said the temperature its windings cut out at; Deactivate and Activate to ask it again"
+    ),
+    anvil.control.Unwatched.DRIVER_CUTOFF_UNKNOWN: (
+        "its drive has not said the temperature its driver stage cuts out at; Deactivate and Activate to ask it again"
+    ),
+    anvil.control.Unwatched.TORQUE_FULL_SCALE_UNKNOWN: (
+        "its drive has not said the torque full scale its readings are a share of; Deactivate and Activate to ask again"
+    ),
+    anvil.control.Unwatched.SILENT: "its drive has stopped answering; check its power and CAN cable",
+}
+
+
+def unwatched(motors: list[UnwatchedMotor]) -> str:
+    """The motors no level protects, as a person reads them: the joints by what keeps each from being judged."""
+    reasons = []
+    for why, does in UNWATCHED.items():
+        joints = [f"{motor.arm} {motor.joint}" for motor in motors if motor.why is why]
+        if joints:
+            reasons.append(f"{', '.join(joints)}: {does}")
+    return "; ".join(reasons)
 
 
 def more_severe(action: anvil.control.ProtectionAction, than: anvil.control.ProtectionAction | None) -> bool:

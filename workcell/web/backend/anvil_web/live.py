@@ -33,17 +33,21 @@ class Live:
         self._lock = threading.Lock()
         self._view: anvil.recorder.LiveView | None = None
         self._error: str | None = None
+        # The runtime the last start failed for, which is not tried again until the live view is turned off and on or
+        # the robot comes up again: a port taken stays taken, and each try opens the cameras.
+        self._failed_for: anvil.control.Runtime | None = None
 
     def follow(self, runtime: anvil.control.Runtime | None, workcell: anvil.workcell.WorkcellConfig | None) -> None:
         """Serves `runtime` while the preferences turn the live view on, and stops serving while they do not; `None` for
-        a robot that is not up."""
+        a robot that is not up. A start that failed is tried again only for another runtime, or once turned off and
+        on."""
         wanted = config.load_preferences().foxglove_live and runtime is not None and workcell is not None
         with self._lock:
             if not wanted:
                 self._stop()
-                self._error = None
+                self._error = self._failed_for = None
                 return
-            if self._view is not None:
+            if self._view is not None or runtime is self._failed_for:
                 return
             self._cameras.hold()
             self._cameras.open()
@@ -54,7 +58,7 @@ class Live:
                 view.start()
             except anvil.Error as error:
                 self._cameras.release()
-                self._error = f"the live view did not start: {error}"
+                self._error, self._failed_for = f"the live view did not start: {error}", runtime
                 logger.warning("%s", self._error)
                 return
             self._view, self._error = view, None

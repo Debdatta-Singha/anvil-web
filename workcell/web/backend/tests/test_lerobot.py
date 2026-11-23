@@ -6,6 +6,7 @@ import tarfile
 import threading
 import time
 from collections.abc import Callable
+from pathlib import Path
 
 import anvil.recorder
 import anvil.workcell
@@ -100,3 +101,13 @@ def test_an_export_steps_aside_for_a_recording_and_keeps_nothing(
     assert client.get(DATASETS).json() == []
     assert client.post(DATASETS, json={"sessions": [session]}).json()["code"] == "not_idle"
     assert not (config.load_preferences().lerobot_exports_root / name).exists()
+
+
+def test_the_exports_folders_parent_is_no_dataset(client: TestClient, tmp_path: Path) -> None:
+    (tmp_path / "meta").mkdir()
+    (tmp_path / "meta" / "info.json").write_text("{}")
+    (tmp_path / "exports").mkdir()
+    patched = client.patch("/api/v1/preferences", json={"lerobot_exports_root": str(tmp_path / "exports")})
+    assert patched.status_code == 200, patched.text
+    assert client.delete(f"{DATASETS}/%2E%2E").status_code == 404
+    assert (tmp_path / "exports").is_dir()

@@ -2,7 +2,9 @@ import type { Schemas } from '@/api/client'
 import type { ArmWire, WorkcellWire } from '@/api/workcell'
 
 type HardwareReport = Schemas['HardwareReport']
-export type PlacedBy = Schemas['DetectedArm']['placed_by']
+/** What put an arm on its link. An interface's name is no more than a `guess` to whoever cabled the arms, so it is one
+ * here, for someone to confirm. */
+export type PlacedBy = Exclude<Schemas['DetectedArm']['placed_by'], 'link_name'>
 
 /** Where one arm of a preset is on this host, and what put it there: `null` for someone. */
 export interface ArmLink {
@@ -19,21 +21,20 @@ function linkFor(bus: string, hardware: HardwareReport): string | null {
   )
 }
 
+/** Someone's choices of link, by arm: `null` for an arm taken off its link by another put there. */
+export type Edits = Record<string, string | null>
+
 /**
  * Each arm of the preset `name`, `wire`, on a link: as the survey placed it where it detected this preset, else on the
  * link its declared bus names. `edits` are someone's choices over that, by arm.
  */
-export function armLinks(
-  name: string,
-  wire: WorkcellWire,
-  hardware: HardwareReport,
-  edits: Record<string, string>
-): ArmLink[] {
+export function armLinks(name: string, wire: WorkcellWire, hardware: HardwareReport, edits: Edits): ArmLink[] {
   const detected = hardware.presets?.find((preset) => preset.name === name)
   return wire.robot.arms.map((arm) => {
     const placed = detected?.arms.find((found) => found.arm === arm.name)
     const link = placed?.interface ?? linkFor(arm.bus, hardware)
-    const placedBy = placed?.placed_by ?? (link === null ? null : 'link_name')
+    const stated = placed?.placed_by ?? (link === null ? null : 'guess')
+    const placedBy = stated === 'link_name' ? 'guess' : stated
     const edit = edits[arm.name]
     // A guess someone kept is no longer a guess.
     if (edit === undefined || (edit === link && placedBy !== 'guess')) {
@@ -43,12 +44,20 @@ export function armLinks(
   })
 }
 
-/** `edits` with `arm` put on `link`, and whichever arm was on it moved to where `arm` was. */
-export function assign(links: ArmLink[], edits: Record<string, string>, arm: string, link: string) {
+/** `edits` with `arm` put on `link`, and whichever arm was on it moved to where `arm` was, off any link where `arm`
+ * was on none. */
+export function assign(links: ArmLink[], edits: Edits, arm: string, link: string): Edits {
   const next = { ...edits, [arm]: link }
-  const from = links.find((found) => found.arm === arm)?.link
+  const from = links.find((found) => found.arm === arm)?.link ?? null
   const other = links.find((found) => found.arm !== arm && found.link === link)
-  if (other && from) next[other.arm] = from
+  if (other) next[other.arm] = from
+  return next
+}
+
+/** `edits` with every arm the survey only guessed kept where it is, as someone's choice. */
+export function confirmGuesses(links: ArmLink[], edits: Edits): Edits {
+  const next = { ...edits }
+  for (const found of links) if (found.placedBy === 'guess') next[found.arm] = found.link
   return next
 }
 
@@ -56,9 +65,9 @@ export function assign(links: ArmLink[], edits: Record<string, string>, arm: str
  * The edits that put the saved workcell, the preset `name`, back where it was saved: an arm someone set on a port by
  * hand, or one saved off where the survey places it. Records and an only port place an arm anyway.
  */
-export function savedEdits(name: string, saved: WorkcellWire, hardware: HardwareReport): Record<string, string> {
+export function savedEdits(name: string, saved: WorkcellWire, hardware: HardwareReport): Edits {
   const detected = hardware.presets?.find((preset) => preset.name === name)
-  const edits: Record<string, string> = {}
+  const edits: Edits = {}
   for (const arm of saved.robot.arms) {
     const link = linkFor(arm.bus, hardware)
     const placed = detected?.arms.find((found) => found.arm === arm.name)
@@ -100,21 +109,21 @@ export function placedArms(wire: WorkcellWire, links: ArmLink[], hardware: Hardw
  */
 export function assignAndInfer(
   links: ArmLink[],
-  edits: Record<string, string>,
+  edits: Edits,
   said: string[],
   ports: string[],
   arm: string,
   link: string
-): Record<string, string> {
+): Edits {
   const next = assign(links, edits, arm, link)
   const saidNow = [...said.filter((name) => name !== arm), arm]
-  const portOf = (name: string) => next[name] ?? links.find((found) => found.arm === name)?.link
+  const portOf = (name: string) => (name in next ? next[name] : links.find((found) => found.arm === name)?.link)
   const saidPorts = saidNow.map(portOf)
   const arms = links.map((found) => found.arm).filter((name) => !saidNow.includes(name))
   const left = ports.filter((port) => !saidPorts.includes(port))
   if (arms.length !== 1 || left.length !== 1) return next
   return assign(
-    links.map((found) => ({ ...found, link: next[found.arm] ?? found.link })),
+    links.map((found) => ({ ...found, link: found.arm in next ? next[found.arm]! : found.link })),
     next,
     arms[0]!,
     left[0]!

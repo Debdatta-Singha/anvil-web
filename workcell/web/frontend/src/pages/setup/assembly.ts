@@ -119,8 +119,11 @@ export const MECH_ROBOTS: MechRobot[] = [
       camera,
       {
         title: 'Orient the robot',
-        body: 'Turn the robot so the arrow on the OpenYAM bracket points toward your workspace.',
-        photo: { src: openyamBaseArrow, alt: 'Arrow on the bracket near J1' },
+        body:
+          'Stand behind the robot, facing your workspace, and find the arrow engraved on the base plate. With the base ' +
+          'plate along the table’s edge, the arrow points to your left. With the base plate pointing into the table, the ' +
+          'arrow points away from you, at the workspace.',
+        photo: { src: openyamBaseArrow, alt: 'Arrow engraved on the base plate, near J1' },
       },
       {
         title: 'Clamp the base down',
@@ -140,7 +143,9 @@ export const MECH_ROBOTS: MechRobot[] = [
       {
         id: 'orient',
         label: 'Arm facing the workspace',
-        detail: 'Bracket arrow points at the workspace. Camera cable tightened.',
+        detail:
+          'From behind the robot, the base plate’s arrow points left (plate along the table’s edge) or at the workspace ' +
+          '(plate pointing into the table). Camera cable tightened.',
       },
       clearance,
     ],
@@ -157,7 +162,12 @@ export const MECH_ROBOTS: MechRobot[] = [
       },
       {
         title: 'Mount both arms on the frame',
-        body: 'Line up the two holes on each side of an OpenYAM base plate with the slots in the frame, grippers facing the lower bar (the side without the L connectors). Bolt into the pre-installed T-slot nuts. Slide both arms to the outer edges, next to the handles, before tightening.',
+        body:
+          'Lay each OpenYAM base plate along the frame, parallel to it, grippers facing the lower bar (the side without ' +
+          'the L connectors). Standing behind the frame, the arrow engraved on each base plate points to your left: ' +
+          'both arms the same way, not mirrored. Line up the two holes on each side of the base plate with the slots in ' +
+          'the frame and bolt into the pre-installed T-slot nuts. Slide both arms to the outer edges, next to the ' +
+          'handles, before tightening.',
         parts: ['M6x10 screws', 'M6 T-slot nuts (installed)'],
         photo: { src: openyamOnExtrusion, alt: 'OpenYAM base plate on the extrusion, M6x10 screws' },
       },
@@ -170,7 +180,10 @@ export const MECH_ROBOTS: MechRobot[] = [
       },
       {
         title: 'Orient and clamp the assembly',
-        body: 'Point the bracket arrows toward your workspace, then clamp the whole assembly to your table or Wheeled Lift Base with several C-clamps.',
+        body:
+          'Turn the assembly so the grippers face your workspace: from behind it, the arrows on both base plates point ' +
+          'to your left, along the frame. Then clamp the whole assembly to your table or Wheeled Lift Base with several ' +
+          'C-clamps.',
         warn: 'This is critical. The arms can tip the assembly when they move.',
         photo: { src: openyamBimanual, alt: 'Two OpenYAMs on the bracket' },
       },
@@ -181,8 +194,9 @@ export const MECH_ROBOTS: MechRobot[] = [
       clamp,
       {
         id: 'orient',
-        label: 'Arms on the bracket',
-        detail: 'Bracket arrow points at the workspace. Camera cable tightened.',
+        label: 'Arms on the frame',
+        detail:
+          'Base plates along the frame, both arrows pointing left as seen from behind the robot. Camera cable tightened.',
       },
       clearance,
     ],
@@ -200,12 +214,12 @@ export const MOUNT_STEPS: Record<'parallel' | 'perpendicular', { title: string; 
     title: 'Base plate along the table edge',
     body:
       'Lay the base plate along the table edge, its long side against the edge, with the arm reaching out over ' +
-      'the table. Clamp both ends.',
+      'the table: from behind the robot, the arrow on the base plate points to your left. Clamp both ends.',
   },
   perpendicular: {
     title: 'Base plate pointing into the table',
     body:
       'Set the base plate with its short side against the table edge and its long side pointing into the table, with the arm reaching ' +
-      'out along it. Clamp it at both ends.',
+      'out along it: the arrow on the base plate points at the workspace. Clamp it at both ends.',
   },
 }

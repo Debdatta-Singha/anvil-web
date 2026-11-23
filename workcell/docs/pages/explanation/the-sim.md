@@ -20,7 +20,7 @@ Left without a `scene`, a world stands the robot on what its workcell stands on,
 the bracket it carries, whose pole camera, `pole_cam`, the sim renders as any other.
 
 [`anvil.sim.scenes()`][anvil.sim.scenes] lists the scenes the sim ships. Two set out things to play with on a
-workbench before the robot, standing on the lift: `"workbench"` has Anvil's Devbox 2.0, a leader handle and two camera
+workbench before the robot, standing on the lift: `"workbench"` has Anvil's Devbox 2.0, a gripper finger and two camera
 modules, to pick up or push off the edge, and `"fruit_bowl"` a bowl of fruit and a cutting board. Each prop is a loose
 object the arms can grasp, knock over and drop, that [`World.place`][anvil.sim.World.place] puts where a run wants
 it, and that [`World.reset_props`][anvil.sim.World.reset_props] puts back where the scene sets it, every prop at once.

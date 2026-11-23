@@ -13,9 +13,10 @@ the world was replaced or closed, the hardware is chosen, or a move was no place
 camera, so two pages orbit the same one, as two people at MuJoCo's window would, though each says only its own moves in
 `shows`.
 
-The camera is opened for the socket and closed with it, so a view nobody watches renders nothing. Its frames are read on
-a thread of its own into a one-frame slot, so a slow page sees fewer frames, never older ones, and a frame that shows
-what the last did is not sent: a world at rest costs the page nothing to decode.
+The camera is opened for the first socket viewing at its size and shared by every other, as a still snapshot of that
+size reads it too, and closed with the last, so a view nobody watches renders nothing and ten pages cost one render.
+Its frames are read on a thread per socket into a one-frame slot, so a slow page sees fewer frames, never older ones,
+and a frame that shows what the last did is not sent: a world at rest costs the page nothing to decode.
 """
 
 import asyncio
@@ -28,6 +29,7 @@ from dataclasses import asdict
 import anvil.sim
 from anvil.camera import FrameReader, Mode, SimFreeCamera
 from fastapi import WebSocket, WebSocketDisconnect
+from pydantic import TypeAdapter
 
 from .cameras import FRAME_TIMEOUT_S
 from .models import ApiError
@@ -38,6 +40,54 @@ FPS = 30
 MIN_SIZE_PX = 64
 MAX_WIDTH_PX = 1920
 MAX_HEIGHT_PX = 1200
+# A move as the page sends it, checked as `PUT /robot/sim/free-camera` checks one.
+FREE_CAMERA = TypeAdapter(anvil.sim.FreeCamera)
+
+
+class _FreeCameras:
+    """The free cameras open, one per world and size, each shared by whoever views the world at that size and closed as
+    the last lets go."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        # The camera a new viewer of a world at a size shares, by the world's address and the size.
+        self._sharing: dict[tuple[str, int, int], SimFreeCamera] = {}
+        # How many hold each camera, one replaced after it stopped among them until its last lets go.
+        self._holders: dict[SimFreeCamera, int] = {}
+        # Taken while a camera opens, which takes as long as the sim does to answer: one per world and size, so a
+        # viewer waits for the camera it will share, never for another size's.
+        self._opening: dict[tuple[str, int, int], threading.Lock] = {}
+
+    def hold(self, world: anvil.sim.World, mode: Mode) -> SimFreeCamera:
+        """The free camera of `world` at `mode`, held until `release`: opened for the first to hold it, or again once it
+        has stopped, as it does when the world is replaced."""
+        key = (world.address, mode.width_px, mode.height_px)
+        with self._lock:
+            opening = self._opening.setdefault(key, threading.Lock())
+        with opening:
+            with self._lock:
+                camera = self._sharing.get(key)
+                if camera is not None and camera.error() is None:
+                    self._holders[camera] += 1
+                    return camera
+            camera = SimFreeCamera(world=world, mode=mode)
+            with self._lock:
+                self._sharing[key] = camera
+                self._holders[camera] = 1
+                return camera
+
+    def release(self, camera: SimFreeCamera) -> None:
+        """Lets go of a `hold`; the last to let go closes the camera."""
+        with self._lock:
+            self._holders[camera] -= 1
+            if self._holders[camera] > 0:
+                return
+            del self._holders[camera]
+            self._sharing = {key: shared for key, shared in self._sharing.items() if shared is not camera}
+        camera.close()
+
+
+_FREE_CAMERAS = _FreeCameras()
 
 
 class _View:
@@ -86,16 +136,27 @@ async def serve(websocket: WebSocket, world: Callable[[], anvil.sim.World]) -> N
     try:
         # Setting a world up, and the camera's first frame, take the SDK, which the event loop never calls.
         sim_world = await asyncio.to_thread(world)
-        camera = await asyncio.to_thread(SimFreeCamera, world=sim_world, mode=mode)
-        free_camera = await asyncio.to_thread(sim_world.free_camera)
-        robot_pose = sim_world.robot_pose
-        fovy_deg = sim_world.free_camera_fovy_deg
+        camera = await asyncio.to_thread(_FREE_CAMERAS.hold, world=sim_world, mode=mode)
     except ApiError as refused:
         await _close(websocket=websocket, error=refused.body.message)
         return
     except (RuntimeError, ValueError) as refused:
         await _close(websocket=websocket, error=str(refused))
         return
+    try:
+        await _view(websocket=websocket, world=sim_world, camera=camera, aspect_ratio=width_px / height_px)
+    finally:
+        await asyncio.to_thread(_FREE_CAMERAS.release, camera=camera)
+
+
+async def _view(websocket: WebSocket, world: anvil.sim.World, camera: SimFreeCamera, aspect_ratio: float) -> None:
+    """Runs one socket's view of `world` through `camera` until it closes."""
+    try:
+        free_camera = await asyncio.to_thread(world.free_camera)
+    except RuntimeError as refused:
+        await _close(websocket=websocket, error=str(refused))
+        return
+    robot_pose, fovy_deg = world.robot_pose, world.free_camera_fovy_deg
     view = _View(loop=asyncio.get_running_loop(), free_camera=free_camera)
     reader = camera.reader()
     thread = threading.Thread(target=view.read, kwargs={"reader": reader}, name="sim-view", daemon=True)
@@ -108,7 +169,7 @@ async def serve(websocket: WebSocket, world: Callable[[], anvil.sim.World]) -> N
             "robot_pose": {"position": list(robot_pose.position), "orientation": list(robot_pose.orientation)},
         }
         await websocket.send_text(json.dumps(greeting))
-        await _receive(websocket=websocket, world=sim_world, view=view, aspect_ratio=width_px / height_px)
+        await _receive(websocket=websocket, world=world, view=view, aspect_ratio=aspect_ratio)
     except WebSocketDisconnect:
         pass
     except (RuntimeError, ValueError, KeyError, TypeError) as refused:
@@ -119,7 +180,22 @@ async def serve(websocket: WebSocket, world: Callable[[], anvil.sim.World]) -> N
         await asyncio.gather(sending, return_exceptions=True)
         await asyncio.to_thread(thread.join)
         reader.close()
-        camera.close()
+
+
+def snapshot(world: anvil.sim.World, width_px: int, height_px: int) -> bytes:
+    """One JPEG of `world` through its free camera, at the size asked held to what a render is worth."""
+    width_px = max(MIN_SIZE_PX, min(width_px, MAX_WIDTH_PX))
+    height_px = max(MIN_SIZE_PX, min(height_px, MAX_HEIGHT_PX))
+    camera = _FREE_CAMERAS.hold(world=world, mode=Mode(width_px=width_px, height_px=height_px, fps=FPS))
+    try:
+        with camera.reader() as reader:
+            frame = reader.frame(timeout_s=FRAME_TIMEOUT_S)
+    finally:
+        _FREE_CAMERAS.release(camera=camera)
+    if frame is None:
+        message = f"the sim's free camera sent no frame in {FRAME_TIMEOUT_S} s"
+        raise ApiError(status_code=504, code="no_frame", message=message)
+    return frame.jpeg
 
 
 def _size(websocket: WebSocket, name: str, largest_px: int) -> int:
@@ -144,13 +220,7 @@ async def _receive(websocket: WebSocket, world: anvil.sim.World, view: _View, as
                 view.notes.append(json.dumps({"picked": None if picked is None else asdict(picked)}))
             view.wake()
             continue
-        received = message["free_camera"]
-        free_camera = anvil.sim.FreeCamera(
-            lookat_m=tuple(float(value) for value in received["lookat_m"]),
-            distance_m=float(received["distance_m"]),
-            azimuth_deg=float(received["azimuth_deg"]),
-            elevation_deg=float(received["elevation_deg"]),
-        )
+        free_camera = FREE_CAMERA.validate_python(message["free_camera"])
         moved_t_ns = await asyncio.to_thread(world.set_free_camera, free_camera=free_camera)
         view.moves.append((moved_t_ns, asdict(free_camera)))
 

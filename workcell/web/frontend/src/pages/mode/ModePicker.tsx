@@ -5,6 +5,7 @@ import {
   arrangementLabel,
   CONTROLS,
   familyLabel,
+  drivenGripperOf,
   OPENYAM_MOUNTS,
   REMOTE_CONTROLLERS,
   POLICY,
@@ -30,51 +31,51 @@ function optionClass(selected: boolean) {
   )
 }
 
-/** Whether Activate brings the robot up in the sim, in which scene, or on the hardware, and the robots the presets
- * cover, by family and then its version and arrangement. What the buses `detected` is pre-selected and marked at each
- * level, and `detectedSim` the sim where no motor answered, the hardware where one did, `null` unread; every level stays
- * the operator's to change. */
-export function RobotOptions({
-  choice,
-  detected,
-  detectedSim = null,
-}: {
-  choice: ModeChoice
-  detected?: string | null
-  detectedSim?: boolean | null
-}) {
-  const { robots, chosenRobot, setRobot, control, drives, sim, setSim, presetOf } = choice
+/** Whether Activate brings the robot up in the sim, in which scene, or on the hardware: `detectedSim` the sim where no
+ * motor answered, the hardware where one did, `null` with no survey read. */
+export function SourceOptions({ choice, detectedSim = null }: { choice: ModeChoice; detectedSim?: boolean | null }) {
+  const { sim, setSim } = choice
+  return (
+    <section className="flex flex-col gap-2">
+      <h3 className="text-sm font-semibold text-muted">Runs on</h3>
+      <div className="grid grid-cols-2 gap-2.5">
+        {SOURCES.map((option) => (
+          <div key={option.label} className={cn(optionClass(option.sim === sim), 'relative')}>
+            <button
+              type="button"
+              aria-pressed={option.sim === sim}
+              aria-label={option.label}
+              className="absolute inset-0 cursor-pointer rounded-md disabled:cursor-not-allowed"
+              onClick={() => setSim(option.sim)}
+            />
+            <span className="pointer-events-none flex items-center gap-2 text-[17px] font-semibold">
+              {option.label}
+              {option.sim === detectedSim && (
+                <span
+                  className="size-1.5 rounded-full bg-accent"
+                  title={option.sim ? 'Nothing answers on CAN' : 'Motors answer on CAN'}
+                />
+              )}
+            </span>
+            <span className="pointer-events-none text-[13px] text-muted">{option.description}</span>
+            {option.sim && <SceneSelect choice={choice} />}
+          </div>
+        ))}
+      </div>
+    </section>
+  )
+}
+
+/** The robots the presets cover, by family and then its version and arrangement, and what the followers end in. What
+ * the buses `detected` is marked at each level while the hardware is chosen; every level stays the operator's to
+ * change. */
+export function RobotOptions({ choice, detected }: { choice: ModeChoice; detected?: string | null }) {
+  const { robots, chosenRobot, setRobot, control, drives, sim, presetOf } = choice
   const chosen = robots.find((robot) => robot.robot === chosenRobot)
-  const found = robots.find((robot) => robot.robot === detected)
+  // What the buses carry says nothing about the robot a sim stands up.
+  const found = sim ? undefined : robots.find((robot) => robot.robot === detected)
   return (
     <>
-      <section className="flex flex-col gap-2">
-        <h3 className="text-sm font-semibold text-muted">Runs on</h3>
-        <div className="grid grid-cols-2 gap-2.5">
-          {SOURCES.map((option) => (
-            <div key={option.label} className={cn(optionClass(option.sim === sim), 'relative')}>
-              <button
-                type="button"
-                aria-pressed={option.sim === sim}
-                aria-label={option.label}
-                className="absolute inset-0 cursor-pointer rounded-md disabled:cursor-not-allowed"
-                onClick={() => setSim(option.sim)}
-              />
-              <span className="pointer-events-none flex items-center gap-2 text-[17px] font-semibold">
-                {option.label}
-                {option.sim === detectedSim && (
-                  <span
-                    className="size-1.5 rounded-full bg-accent"
-                    title={option.sim ? 'Nothing answers on CAN' : 'Motors answer on CAN'}
-                  />
-                )}
-              </span>
-              <span className="pointer-events-none text-[13px] text-muted">{option.description}</span>
-              {option.sim && <SceneSelect choice={choice} />}
-            </div>
-          ))}
-        </div>
-      </section>
       <section className="flex flex-col gap-2">
         <h3 className="text-sm font-semibold text-muted">Robot</h3>
         <div className="grid grid-cols-2 gap-2.5">
@@ -166,9 +167,10 @@ export function RobotOptions({
  */
 function GripperOptions({ choice }: { choice: ModeChoice }) {
   const { chosenRobot, control, presetOf, externalGripper, setExternalGripper } = choice
-  const shipped = (presetOf(chosenRobot, control) ?? presetOf(chosenRobot, 'quest'))?.wire.robot.arms.find(
+  const follower = (presetOf(chosenRobot, control) ?? presetOf(chosenRobot, 'quest'))?.wire.robot.arms.find(
     (arm) => arm.role === 'follower'
-  )?.description.gripper as { family?: string } | undefined
+  )
+  const shipped = follower && drivenGripperOf(follower)
   const options = [
     {
       external: false,

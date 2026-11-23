@@ -1,27 +1,19 @@
-import { useState } from 'react'
+import { Link } from 'react-router'
 
-import type { Schemas } from '@/api/client'
 import { episodeLabel, episodeOfPath, nextEpisode, NO_SESSIONS } from '@/api/teleop'
-import { Dialog } from '@/components/ui/Dialog'
 
 import { OutcomeMark } from './EpisodeOutcome'
 import { EpisodeSummary } from './EpisodeSummary'
 import type { Glance } from './glance'
+import { inspectPath } from './inspection'
 import { DataHealth } from './DataHealth'
 import { DeleteEpisode } from './DeleteEpisode'
-import { Peek } from './Peek'
 import { clockText } from './time'
 
 /** The pinned session's episodes, newest first, each with how it went and its Delete, the one being recorded on top;
- * one tapped opens Peek. */
+ * one tapped opens its Inspect page. */
 export function Episodes({ glance }: { glance: Glance }) {
   const { sessions, recording } = glance
-  const [opened, setOpen] = useState<Schemas['Episode'] | null>(null)
-  // As the list last read it, so a relabel made in Peek shows there.
-  const open =
-    opened &&
-    (sessions.episodes.find((episode) => episode.session === opened.session && episode.index === opened.index) ??
-      opened)
   const pinned = sessions.pinned?.name
   const isRecording = recording?.recording === true
   const elapsed = isRecording ? (recording.elapsed_s ?? 0) : 0
@@ -54,15 +46,14 @@ export function Episodes({ glance }: { glance: Glance }) {
             key={episode.index}
             className="flex min-h-11 min-w-0 items-center rounded-[10px] bg-[#f7f7f5] pr-1 hover:bg-surface-2"
           >
-            <button
-              type="button"
-              onClick={() => setOpen(episode)}
-              aria-label={`Peek at episode ${episodeLabel(episode.index)}`}
+            <Link
+              to={inspectPath(episode)}
+              aria-label={`Inspect episode ${episodeLabel(episode.index)}`}
               className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 self-stretch py-1.5 pl-2.5 text-left"
             >
               <EpisodeSummary episode={episode} />
               <OutcomeMark outcome={episode.outcome} />
-            </button>
+            </Link>
             <DeleteEpisode episode={episode} size="icon" onDeleted={sessions.reload} />
           </div>
         ))}
@@ -74,11 +65,6 @@ export function Episodes({ glance }: { glance: Glance }) {
           </span>
         )}
       </div>
-      <Dialog open={open !== null} onOpenChange={(next) => !next && setOpen(null)}>
-        {open !== null && (
-          <Peek episode={open} episodes={listed} saved={glance.saved} onStep={setOpen} onChanged={sessions.reload} />
-        )}
-      </Dialog>
     </div>
   )
 }
