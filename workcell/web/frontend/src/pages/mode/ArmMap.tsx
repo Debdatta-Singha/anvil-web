@@ -10,7 +10,8 @@ import { Spinner } from '@/components/ui/Spinner'
 import { cn } from '@/lib/utils'
 import { armLabel } from '@/pages/robot-info/data'
 
-import type { ArmLink, PlacedBy } from './armLinks'
+import { CanReading } from './CanReading'
+import { missingMotors, type ArmLink, type PlacedBy } from './armLinks'
 import { lifeStatus, type ArmLife } from './armsAlive'
 
 type HardwareReport = Schemas['HardwareReport']
@@ -47,11 +48,6 @@ function madeOf(port: Port): string | null {
   return family && version ? robotName(family, Number(version)) : null
 }
 
-/** How many motors of the arm a surveyed interface's motors make did not answer. */
-function missingOn(port: Port): number {
-  return port.identified?.candidates[0]?.missing.length ?? 0
-}
-
 /** How the matching stands: done, or what it still wants of someone, the arms' check `lives` counted once it is in. */
 function statusOf(
   wire: WorkcellWire,
@@ -70,7 +66,8 @@ function statusOf(
   if (quiet.length > 0) return { done: false, text: `${names(quiet)}: no motors answering` }
   const short = links.filter((link) => {
     const life = lives?.find((found) => found.arm === link.arm)
-    return (life !== undefined && !lifeStatus(life).ok) || missingOn(portOf(link)!) > 0
+    const arm = wire.robot.arms.find((one) => one.name === link.arm)
+    return (life !== undefined && !lifeStatus(life).ok) || missingMotors(portOf(link)!, arm) > 0
   })
   if (short.length > 0) return { done: false, text: `${names(short)}: some motors not answering` }
   return { done: true, text: links.some((link) => link.placedBy === null) ? 'Matched by you' : 'Matched automatically' }
@@ -82,7 +79,8 @@ function statusOf(
  * answered on it and the arm they make, wired to the arm it carries, which someone changes by dragging the arm to
  * another row or picking one from its menu, whichever arm was there swapping over. An interface can be lit up, its
  * motors enabled limp and green against the others' red, and the arm that glows picked on its row: the way to the
- * matching for someone who cannot tell the interfaces apart, not the matching itself.
+ * matching for someone who cannot tell the interfaces apart, not the matching itself. While the interfaces are read
+ * again it stays as the last survey found it, greyed, the line by Scan again saying so.
  */
 export function ArmMap({
   wire,
@@ -90,6 +88,7 @@ export function ArmMap({
   hardware,
   lives,
   checking,
+  reading,
   said,
   lit,
   onLit,
@@ -103,6 +102,8 @@ export function ArmMap({
   /** Each arm as its check heard it, `null` while there is none. */
   lives: ArmLife[] | null
   checking: boolean
+  /** The interfaces are being read again, which may change every row. */
+  reading: boolean
   /** The arms someone has put on their interfaces. */
   said: string[]
   lit: string | null
@@ -213,11 +214,15 @@ export function ArmMap({
       )}
       data-testid="arm-map"
       data-done={status.done}
+      data-reading={reading || undefined}
     >
       <button
         type="button"
         aria-expanded={open}
-        className="flex min-h-14 cursor-pointer items-center gap-3 rounded-md px-4 py-2.5 text-left"
+        className={cn(
+          'flex min-h-14 cursor-pointer items-center gap-3 rounded-md px-4 py-2.5 text-left',
+          reading && 'opacity-50'
+        )}
         onClick={() => setFolded(open)}
       >
         <span
@@ -257,7 +262,12 @@ export function ArmMap({
       </button>
 
       {open && (
-        <div className="flex flex-col gap-3 border-t border-line px-4 pt-3.5 pb-4">
+        <div
+          className={cn(
+            'flex flex-col gap-3 border-t border-line px-4 pt-3.5 pb-4',
+            reading && '[&>*:not([data-reading])]:opacity-50'
+          )}
+        >
           {guessed && (
             <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-sm bg-warn-bg px-3.5 py-2.5">
               <p className="min-w-0 flex-1 text-sm">
@@ -318,18 +328,28 @@ export function ArmMap({
               <span className="text-muted">Drag it onto its interface, or pick it on that row.</span>
             </div>
           )}
-          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
-            <p className="flex min-w-0 items-center gap-1.5 text-[13px] text-muted">
-              {anyMotors ? (
-                <>
-                  <Lightbulb className="size-4 shrink-0" />
-                  Not sure which is which? Light up an interface and see which arm&apos;s motors turn green.
-                </>
-              ) : (
-                'No motors answer on any interface. Plug in and power the arms, then scan again.'
-              )}
-            </p>
-            <Button variant="ghost" size="sm" className="-mr-2 h-9" disabled={lit !== null} onClick={onReread}>
+          <div data-reading className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+            {reading ? (
+              <CanReading />
+            ) : (
+              <p className="flex min-w-0 items-center gap-1.5 text-[13px] text-muted">
+                {anyMotors ? (
+                  <>
+                    <Lightbulb className="size-4 shrink-0" />
+                    Not sure which is which? Light up an interface and see which arm&apos;s motors turn green.
+                  </>
+                ) : (
+                  'No motors answer on any interface. Plug in and power the arms, then scan again.'
+                )}
+              </p>
+            )}
+            <Button
+              variant="ghost"
+              size="sm"
+              className="-mr-2 h-9"
+              disabled={lit !== null || reading}
+              onClick={onReread}
+            >
               <RotateCw className="size-4" />
               Scan again
             </Button>
@@ -392,7 +412,10 @@ function Row({
   const guess = on?.placedBy === 'guess'
   const check = on && life && !checking && !glows ? lifeStatus(life) : null
   const made = madeOf(port)
-  const missing = missingOn(port)
+  const missing = missingMotors(
+    port,
+    wire.robot.arms.find((arm) => arm.name === on?.arm)
+  )
   const flashed = [port.identified?.side, port.identified?.role].filter(Boolean).join(' ')
 
   return (
@@ -418,7 +441,7 @@ function Row({
             <span className={cn('font-mono text-[15px] font-semibold', answered === 0 && 'text-subtle')}>
               {port.interface}
             </span>
-            <Motors port={port} glows={glows} />
+            <Motors port={port} missing={answered > 0 ? missing : 0} glows={glows} />
           </div>
           <span
             className={cn('truncate text-[13px]', answered > 0 ? 'text-muted' : 'text-subtle')}
@@ -551,8 +574,7 @@ function Row({
 
 /** An interface's motors as lamps, one each: green while lit as theirs are, and a hollow one for each the arm they
  * make has that did not answer. Each says what its motor reports of itself. */
-function Motors({ port, glows }: { port: Port; glows: boolean }) {
-  const missing = port.motors.length > 0 ? missingOn(port) : 0
+function Motors({ port, missing, glows }: { port: Port; missing: number; glows: boolean }) {
   return (
     <span className="flex items-center gap-1">
       {port.motors.map((motor) => (

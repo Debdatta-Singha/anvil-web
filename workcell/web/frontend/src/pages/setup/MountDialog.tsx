@@ -2,6 +2,7 @@ import { Check, Crosshair, Hand, TriangleAlert } from 'lucide-react'
 import { lazy, Suspense, useState } from 'react'
 
 import { call, client, type RobotStatus, type Schemas } from '@/api/client'
+import { useHostLimits } from '@/api/robot'
 import { OPENYAM_MOUNTS } from '@/api/workcell'
 import { ErrorNote } from '@/components/ErrorNote'
 import { Button } from '@/components/ui/Button'
@@ -10,7 +11,8 @@ import { Spinner } from '@/components/ui/Spinner'
 import { useAction } from '@/lib/useAction'
 import { cn } from '@/lib/utils'
 import { useZeroing } from '@/pages/settings/useZeroing'
-import { Auto, Outcomes, Sweep, type Outcome } from '@/pages/settings/Zeroing'
+import { Auto, Outcomes, Sweep } from '@/pages/settings/Zeroing'
+import type { Outcome } from '@/pages/settings/zeroingSequence'
 import type { Chosen } from '@/pages/mode/RobotEditor'
 import { armLabel } from '@/pages/robot-info/data'
 
@@ -68,6 +70,7 @@ export function MountDialog({
   const { status, error, reload } = useZeroing()
   const action = useAction()
   const down = robot?.phase === 'down'
+  const noHardware = useHostLimits().hardware
   const busy = action.pending !== null
   const run = status?.run ?? null
   const { mode, shape } = chosen.preset
@@ -259,17 +262,17 @@ export function MountDialog({
                 </button>
               ))}
             </div>
-            {!down && (
+            {(noHardware !== null || !down) && (
               <p className="flex items-center gap-2 text-sm text-warn">
                 <TriangleAlert className="size-4 shrink-0" />
-                Deactivate the robot first: converting needs the arms&apos; buses.
+                {noHardware ?? 'Deactivate the robot first: converting needs the arms’ buses.'}
               </p>
             )}
             <div className="flex justify-end gap-2.5">
               <Button variant="quiet" onClick={() => setStage('pick')}>
                 Back
               </Button>
-              <Button variant="dark" disabled={!down} onClick={() => setStage('run')}>
+              <Button variant="dark" disabled={!down || noHardware !== null} onClick={() => setStage('run')}>
                 The space is clear
               </Button>
             </div>
@@ -287,7 +290,12 @@ export function MountDialog({
                       <Check className="size-4" /> Converted
                     </span>
                   ) : arm === next && run === null ? (
-                    <Button variant="dark" size="sm" disabled={!down || busy} onClick={() => void begin(arm)}>
+                    <Button
+                      variant="dark"
+                      size="sm"
+                      disabled={!down || busy || noHardware !== null}
+                      onClick={() => void begin(arm)}
+                    >
                       {action.pending === arm ? (
                         <Spinner className="size-4" />
                       ) : method === 'auto' ? (

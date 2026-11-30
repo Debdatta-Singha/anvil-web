@@ -5,8 +5,10 @@ import math
 import threading
 import time
 from collections.abc import Callable
+from pathlib import Path
 
 import anvil
+import anvil.camera
 import anvil.control
 import anvil.hw
 import anvil.workcell
@@ -216,6 +218,59 @@ def test_the_sim_is_switched_only_while_down_and_the_hardware_leaves_no_world_be
     assert client.post(ROBOT).json()["sim"] is True
 
 
+def test_a_host_that_cannot_drive_the_hardware_starts_in_the_sim_and_refuses_what_opens_a_bus_camera_or_hand(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Off Linux the backend starts in the sim whatever the saved preference says, leaving it as saved, says why in the
+    robot's status, and refuses choosing the hardware, every route that would open a CAN bus, every route that would
+    list or open a UVC camera, and scanning for the hands, each with its own reason."""
+    reason = "CAN needs SocketCAN, which only Linux has"
+    camera_reason = "UVC cameras need V4L2, which only Linux has"
+    hand_reason = "CAN needs SocketCAN, which only Linux has; drive the hands from a Linux host"
+    monkeypatch.setattr(anvil.hw, "host_unsupported", lambda: reason)
+    monkeypatch.setattr(anvil.camera, "host_unsupported", lambda: camera_reason)
+    monkeypatch.setattr(anvil.hw.RealHand, "host_unsupported", lambda: hand_reason)
+    anvil.workcell.WorkcellConfig.presets()[PRESET].save(path=config.WORKCELL_PATH)
+    config.update_preferences(
+        change=lambda _: config.Preferences(episodes_root=tmp_path / "episodes", sim=False, udcap_gloves=True)
+    )
+    with TestClient(app=app.app) as client:
+        status = client.get(ROBOT).json()
+        assert (status["sim"], status["hardware_unsupported"]) == (True, reason), status
+        assert (status["cameras_unsupported"], status["hands_unsupported"]) == (camera_reason, hand_reason), status
+        refused = client.put(SIM, json={"sim": False})
+        assert (refused.status_code, refused.json()["code"]) == (422, "no_hardware"), refused.text
+        assert reason in refused.json()["message"]
+        assert client.get("/api/v1/preferences").json()["sim"] is False, "the saved preference is left as saved"
+        workcell = client.get("/api/v1/workcell").json()
+        for method, route, body in [
+            ("GET", "/api/v1/hardware", None),
+            ("POST", "/api/v1/hardware/probe", None),
+            ("POST", "/api/v1/workcell/check", workcell),
+            ("PUT", "/api/v1/hardware/enabled", {"interface": "can0", "motors": []}),
+            ("GET", "/api/v1/motors/follower/joint_1", None),
+            ("POST", "/api/v1/zeroing/zero", {"arm": "follower"}),
+            ("POST", "/api/v1/zeroing", {"arm": "follower", "run": "sweep"}),
+        ]:
+            refused = client.request(method, route, json=body)
+            assert (refused.status_code, refused.json()["code"]) == (422, "no_hardware"), f"{method} {route}"
+            assert reason in refused.json()["message"], f"{method} {route}"
+        device = {"device": "/dev/video0"}
+        for method, route, params, body in [
+            ("GET", "/api/v1/cameras/devices", None, None),
+            ("GET", "/api/v1/cameras/devices/modes", device, None),
+            ("GET", "/api/v1/cameras/devices/frame", device, None),
+            ("GET", "/api/v1/cameras/devices/controls", device, None),
+            ("PUT", "/api/v1/cameras/devices/controls", None, {**device, "key": "brightness", "value": 0}),
+        ]:
+            refused = client.request(method, route, params=params, json=body)
+            assert (refused.status_code, refused.json()["code"]) == (422, "no_hardware"), f"{method} {route}"
+            assert camera_reason in refused.json()["message"], f"{method} {route}"
+        refused = client.post("/api/v1/gloves/scan")
+        assert (refused.status_code, refused.json()["code"]) == (422, "no_hardware"), refused.text
+        assert hand_reason in refused.json()["message"]
+
+
 def test_a_scene_chosen_while_up_is_the_one_the_next_activate_stands_the_robot_in(client: TestClient) -> None:
     """The sim offers its scenes but the stands' own, and a preference names one, refused where the sim has none of the
     name. Chosen while the robot is up, it leaves the world it runs in alone; the next Activate stands it in the new.
@@ -341,7 +396,7 @@ def test_a_start_that_fails_before_the_loop_takes_the_hw_interface_lets_it_go(
 
     def refused(**_: object) -> None:
         message = "no loop today"
-        raise ValueError(message)
+        raise anvil.InvalidArgumentError(message)
 
     monkeypatch.setattr(anvil.hw, "SimHw", ClosingSimHw)
     monkeypatch.setattr(anvil.control, "Runtime", refused)
@@ -687,3 +742,26 @@ def _drive(client: TestClient, q: list[float], actuator: int, goal_rad: float, d
         target[actuator] += math.copysign(min(DRIVE_RAD_S * POLL_S, abs(left_rad)), left_rad)
         client.post(COMMAND, json={"controller": "joint", "q_rad": target, "grips": [{"opening_m": 0.0}]})
         time.sleep(POLL_S)
+
+
+def test_a_start_says_what_did_not_answer_and_what_it_warned_of_a_whole_interface_but_no_joints_own_warning() -> None:
+    def finding(severity: str, subject: str, joint: str | None) -> anvil.hw.Finding:
+        return anvil.hw.Finding(
+            severity=severity,
+            holds_up=False,
+            subject=subject,
+            detail="said so",
+            arm="right",
+            joint=joint,
+            interface="can1",
+            camera=None,
+        )
+
+    findings = [
+        finding(severity="warn", subject="right (can1)", joint=None),
+        finding(severity="warn", subject="right joint_3", joint="joint_3"),
+        finding(severity="missing", subject="right joint_4", joint="joint_4"),
+        finding(severity="pass", subject="right (can1)", joint=None),
+    ]
+    report = anvil.hw.Report(ok=True, summary="", findings=findings, hardware=[])
+    assert robot._said_once_up(report=report) == (["right joint_4: said so"], ["right (can1): said so"])  # noqa: SLF001

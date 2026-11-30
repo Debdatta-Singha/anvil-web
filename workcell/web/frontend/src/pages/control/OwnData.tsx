@@ -10,9 +10,23 @@ import { cn } from '@/lib/utils'
 type Example = 'json' | 'protobuf'
 
 const CHANNEL_SHAPE = `{"topic": "/wrist/force",
- "message_encoding": "json" | "protobuf" | "cdr" | "ros1" | "flatbuffer" | "cbor" | "msgpack",
- "schema": {"name": "WristForce", "encoding": "jsonschema" | "protobuf" | "ros2msg" | …,
+ "message_encoding": "json" | "protobuf",
+ "schema": {"name": "WristForce", "encoding": "jsonschema" | "protobuf",
             "data": "<the schema, base64>"}}`
+
+/** How a channel's messages may be encoded, the ones an export to LeRobot reads ahead of the ones it does not. */
+const ENCODINGS = [
+  {
+    name: 'Preferred',
+    encodings: ['json', 'protobuf'],
+    means: 'Recorded, plotted by any MCAP viewer, and read by Export to LeRobot, so a policy can train on it.',
+  },
+  {
+    name: 'Also recorded',
+    encodings: ['cdr', 'ros1', 'flatbuffer', 'cbor', 'msgpack'],
+    means: 'Recorded and plotted by an MCAP viewer, but never in a LeRobot dataset.',
+  },
+]
 
 const MESSAGES_SHAPE = `{"messages": [{"topic": "/wrist/force",
                "data": "<one message, encoded as its channel says, base64>",
@@ -68,20 +82,21 @@ while True:  # one POST every 20 ms carries every reading since the last
 }
 
 /** What a channel is, said in one line: its topic, how its messages are encoded and the schema they follow. */
-function channelText(channel: Schemas['RecordingChannel']): string {
+function channelText(channel: Schemas['DeclaredChannel']): string {
   const schema = channel.schema
   return `${channel.message_encoding}${schema ? ` · ${schema.name} (${schema.encoding})` : ''}`
 }
 
 /**
  * How a program of the customer's own, a sensor reader say, adds its readings to every episode recorded here: declare a
- * channel with its schema, then post messages on it, with an example to copy for JSON and for protobuf, and the channels
- * the box has declared now, read as the dialog opens.
+ * channel with its schema, in an encoding an export to LeRobot reads or one it does not, then post messages on it, with
+ * an example to copy for JSON and for protobuf, and the channels the box has declared now, read as the dialog opens,
+ * each with whether an export reads it.
  */
 export function OwnData() {
   const [open, setOpen] = useState(false)
   const [example, setExample] = useState<Example>('json')
-  const [channels, setChannels] = useState<Schemas['RecordingChannel'][] | null>(null)
+  const [channels, setChannels] = useState<Schemas['DeclaredChannel'][] | null>(null)
   useEffect(() => {
     if (open) call(client.GET('/api/v1/recording/channels')).then(setChannels, () => setChannels(null))
   }, [open])
@@ -97,7 +112,7 @@ export function OwnData() {
       </DialogTrigger>
       <DialogContent
         title="Log your own data"
-        description="Your program, a sensor reader say, adds its readings to every episode recorded here, over HTTP, from the robot’s computer or another. Each reading goes in on a channel of yours, with the schema that decodes it, so Foxglove plots it beside the robot."
+        description="Your program, a sensor reader say, adds its readings to every episode recorded here, over HTTP, from the robot’s computer or another. Each reading goes in on a channel of yours, with the schema that decodes it, so any MCAP viewer plots it beside the robot and Export to LeRobot can make it a column of a dataset."
         className="max-w-180"
       >
         <div className="flex flex-col gap-4 text-[14px]" data-testid="own-data">
@@ -107,9 +122,20 @@ export function OwnData() {
               <code>PUT {base}/channels</code>
             </span>
             <pre className="overflow-x-auto rounded-md bg-surface p-3 font-mono text-[12px]">{CHANNEL_SHAPE}</pre>
+            <dl className="flex flex-col gap-1.5" data-testid="own-data-encodings">
+              {ENCODINGS.map((kind) => (
+                <div key={kind.name} className="flex flex-wrap items-baseline gap-x-3">
+                  <dt className="w-28 shrink-0 font-semibold">{kind.name}</dt>
+                  <dd className="flex min-w-0 flex-1 flex-col">
+                    <code>{kind.encodings.join(' · ')}</code>
+                    <span className="text-muted">{kind.means}</span>
+                  </dd>
+                </div>
+              ))}
+            </dl>
             <span className="text-muted">
-              A protobuf schema is the message&apos;s serialized <code>FileDescriptorSet</code>, a JSON Schema or a ROS
-              2 definition its text. JSON can go without one. Refused, saying why, if it would not decode.
+              A protobuf schema is the message&apos;s serialized <code>FileDescriptorSet</code>, a JSON Schema its text.
+              JSON can go without one. Refused, saying why, if it would not decode.
             </span>
           </section>
           <section className="flex flex-col gap-2">
@@ -164,6 +190,9 @@ export function OwnData() {
                   <li key={channel.topic} className="flex flex-wrap gap-x-3 font-mono text-[13px]">
                     <span className="font-semibold">{channel.topic}</span>
                     <span className="text-muted">{channelText(channel)}</span>
+                    <span className={cn('font-sans', channel.exported ? 'text-muted' : 'text-warn')}>
+                      {channel.exported ? 'can go in a LeRobot dataset' : 'never in a LeRobot dataset'}
+                    </span>
                   </li>
                 ))}
               </ul>

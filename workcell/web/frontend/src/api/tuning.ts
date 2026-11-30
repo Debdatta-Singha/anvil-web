@@ -177,18 +177,36 @@ export function controllerLabel(controller: string): string {
   return CONTROLLER_LABELS[controller] ?? controller
 }
 
-/** What the page says each controller is for, so the operator knows which one a run uses. */
+// The controllers in the order the page offers them: by how often an operator tunes each.
+const BY_USE = ['ee_pose', 'joint', 'joint_trajectory', 'leader_follower']
+
+/** `controllers` in the order the page offers them. */
+export function byUse(controllers: string[]): string[] {
+  const place = (name: string) => (BY_USE.includes(name) ? BY_USE.indexOf(name) : BY_USE.length)
+  return [...controllers].sort((one, other) => place(one) - place(other))
+}
+
+/** The controller the workcell's control drives the arms through, which the page opens on. */
+export function controllerOf(control: string | null | undefined): string {
+  if (control === 'leader_follower') return 'leader_follower'
+  return control === null ? 'joint' : 'ee_pose'
+}
+
+/** What the page says each controller does, so the operator knows which one a run uses. */
 export const CONTROLLER_USES: Record<string, string> = {
   joint:
-    'Follows joint positions streamed to it one command at a time, as a policy sends them many times a second, and ' +
-    'holds the arms where they stand when nothing is sent: after Activate, and between motions.',
+    'Takes joint positions one command at a time, many a second, and glides each joint from one to the next. A policy ' +
+    'drives through it, and it is what holds the arms still when nothing is sent: after Activate and between motions.',
   joint_trajectory:
-    'Plays a whole motion handed to it once, timed waypoints for every joint, and holds the last: the homing, rehoming ' +
-    'and dehoming runs, or a path a program planned. Joint is streamed to; this one is given the path and paces it itself.',
+    'Takes a whole motion at once, timed waypoints for every joint, paces it itself and holds the last waypoint. The ' +
+    'homing, rehoming and dehoming runs play through it, as does a path a program planned.',
   ee_pose:
-    'Follows a pose for each gripper, where it is and how it is turned, and solves the joints that reach it through IK: ' +
-    'what the Quest, Keyboard & Mouse and a program sending poses drive.',
-  leader_follower: 'Follows the leader arms, joint for joint.',
+    'Takes a pose for each gripper, where it is and how it is turned, works out the joint angles that put it there ' +
+    '(inverse kinematics) and paces the arm to the hand. The Quest, Keyboard & Mouse and a program sending poses ' +
+    'drive through it.',
+  leader_follower:
+    'Each follower arm copies its leader arm joint for joint as you move the leader by hand. With force feedback on, ' +
+    'the leader is pulled toward its follower, so you feel what holds the follower back.',
 }
 
 /** Each controller's section of an arm's description's tuning, by the controller's name. */
@@ -197,14 +215,13 @@ function sectionsOf(arm: ArmWire): Record<string, Schemas['ControllerTuningWire'
 }
 
 /**
- * The controllers the saved workcell's arms state a tuning section for, in the order the first arm lists them, less
- * `leader_follower` without leader arms: every description carries its section, but the robot holds it only with them.
+ * The controllers the saved workcell's arms state a tuning section for, in the order the first arm lists them:
+ * `leader_follower` among them without leader arms, which no robot then holds, so what is set is kept for a workcell
+ * that has them.
  */
 export function savedControllers(wire: WorkcellWire): string[] {
   const first = wire.robot.arms[0]
-  if (first === undefined) return []
-  const hasLeaders = wire.robot.arms.some((arm) => arm.role === 'leader')
-  return Object.keys(sectionsOf(first)).filter((name) => hasLeaders || name !== 'leader_follower')
+  return first === undefined ? [] : Object.keys(sectionsOf(first))
 }
 
 /**
@@ -335,45 +352,101 @@ export function withField(
   return next
 }
 
-/**
- * The tunings the page offers to start from, each a scale of the saved workcell's own: `gain` of every chain joint's kp,
- * and its root of each kd so the damping holds, and `grip` of the grip assist's squeeze. The gripper motor's own gains
- * are left alone. First guesses, to be tuned on the arms.
- */
-export const STARTING_POINTS = [
-  { id: 'low', label: 'Low', about: 'Softer arms and a gentler grip', gain: 0.6, grip: 0.5 },
-  { id: 'medium', label: 'Medium', about: 'The workcell’s own tuning', gain: 1, grip: 1 },
-  { id: 'high', label: 'High', about: 'Stiffer arms and a firmer grip', gain: 1.4, grip: 1.5 },
-] as const
-export type StartingPoint = (typeof STARTING_POINTS)[number]
-
-// Three significant figures, as a gain is typed.
-const rounded = (value: number) => Number(value.toPrecision(3))
-
-/**
- * `current` with each arm's gains and squeeze set to `point`'s scale of `workcell`'s, the saved workcell's tuning for
- * the same controller, a gain held at the ceiling its guards give it; everything else as `current` has it.
- */
-export function startingFrom(
-  current: (ArmTuning | null)[],
-  workcell: (ArmTuning | null)[],
-  point: StartingPoint
-): (ArmTuning | null)[] {
-  const next = structuredClone(current)
+/** `tuning` with the gains and speeds `preset` holds for each arm written over that arm's own, as a switch to it does. */
+export function withArmPreset(tuning: (ArmTuning | null)[], preset: Pick<ArmPreset, 'on_arms'>): (ArmTuning | null)[] {
+  const next = structuredClone(tuning)
   next.forEach((arm, armIndex) => {
-    const base = workcell[armIndex]
-    if (arm === null || base === null || base === undefined) return
-    arm.joints.forEach((gains, joint) => {
-      const saved = base.joints[joint]
-      if (saved === undefined) return
-      gains.kp = Math.min(rounded(saved.kp * point.gain), arm.guards?.max_kp?.[joint] ?? Infinity)
-      gains.kd = Math.min(rounded(saved.kd * Math.sqrt(point.gain)), arm.guards?.max_kd?.[joint] ?? Infinity)
-    })
-    if (arm.gripper !== null && base.gripper !== null) {
-      arm.gripper.assist.max_torque_nm = rounded(base.gripper.assist.max_torque_nm * point.grip)
-    }
+    const held = preset.on_arms?.[armIndex]
+    if (arm === null || held === null || held === undefined) return
+    arm.joints.forEach((gains, joint) =>
+      Object.assign(gains, { kp: held.joints[joint]?.kp, kd: held.joints[joint]?.kd })
+    )
+    const speeds = held.joints.map((joint) => joint.max_dps ?? null)
+    if (speeds.every((speed) => speed !== null)) arm.speed.max_dps = speeds as number[]
+    if (held.tcp_max_mps !== null && held.tcp_max_mps !== undefined) arm.speed.tcp_max_mps = held.tcp_max_mps
   })
   return next
+}
+
+/** `tuning` with the settings `preset` holds for each arm's gripper written over that gripper's own. */
+export function withGripperPreset(
+  tuning: (ArmTuning | null)[],
+  preset: Pick<GripperPreset, 'on_arms'>
+): (ArmTuning | null)[] {
+  const next = structuredClone(tuning)
+  next.forEach((arm, armIndex) => {
+    const held = preset.on_arms?.[armIndex]
+    if (arm === null || arm.gripper === null || held === null || held === undefined) return
+    arm.gripper = { ...arm.gripper, kp: held.kp, kd: held.kd, assist: { ...held.assist } as GripAssist }
+  })
+  return next
+}
+
+/** Whether `tuning` runs every arm `preset` holds gains for on exactly those; false for one that holds none here. */
+export function holdsArmPreset(tuning: (ArmTuning | null)[], preset: Pick<ArmPreset, 'on_arms'>): boolean {
+  return (
+    (preset.on_arms ?? []).some((held, armIndex) => held !== null && tuning[armIndex] !== null) &&
+    JSON.stringify(armHalf(withArmPreset(tuning, preset))) === JSON.stringify(armHalf(tuning))
+  )
+}
+
+/** Whether `tuning` runs every gripper `preset` holds settings for on exactly those. */
+export function holdsGripperPreset(tuning: (ArmTuning | null)[], preset: Pick<GripperPreset, 'on_arms'>): boolean {
+  return (
+    (preset.on_arms ?? []).some((held, armIndex) => held !== null && (tuning[armIndex]?.gripper ?? null) !== null) &&
+    JSON.stringify(gripperHalf(withGripperPreset(tuning, preset))) === JSON.stringify(gripperHalf(tuning))
+  )
+}
+
+const armHalf = (tuning: (ArmTuning | null)[]) =>
+  tuning.map((arm) => arm && [arm.joints.map((joint) => [joint.kp, joint.kd]), arm.speed])
+const gripperHalf = (tuning: (ArmTuning | null)[]) =>
+  tuning.map((arm) => arm?.gripper && [arm.gripper.kp, arm.gripper.kd, arm.gripper.assist])
+
+/** Whether two tunings run every gripper alike, whatever their arms' gains. */
+export function sameGrippers(one: (ArmTuning | null)[], other: (ArmTuning | null)[]): boolean {
+  return JSON.stringify(gripperHalf(one)) === JSON.stringify(gripperHalf(other))
+}
+
+/** `tuning` as a preset takes it: each arm's gains, speeds and gripper settings, and nothing of its calibration. */
+export function tunedArms(tuning: (ArmTuning | null)[]): (Schemas['TunedArm'] | null)[] {
+  return tuning.map(
+    (arm) =>
+      arm && {
+        joints: arm.joints.map((joint) => ({ kp: joint.kp, kd: joint.kd })),
+        speed: { max_dps: arm.speed.max_dps, tcp_max_mps: arm.speed.tcp_max_mps },
+        gripper: arm.gripper && { kp: arm.gripper.kp, kd: arm.gripper.kd, assist: { ...arm.gripper.assist } },
+      }
+  )
+}
+
+// What of an arm's tuning is the robot's own and no profile's: each joint's gravity correction and IK rest posture.
+const calibration = (tuning: (ArmTuning | null)[]) =>
+  tuning.map((arm) => arm && [arm.joints.map((joint) => joint.gravity), arm.rest_deg])
+
+/** Whether two tunings correct gravity and rest the IK alike, whatever their gains. */
+export function sameCalibration(one: (ArmTuning | null)[], other: (ArmTuning | null)[]): boolean {
+  return JSON.stringify(calibration(one)) === JSON.stringify(calibration(other))
+}
+
+/** `tuning` with each arm's gravity corrections and IK rest posture taken from `from`, its gains as they were. */
+export function withCalibration(tuning: (ArmTuning | null)[], from: (ArmTuning | null)[]): (ArmTuning | null)[] {
+  const next = structuredClone(tuning)
+  next.forEach((arm, armIndex) => {
+    const source = from[armIndex]
+    if (arm === null || source === null || source === undefined) return
+    arm.joints.forEach((gains, joint) => (gains.gravity = { ...(source.joints[joint]?.gravity ?? gains.gravity) }))
+    if (source.rest_deg !== undefined) arm.rest_deg = [...source.rest_deg]
+  })
+  return next
+}
+
+/** `wanted`, or `wanted 2`, `wanted 3`… for the first of them none of `taken` has. */
+export function freeName(taken: string[], wanted: string): string {
+  if (!taken.includes(wanted)) return wanted
+  let number = 2
+  while (taken.includes(`${wanted} ${number}`)) number++
+  return `${wanted} ${number}`
 }
 
 /** Every field of every arm, so the page counts how many an edit changed. */

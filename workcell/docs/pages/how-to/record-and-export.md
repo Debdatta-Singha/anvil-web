@@ -20,7 +20,8 @@ has.
    its own; the loop never waits on it. [`stop`][anvil.recorder.Recorder.stop] finishes the file and returns what it
    counted. Say how it went as you stop it, or [`label`][anvil.recorder.label] it later; a failed episode is kept,
    labeled, not deleted. [`Session.discard_last_episode`][anvil.recorder.Session.discard_last_episode] deletes one
-   you do not want.
+   you do not want, and [`Session.take_episode`][anvil.recorder.Session.take_episode] moves one in from another
+   session, so the episodes you mean to export together can sit in one.
 
 By default each source is recorded at its own rate, the loop at 100 Hz and each camera at its frame rate;
 [`RecorderConfig`][anvil.recorder.RecorderConfig] says otherwise. An episode opens in Foxglove as it is, with the
@@ -34,7 +35,8 @@ cameras at the same rates; a retune or a homing run taught between them is no ma
 camera's rate, the first camera by name unless you name one, or the rate the state was recorded at for episodes with
 no camera: each frame is the anchor's, carrying each actuator's measured position as `observation.state` and its
 commanded position as `action`, or its measured one where it was commanded with no position gain, as an arm floating
-under the hand. Frames where the loop was idle, as while no controller is active, are left out.
+under the hand. Frames where the loop was idle, as while no controller is active, are left out. To put a sensor of your
+own in, or change what any of those features is made of, [choose what the dataset holds](choose-dataset-features.md).
 
 Encoding the video is the slow part, several core-seconds per second of video per camera, and needs `ffmpeg` on `PATH`.
 It runs at the lowest priority; on the robot, call [`cancel`][anvil.recorder.DatasetExport.cancel] from another thread

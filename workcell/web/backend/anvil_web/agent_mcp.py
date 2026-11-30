@@ -16,6 +16,7 @@ import httpx2
 from mcp.server.mcpserver import Context, Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
+from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -44,6 +45,9 @@ nothing of the robot's. In the sim a camera renders the view from its `link` and
 `mode` are still required. On the real arms, `GET /api/v1/cameras/devices` lists the video devices and \
 `GET /api/v1/cameras/devices/modes?device=<device>` the modes each streams. In the sim, `sim_view` sees the whole \
 world without a camera."""
+# What a tool that only looks says of itself, so a client that asks before a write runs it unasked; a tool that says
+# nothing is taken for a write.
+READ_ONLY = ToolAnnotations(read_only_hint=True)
 # Where the web app's API sits, which the robot tools call as the agent's own request would, and a request's JSON body.
 API_ROOT = "/api/v1"
 type JsonBody = dict[str, Any] | list[Any] | None
@@ -99,9 +103,17 @@ class _Robot:
         self.app = app
 
     def add_to(self, mcp: MCPServer) -> None:
+        # `sim_view` moves only the sim's free camera, nothing of the robot's or the world's.
         for tool in (
             self.workcell_address,
             self.robot_status,
+            self.camera_frame,
+            self.sim_view,
+            self.sim_pick,
+            self.api_routes,
+        ):
+            mcp.add_tool(fn=tool, structured_output=False, annotations=READ_ONLY)
+        for tool in (
             self.bring_up,
             self.home,
             self.drive,
@@ -111,10 +123,6 @@ class _Robot:
             self.release,
             self.bring_down,
             self.open_cameras,
-            self.camera_frame,
-            self.sim_view,
-            self.sim_pick,
-            self.api_routes,
             self.call_api,
         ):
             mcp.add_tool(fn=tool, structured_output=False)
@@ -395,7 +403,7 @@ def _first_sentence(text: str) -> str:
 def _docs_tools(mcp: MCPServer, docs: Path) -> None:
     """Reading the SDK's docs at `docs`."""
 
-    @mcp.tool(structured_output=False)
+    @mcp.tool(structured_output=False, annotations=READ_ONLY)
     def read_page(path: str = INDEX, offset: int = 1, limit: int = PAGE_LINES) -> str:
         """A page of the anvil SDK's docs as Markdown, by its path as the index links it, such as
         `reference/control/index.md`, from line `offset` for `limit` lines. With no path, the index of every page."""
@@ -411,7 +419,7 @@ def _docs_tools(mcp: MCPServer, docs: Path) -> None:
             return part
         return f"{part}\n\n[lines {start + 1} to {end} of {len(lines)}; read on with offset={end + 1}]"
 
-    @mcp.tool(structured_output=False)
+    @mcp.tool(structured_output=False, annotations=READ_ONLY)
     def search_docs(query: str) -> str:
         """The lines of the anvil SDK's docs holding every word of `query`, ignoring case, each as
         `<page path>:<line>: <text>`."""

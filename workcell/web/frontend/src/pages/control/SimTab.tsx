@@ -29,32 +29,33 @@ const LIFT_STROKE_M = 0.3
  */
 export function SimTab({ glance, fullscreen }: { glance: Glance; fullscreen: boolean }) {
   if (fullscreen) return <SimView glance={glance} fullscreen />
-  const cameras = (glance.saved?.cameras ?? []) as CameraConfig[]
   return (
     <div className="flex shrink-0 flex-col gap-2 md:min-h-0 md:flex-1 md:shrink md:flex-row">
       <div className="flex min-w-0 flex-col md:min-h-0 md:flex-1">
         <SimView glance={glance} />
       </div>
-      <TeleopAside
-        glance={glance}
-        below={
-          cameras.length > 0 && (
-            // Its own scroll, so a robot with many cameras never scrolls the page under the world.
-            <div className="flex min-h-40 flex-1 flex-col gap-1.5 overflow-y-auto" data-testid="sim-cameras">
-              {cameras.map((camera) => (
-                <CameraView
-                  key={camera.name}
-                  camera={camera.name}
-                  rate={CAMERA_RATE_HZ}
-                  className="aspect-video shrink-0 overflow-hidden rounded-md bg-ink"
-                />
-              ))}
-            </div>
-          )
-        }
-      >
+      <TeleopAside glance={glance} below={<SimCameras glance={glance} />}>
         <SimWorld glance={glance} />
       </TeleopAside>
+    </div>
+  )
+}
+
+/** The robot's cameras as the sim renders them, each the column's width, scrolling on their own. */
+export function SimCameras({ glance }: { glance: Glance }) {
+  const cameras = (glance.saved?.cameras ?? []) as CameraConfig[]
+  if (cameras.length === 0) return null
+  return (
+    // Its own scroll, so a robot with many cameras never scrolls the page under the world.
+    <div className="flex min-h-40 flex-1 flex-col gap-1.5 overflow-y-auto" data-testid="sim-cameras">
+      {cameras.map((camera) => (
+        <CameraView
+          key={camera.name}
+          camera={camera.name}
+          rate={CAMERA_RATE_HZ}
+          className="aspect-video shrink-0 overflow-hidden rounded-md bg-ink"
+        />
+      ))}
     </div>
   )
 }
@@ -64,7 +65,7 @@ export function SimTab({ glance, fullscreen }: { glance: Glance; fullscreen: boo
  * saved on letting go, and a way to put the scene's props back, up or down. Either is changed only while the robot is down, and the sim shows the change at once; Activate
  * then drives it there. While it is up, a line says to Deactivate first.
  */
-function SimWorld({ glance }: { glance: Glance }) {
+export function SimWorld({ glance }: { glance: Glance }) {
   const { preferences, reloadWorkcell } = useHealth()
   const save = useAction()
   const [scenes, setScenes] = useState<string[]>([])

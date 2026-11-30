@@ -25,11 +25,14 @@ import { CompressEpisode } from './CompressEpisode'
 import { DeleteEpisode } from './DeleteEpisode'
 import { DownloadEpisodes } from './DownloadEpisodes'
 import { EpisodeOutcome } from './EpisodeOutcome'
-import { shownEpisodes, type EpisodeSort, type OutcomeFilter } from './episodeOrder'
+import { PickBox } from './EpisodePick'
+import { OUTCOME_FILTERS, shownEpisodes, type EpisodeSort, type OutcomeFilter } from './episodeOrder'
 import { EpisodeSummary } from './EpisodeSummary'
 import { ExportLeRobot } from './ExportLeRobot'
+import { episodeKey } from './archive'
 import type { Glance } from './glance'
 import { inspectPath } from './inspection'
+import { MoveEpisodes } from './MoveEpisodes'
 import { OwnData } from './OwnData'
 import { DeleteSession, RenameSession } from './SessionActions'
 import { whenText } from './time'
@@ -44,19 +47,14 @@ const SORTS: { value: EpisodeSort; label: string }[] = [
   { value: 'shortest', label: 'Shortest first' },
   { value: 'outcome', label: 'By outcome' },
 ]
-const OUTCOME_FILTERS: { value: OutcomeFilter; label: string }[] = [
-  { value: 'all', label: 'All' },
-  { value: 'success', label: 'Success' },
-  { value: 'failure', label: 'Failure' },
-  { value: 'unlabeled', label: 'Unlabeled' },
-]
 
 /**
  * Data: every session on the box, renamed or deleted from its header, and the chosen one's episodes, newest first or as
  * sorted and filtered, each with what its file holds, where its camera video stands, how it went, and its Inspect,
- * Download, Compress and Delete; whether auto-compress is on; a Download, and with its experimental feature on an
- * export to LeRobot, of any pick of sessions and episodes; and how a program logs its own data into every episode. The
- * session is in the address, the pinned one when it names none.
+ * Download, Compress and Delete, and a box selecting it to move into another session; whether auto-compress is on; a
+ * Download and an export to LeRobot of any pick of sessions and episodes, opening on the episodes selected; and how a
+ * program logs its own data into every episode. The session is in the address, the
+ * pinned one when it names none.
  */
 export function DataTab({ glance }: { glance: Glance }) {
   const { sessions, recording } = glance
@@ -64,6 +62,8 @@ export function DataTab({ glance }: { glance: Glance }) {
   const [sort, setSort] = useState<EpisodeSort>('newest')
   const [outcome, setOutcome] = useState<OutcomeFilter>('all')
   const [text, setText] = useState('')
+  // By `episodeKey`; only the chosen session's shown episodes count, so one filtered away or in another session is not.
+  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set())
   const preferences = useLoaded(loadPreferences)
   const disk = useLoaded(loadDisk)
   const reloadDisk = disk.reload
@@ -79,6 +79,18 @@ export function DataTab({ glance }: { glance: Glance }) {
     (episode) => episode.session === chosen?.name && episode.index !== recordingIndex
   )
   const episodes = shownEpisodes(saved, sort, outcome, text)
+  const selectedKeys = episodes.map(episodeKey).filter((key) => selected.has(key))
+  // What Download and LeRobot open with: the episodes selected, else the chosen session whole.
+  const initial = selectedKeys.length > 0 ? selectedKeys : saved.map(episodeKey)
+  const select = (keys: string[], on: boolean) =>
+    setSelected((was) => {
+      const next = new Set(was)
+      for (const key of keys) {
+        if (on) next.add(key)
+        else next.delete(key)
+      }
+      return next
+    })
 
   return (
     <section className="flex min-h-[560px] min-w-0 flex-1 flex-col overflow-hidden rounded-lg bg-card md:flex-row lg:min-h-0">
@@ -89,8 +101,8 @@ export function DataTab({ glance }: { glance: Glance }) {
         <span className="flex flex-wrap items-center justify-between gap-2 pb-1 pl-1">
           <span className="text-sm font-semibold">Sessions</span>
           <span className="flex flex-wrap items-center gap-1">
-            <ExportLeRobot sessions={listed} episodes={pickable} chosen={chosen?.name} />
-            <DownloadEpisodes sessions={listed} episodes={pickable} chosen={chosen?.name} />
+            <ExportLeRobot sessions={listed} episodes={pickable} initial={initial} />
+            <DownloadEpisodes sessions={listed} episodes={pickable} initial={initial} />
             <FullscreenToggle className="bg-surface" />
           </span>
         </span>
@@ -155,6 +167,14 @@ export function DataTab({ glance }: { glance: Glance }) {
         )}
         {chosen && saved.length > 0 && (
           <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-3 py-2">
+            <span className="flex size-9 items-center justify-center">
+              <PickBox
+                checked={episodes.length > 0 && selectedKeys.length === episodes.length}
+                partly={selectedKeys.length > 0 && selectedKeys.length < episodes.length}
+                onChange={(on) => select(episodes.map(episodeKey), on)}
+                label="Select every episode shown"
+              />
+            </span>
             <Select value={sort} options={SORTS} onChange={setSort} label="Sort" size="sm" className="w-44" />
             <Select
               value={outcome}
@@ -177,8 +197,18 @@ export function DataTab({ glance }: { glance: Glance }) {
               />
             </label>
             <span className="text-xs text-muted">
-              {episodes.length === saved.length ? episodesText(saved.length) : `${episodes.length} of ${saved.length}`}
+              {selectedKeys.length > 0
+                ? `${selectedKeys.length} selected`
+                : episodes.length === saved.length
+                  ? episodesText(saved.length)
+                  : `${episodes.length} of ${saved.length}`}
             </span>
+            <MoveEpisodes
+              sessions={listed}
+              from={chosen.name}
+              picked={selectedKeys}
+              onMoved={() => setSelected(new Set())}
+            />
           </div>
         )}
         <ErrorNote error={sessions.error} />
@@ -191,7 +221,13 @@ export function DataTab({ glance }: { glance: Glance }) {
             </li>
           )}
           {episodes.map((episode) => (
-            <EpisodeItem key={episode.index} episode={episode} onChanged={sessions.reload} />
+            <EpisodeItem
+              key={episode.index}
+              episode={episode}
+              selected={selected.has(episodeKey(episode))}
+              onSelect={(on) => select([episodeKey(episode)], on)}
+              onChanged={sessions.reload}
+            />
           ))}
           {chosen && saved.length > 0 && episodes.length === 0 && (
             <li className="flex flex-1 items-center justify-center text-sm text-muted">
@@ -211,13 +247,15 @@ export function DataTab({ glance }: { glance: Glance }) {
   )
 }
 
-/** How full the disk the episodes are on is; low once a recording would be refused for want of room. */
+/** How full the disk the episodes are on is, the bar filling as it does; low once a recording would be refused for
+ * want of room. */
 function DiskSpace({ disk }: { disk: Schemas['Disk'] }) {
   const usedPct = disk.total_bytes ? 100 * (1 - disk.free_bytes / disk.total_bytes) : 100
   return (
     <div className="flex w-full flex-col gap-1.5 px-1" data-testid="disk-space">
       <span className={cn('text-xs', disk.low ? 'font-semibold text-bad-ink' : 'text-muted')}>
-        {sizeText(disk.free_bytes)} free of {sizeText(disk.total_bytes)}
+        {sizeText(disk.total_bytes - disk.free_bytes)} used of {sizeText(disk.total_bytes)} ·{' '}
+        {sizeText(disk.free_bytes)} free
       </span>
       <span className="h-1.5 overflow-hidden rounded-full bg-surface-2">
         <span
@@ -252,8 +290,21 @@ function Said({ label, value }: { label: string; value: string | null }) {
   )
 }
 
-/** One saved episode: the summary every list shows, what its file holds, and what can be done with it. */
-function EpisodeItem({ episode, onChanged }: { episode: Schemas['Episode']; onChanged: () => void }) {
+/**
+ * One saved episode: its box to select it by, the summary every list shows, what its file holds, and what can be done
+ * with it.
+ */
+function EpisodeItem({
+  episode,
+  selected,
+  onSelect,
+  onChanged,
+}: {
+  episode: Schemas['Episode']
+  selected: boolean
+  onSelect: (on: boolean) => void
+  onChanged: () => void
+}) {
   const label = episodeLabel(episode.index)
   // A file cut off before its summary says no recording time; when it was last written is the nearest there is.
   const recordedAt = whenText(episode.recorded_at ?? episode.modified_at)
@@ -270,7 +321,8 @@ function EpisodeItem({ episode, onChanged }: { episode: Schemas['Episode']; onCh
   return (
     <li className="flex flex-col gap-3 rounded-[10px] bg-[#f7f7f5] p-3">
       <div className="flex flex-col gap-2 lg:flex-row lg:gap-8">
-        <div className="flex lg:w-80 lg:shrink-0">
+        <div className="flex items-start gap-3 lg:w-80 lg:shrink-0">
+          <PickBox checked={selected} partly={false} onChange={onSelect} label={`Select episode ${label}`} />
           <EpisodeSummary episode={episode} />
         </div>
         <div className="flex min-w-0 flex-1 flex-col gap-1 text-[13px]">

@@ -35,7 +35,8 @@ def test_a_machine_on_a_final_release_is_offered_a_beta_only_when_it_checks_for_
 ) -> None:
     monkeypatch.setattr(software, "_released", lambda package: RELEASED)  # noqa: ARG005  every package the same
     monkeypatch.setattr(software, "_sdk_range", lambda: "")
-    monkeypatch.setattr(software, "installed", lambda package: "2.0.0")  # noqa: ARG005  the same
+    monkeypatch.setattr(software, "WEB_VERSION", "2.0.0")
+    monkeypatch.setattr(software, "SDK_VERSION", "2.0.0")
     releases = software.Software()
     monkeypatch.setattr(app, "releases", releases)
     releases.start()

@@ -43,8 +43,9 @@ function useOpenCameras(): Opened {
 }
 
 /**
- * Guides a hand turning a manual-focus lens: one camera at a time, live and as big as the page allows, under what to
- * do. How sharp it is is the operator's eye to judge: a score of it depends on how far away what the camera sees is.
+ * Guides a hand turning a manual-focus lens, where the camera has one: one camera at a time, live and as big as the
+ * page allows, under what to do. How sharp it is is the operator's eye to judge: a score of it depends on how far away
+ * what the camera sees is.
  */
 export function CameraFocus() {
   const opened = useOpenCameras()
@@ -78,7 +79,8 @@ export function CameraFocus() {
           data-testid="focus-note"
         >
           <RotateCw className="size-5 shrink-0 text-accent" />
-          Twist the lens by hand to focus: screw it in or out until the image is sharp.
+          Anvil cameras focus by hand: twist the lens in or out until the image is sharp. A RealSense focuses itself, so
+          there is nothing to turn; just check its image is sharp.
         </p>
       )}
       {opened.names.length > 1 && (

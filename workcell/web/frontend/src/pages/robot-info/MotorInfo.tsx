@@ -1,8 +1,10 @@
-import { useCallback } from 'react'
+import { Cable } from 'lucide-react'
+import { useCallback, useState } from 'react'
 
 import { ApiError, call, client, type Schemas } from '@/api/client'
 import { robotName } from '@/api/workcell'
 import { ErrorNote } from '@/components/ErrorNote'
+import { Button } from '@/components/ui/Button'
 import { DialogContent } from '@/components/ui/Dialog'
 import { Spinner } from '@/components/ui/Spinner'
 import { cn } from '@/lib/utils'
@@ -114,57 +116,96 @@ function identityRows(identity: Identity): [string, React.ReactNode][] {
   return rows
 }
 
-/** One motor's identity record and registers, read only: what support asks for, without a terminal. `live` comes
- * first, what the loop reads of it now. The sim's motors have no drive to read, so there `live` is all. */
+/** Where what is shown of the drive came from, or what reading it would take. */
+function readNote(details: Schemas['MotorDetails'] | undefined, down: boolean, unavailable: boolean): string {
+  if (details !== undefined) {
+    const when = `Read over CAN at ${clock(details.read_at)}${details.kept ? ', before the robot was activated' : ''}`
+    return `${when} · ${details.interface}, slave 0x${details.slave_id.toString(16).padStart(2, '0')}`
+  }
+  if (down) {
+    return 'Its identity record, firmware and limits are stored on the drive, not on this computer: reading them sends it CAN requests. Nothing on the drive changes.'
+  }
+  if (unavailable) {
+    return 'Not read before the robot was activated. Reading sends the drive CAN requests, and the active robot holds the CAN interface: Deactivate, then read it.'
+  }
+  return 'Looking for what was read before the robot was activated…'
+}
+
+/**
+ * One motor's identity record and registers, read only: what support asks for, without a terminal. `live` comes first,
+ * what the loop reads of it now. The rest is asked of the drive over CAN, which only a robot that is `down` leaves free:
+ * a button asks, so that it is plain a request goes out, and an active robot shows what was read before it came up.
+ * The sim's motors have no drive to read, so there `live` is all.
+ */
 export function MotorInfo({
   arm,
   joint,
   title,
   live,
+  down,
   sim = false,
 }: {
   arm: string
   joint: string
   title: string
   live?: React.ReactNode
+  down: boolean
   sim?: boolean
 }) {
   const load = useCallback(
     () => call(client.GET('/api/v1/motors/{arm}/{joint}', { params: { path: { arm, joint } } })),
     [arm, joint]
   )
-  const { value: details, error } = useLoaded<Schemas['MotorDetails']>(sim ? null : load)
+  // With the robot up the backend answers from what it kept, no CAN request made, so that is asked for unprompted.
+  const kept = useLoaded<Schemas['MotorDetails']>(sim || down ? null : load)
+  const [asked, setAsked] = useState<{ details?: Schemas['MotorDetails']; error: unknown; asking: boolean }>({
+    error: null,
+    asking: false,
+  })
+  const ask = () => {
+    setAsked((last) => ({ ...last, asking: true }))
+    load().then(
+      (details) => setAsked({ details, error: null, asking: false }),
+      (error: unknown) => setAsked({ error, asking: false })
+    )
+  }
+  const details = down ? asked.details : (kept.value ?? asked.details)
+  const error = down ? asked.error : kept.error
   const registers = (details?.registers ?? []) as RegisterReading[]
   const byName = new Map(registers.map((register) => [register.name, register.value]))
   const mode = byName.get('control_mode')
   const unavailable = error instanceof ApiError && error.code === 'robot_up'
 
   return (
-    <DialogContent
-      title={title}
-      description={
-        details === undefined
-          ? undefined
-          : `${details.kept ? `Read at ${clock(details.read_at)}, before the robot came up` : 'Read just now'} · ${details.interface}, slave 0x${details.slave_id.toString(16).padStart(2, '0')}`
-      }
-      className="max-w-2xl"
-    >
+    <DialogContent title={title} className="max-w-2xl">
       {live}
-      {sim ? null : error !== null && error !== undefined ? (
-        unavailable ? (
+      {sim ? null : (
+        <section className="flex flex-col gap-2 border-t border-line pt-4" data-testid="motor-read">
+          <div className="flex items-center justify-between gap-3">
+            <h3 className="text-base font-semibold">Read from the drive</h3>
+            <Button
+              size="sm"
+              disabled={!down || asked.asking}
+              onClick={ask}
+              title="Sends CAN requests to this motor's drive for its identity record and every register; changes nothing on it"
+            >
+              {asked.asking ? <Spinner className="size-4" /> : <Cable className="size-4" />}
+              {details === undefined ? 'Read over CAN' : 'Read again over CAN'}
+            </Button>
+          </div>
           <p className="text-[15px] text-ink-2">
-            The robot is active and holds the CAN interface. Deactivate it to read this motor; what is read is kept
-            while the robot runs.
+            {asked.asking ? 'Asking the drive over CAN…' : readNote(details, down, unavailable)}
           </p>
-        ) : (
-          <ErrorNote error={error} />
-        )
-      ) : details === undefined ? (
-        <p className="flex items-center gap-2 text-[15px] text-muted">
-          <Spinner className="size-4" />
-          Reading the motor…
-        </p>
-      ) : (
+          {!down && details !== undefined && (
+            <p className="text-sm text-muted">
+              The active robot holds the CAN interface, so this cannot be read again until you Deactivate.
+            </p>
+          )}
+        </section>
+      )}
+      {sim || asked.asking ? null : error !== null && error !== undefined && !unavailable ? (
+        <ErrorNote error={error} />
+      ) : details === undefined ? null : (
         <>
           <Facts title="Identity" rows={identityRows(details.identity as Identity)} />
           <Facts

@@ -1,15 +1,13 @@
 import { useCallback, useMemo, useState } from 'react'
 import { useLocation } from 'react-router'
 
-import { FaultNotice } from '@/components/FaultNotice'
-import { ProtectionNotice } from '@/components/ProtectionNotice'
 import { FullscreenBar } from '@/components/Fullscreen'
 import { FullscreenContext } from '@/components/fullscreenContext'
 import { RunNotes } from '@/components/RobotRun'
+import { Banner } from '@/health/Banner'
 import { useHealth } from '@/health/context'
 import { useFullscreen } from '@/lib/useFullscreen'
 import { cn } from '@/lib/utils'
-import { QuestWaiting } from '@/quest/QuestWaiting'
 
 import { CamerasTab } from './control/CamerasTab'
 import { ControlHeader, ControlTabs, type Tab } from './control/ControlHeader'
@@ -20,7 +18,8 @@ import { SimTab } from './control/SimTab'
 import { TeleopTab } from './control/TeleopTab'
 
 /**
- * The Command Center, the one screen: the header with the robot's controls and the health tiles, then Control, the way
+ * The Command Center, the one screen: the header with the robot's controls and the health tiles, the one banner for
+ * what stopped the robot, then Control, the way
  * the mode drives the robot with the recording beside it, Cameras, at `/cameras`, Robot, at `/info`, or Data, the
  * sessions and episodes on the machine, at `/data`. Control follows the mode: with a policy, its console under the
  * cameras, or under the sim's world in the sim; else the sim's world in the sim, and on the hardware the cameras or the
@@ -62,9 +61,7 @@ export function ControlCenter() {
           )}
         >
           {!fullscreen && <RunNotes />}
-          {!fullscreen && <FaultNotice robot={robot} />}
-          {!fullscreen && <ProtectionNotice robot={robot} />}
-          {!fullscreen && <QuestWaiting glance={glance} />}
+          {!fullscreen && <Banner />}
           {tab === 'control' ? (
             glance.mode?.policy === true ? (
               <PolicyTab glance={glance} fullscreen={fullscreen} idle={idle} />

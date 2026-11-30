@@ -1,6 +1,7 @@
 import { Hand, Plus, RotateCcw, Target, Trash2 } from 'lucide-react'
 
-import { insertRow, removeRow, restoreHoming, setRow, startFloat, stopFloat, useHoming } from '@/api/homing'
+import { startFloat, stopFloat } from '@/api/float'
+import { insertRow, removeRow, restoreHoming, setRow, useHoming } from '@/api/homing'
 import { ErrorNote } from '@/components/ErrorNote'
 import { Button } from '@/components/ui/Button'
 import { Card, CardLabel } from '@/components/ui/Card'
@@ -13,8 +14,8 @@ import { armLabel } from '../robot-info/data'
 /**
  * The homing run: the park pose, where the arms sit while the robot is off, any waypoints, and the home pose, where
  * homing leaves them. Each is taught by hand: Float floats the arms, the operator moves them there, and Set saves
- * the row where they stand. The robot plays it from its next motion. Float starts only from a deactivated robot, which
- * it activates: nothing else is driving the arms when they go limp under the hand.
+ * the row where they stand. The robot plays it from its next motion. Float starts from a robot active or not, as the
+ * Float setting does.
  */
 export function Homing() {
   const { homing, error, setHoming } = useHoming()
@@ -42,8 +43,8 @@ export function Homing() {
             How the arms go from where they rest, the park pose, to where they start work, the home pose.
           </p>
           <InfoTip label="To set your own" className="self-start">
-            Deactivate, start Float, move the arms by hand, and press Set here on each row. A unit hung or on a wall
-            needs its own run, since the shipped one is for an arm standing upright.
+            Start Float, move the arms by hand, and press Set here on each row. A unit hung or on a wall needs its own
+            run, since the shipped one is for an arm standing upright.
           </InfoTip>
         </div>
         {floating ? (
@@ -54,8 +55,8 @@ export function Homing() {
           <Button
             variant="quiet"
             size="sm"
-            disabled={busy || phase !== 'down'}
-            title={phase === 'down' ? undefined : 'Deactivate the robot first'}
+            disabled={busy || (phase !== 'down' && phase !== 'up')}
+            title={phase === 'down' || phase === 'up' ? undefined : `The robot is ${phase ?? 'not set up'}`}
             onClick={() => action.run('start', startFloat)}
           >
             <Hand className="size-4" /> Float
@@ -66,7 +67,7 @@ export function Homing() {
         {floating
           ? 'The arms float: move them where the row goes, then set it.'
           : up
-            ? 'The arms hold where they are. Set a row here, or Deactivate, then Float to move them by hand.'
+            ? 'The arms hold where they are. Set a row here, or Float to move them by hand.'
             : 'Start Float to move the arms by hand and set the rows.'}
       </p>
       <ol className="flex flex-col">

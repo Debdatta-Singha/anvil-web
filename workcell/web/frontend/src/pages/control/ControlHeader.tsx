@@ -1,14 +1,14 @@
 import * as Popover from '@radix-ui/react-popover'
 import { Bot, Camera, ChevronDown, Database, Gamepad2, LayoutGrid, OctagonPause, TriangleAlert } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import { Link } from 'react-router'
 
 import { call, client } from '@/api/client'
-import { readNetwork } from '@/api/network'
+import { useNetwork } from '@/api/network'
 import { gapLabel, holdOf, pairLabel, STATE_LABELS, type NearCollision } from '@/api/collisions'
 import { controlLabel } from '@/api/workcell'
 import { BoxAddress } from '@/components/BoxAddress'
-import { FaultIndicator, Version } from '@/components/Header'
+import { ProblemChip, Version } from '@/components/Header'
 import { RecordingBadge } from '@/components/RecordingBadge'
 import { BarLine } from '@/components/GlobalControls'
 import { RobotButtons } from '@/components/RobotRun'
@@ -17,14 +17,14 @@ import { Dialog } from '@/components/ui/Dialog'
 import { Switch } from '@/components/ui/Switch'
 import { useHealth } from '@/health/context'
 import type { HealthTone } from '@/health/categories'
-import { TILE_KINDS, tilesOf, type Tile, type TileExtras, type TileKind } from '@/health/tiles'
+import { EXTRA_TILES, isExtra, tilesOf, type Tile, type TileExtras, type TileKind } from '@/health/tiles'
 import { usePoll } from '@/lib/usePoll'
 import { cn } from '@/lib/utils'
 import { ExperimentalBadge } from '@/components/ui/ExperimentalBadge'
 
 import { ChangeMode } from '../ChangeMode'
 import { ControlLabel } from '../mode/ControlLabel'
-import { problemsOf, type Glance } from './glance'
+import type { Glance } from './glance'
 import { clockText } from './time'
 import { showTile, useShownTiles } from './tileChoice'
 
@@ -49,18 +49,12 @@ export function ControlHeader({
   const [modeOpen, setModeOpen] = useState(false)
   const modeAction = saved === null ? 'Choose robot & control' : 'Change robot & control'
   const { categories, open: openCategory } = useHealth()
-  // Only the ones chosen, in the order they always come; with none chosen and nothing recording, the row is gone.
+  // The health tiles always, then the ones chosen, in the order they always come.
   const shown = useShownTiles()
   const extras = useTileExtras(withTiles ? shown : [])
-  const tiles = withTiles ? tilesOf(glance, categories, extras).filter((tile) => shown.includes(tile.kind)) : []
-  const recording = glance.recording?.recording === true
-  // While the picker is open its row is kept, so the picker is not taken from under the cursor: the row neither
-  // collapses with the last tile off nor takes the picker with the first on.
-  const [picking, setPicking] = useState<{ row: boolean } | null>(null)
-  const rowNow = tiles.length > 0 || recording
-  const row = picking === null ? rowNow : picking.row || rowNow
-  const pickerInRow = picking === null ? rowNow : picking.row
-  const pick = (open: boolean) => setPicking(open ? { row: rowNow } : null)
+  const tiles = withTiles
+    ? tilesOf(glance, categories, extras).filter((tile) => !isExtra(tile.kind) || shown.includes(tile.kind))
+    : []
 
   return (
     <header
@@ -119,15 +113,15 @@ export function ControlHeader({
             />
           )}
         </Dialog>
-        {withTiles && !pickerInRow && <TilePicker open={picking !== null} onOpenChange={pick} />}
         <span className="flex-1" />
         <BoxAddress />
-        <FaultIndicator />
+        {/* The command center says a problem in its banner and its tiles; Settings has neither. */}
+        {!withTiles && <ProblemChip />}
         {!withTiles && <RecordingBadge />}
         <CollisionLine collisions={robot?.collisions} />
         <RobotButtons />
       </BarLine>
-      {withTiles && row && (
+      {withTiles && (
         <>
           {/* Sets the tiles apart from the bar as a level of their own, inside the header's padding. */}
           <div aria-hidden className="h-px bg-line" />
@@ -136,7 +130,7 @@ export function ControlHeader({
             {tiles.map((tile) => (
               <HealthTile key={tile.id} tile={tile} onOpen={() => openCategory(tile.opens)} />
             ))}
-            {pickerInRow && <TilePicker className="self-end" open={picking !== null} onOpenChange={pick} />}
+            <TilePicker />
           </div>
         </>
       )}
@@ -212,11 +206,10 @@ const TABS = [
 export type Tab = (typeof TABS)[number]['id']
 
 /**
- * Control, Robot, Cameras and Data, on a bar of their own under the header; Robot counts the problems it explains. The
- * room the bar leaves says what a collision rule acts on, where nothing else is to move.
+ * Control, Robot, Cameras and Data, on a bar of their own under the header. The room the bar leaves says what a
+ * collision rule acts on, where nothing else is to move.
  */
 export function ControlTabs({ tab, glance }: { tab: Tab; glance: Glance }) {
-  const problems = problemsOf(glance)
   return (
     <nav aria-label="Page" className="flex h-11.5 shrink-0 items-end gap-1 border-b border-line bg-card px-3">
       {TABS.map(({ id, label, to, Icon }) => (
@@ -235,11 +228,6 @@ export function ControlTabs({ tab, glance }: { tab: Tab; glance: Glance }) {
           <Icon className="size-4.5" />
           {/* Icons alone in a narrow window, where four names would push full screen off the bar. */}
           <span className="max-sm:sr-only">{label}</span>
-          {id === 'info' && problems > 0 && (
-            <span className="flex h-5 min-w-5 animate-pulse items-center justify-center rounded-full bg-bad px-1.5 text-xs font-bold text-white">
-              {problems}
-            </span>
-          )}
         </Link>
       ))}
       <span className="flex min-w-0 flex-1 justify-end">
@@ -306,18 +294,10 @@ function HealthTile({ tile, onOpen }: { tile: Tile; onOpen: () => void }) {
   )
 }
 
-/** The tiles the header shows, chosen from a small button beside them; none chosen gives their row back, and the button
- * moves up beside the mode. */
-function TilePicker({
-  className,
-  open,
-  onOpenChange,
-}: {
-  className?: string
-  open: boolean
-  onOpenChange: (open: boolean) => void
-}) {
+/** The tiles the header shows beside the health tiles, chosen from a small button after them. */
+function TilePicker() {
   const shown = useShownTiles()
+  const [open, setOpen] = useState(false)
   const trigger = useRef<HTMLButtonElement>(null)
   // Where the button stood when the picker opened: the tiles it turns on and off move the button, never the picker.
   const pinned = useRef<{ getBoundingClientRect: () => DOMRect } | null>(null)
@@ -327,7 +307,7 @@ function TilePicker({
       onOpenChange={(next) => {
         const rect = trigger.current?.getBoundingClientRect()
         if (next && rect) pinned.current = { getBoundingClientRect: () => rect }
-        onOpenChange(next)
+        setOpen(next)
       }}
     >
       {open && <Popover.Anchor virtualRef={pinned} />}
@@ -335,10 +315,7 @@ function TilePicker({
         ref={trigger}
         aria-label="Choose the tiles"
         title="Choose the tiles"
-        className={cn(
-          'flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted hover:bg-surface hover:text-ink data-[state=open]:bg-surface',
-          className
-        )}
+        className="flex size-9 shrink-0 cursor-pointer items-center justify-center self-end rounded-sm text-muted hover:bg-surface hover:text-ink data-[state=open]:bg-surface"
       >
         <LayoutGrid className="size-4.5" />
       </Popover.Trigger>
@@ -349,7 +326,7 @@ function TilePicker({
           className="z-50 flex max-h-[var(--radix-popover-content-available-height)] w-64 flex-col gap-1 overflow-y-auto rounded-lg border border-line bg-card p-2 text-sm shadow-xl"
         >
           <span className="px-2 pt-1 pb-1.5 text-xs font-semibold text-muted">Tiles in the header</span>
-          {TILE_KINDS.map(({ kind, label }) => (
+          {EXTRA_TILES.map(({ kind, label }) => (
             <label
               key={kind}
               className="flex h-9 cursor-pointer items-center justify-between gap-3 rounded-sm px-2 hover:bg-surface"
@@ -367,24 +344,13 @@ function TilePicker({
 // How often the disk tile reads the disk again while shown: free space falls slowly, but a recording fills it.
 const DISK_PERIOD_MS = 30_000
 
-/** What the shown tiles need beyond the glance: the disk, read again now and then, and the network, read once. */
+/** What the shown tiles need beyond the glance: the disk and the network, each read again now and then. */
 function useTileExtras(shown: TileKind[]): TileExtras {
-  const [extras, setExtras] = useState<TileExtras>({})
-  const wantsDisk = shown.includes('disk')
-  const wantsNetwork = shown.includes('network')
+  const [disk, setDisk] = useState<TileExtras['disk']>(undefined)
   const readDisk = useCallback(() => {
-    call(client.GET('/api/v1/episodes/disk')).then(
-      (disk) => setExtras((was) => ({ ...was, disk })),
-      () => setExtras((was) => ({ ...was, disk: undefined }))
-    )
+    call(client.GET('/api/v1/episodes/disk')).then(setDisk, () => setDisk(undefined))
   }, [])
-  usePoll(readDisk, wantsDisk ? DISK_PERIOD_MS : null)
-  useEffect(() => {
-    if (!wantsNetwork) return
-    readNetwork().then(
-      (network) => setExtras((was) => ({ ...was, network })),
-      () => setExtras((was) => ({ ...was, network: undefined }))
-    )
-  }, [wantsNetwork])
-  return extras
+  usePoll(readDisk, shown.includes('disk') ? DISK_PERIOD_MS : null)
+  const network = useNetwork(shown.includes('network'))
+  return { disk, network }
 }

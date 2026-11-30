@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react'
 
-import type { CategoryId, Problem } from './categories'
+import type { CategoryId, Problem, Raised } from './categories'
 
 /**
  * Something off-nominal, as the stack keeps it: a condition, one per problem for as long as it lasts, or an event,
@@ -25,12 +25,6 @@ export interface Notice {
   toasting: boolean
   /** When the condition went away, while the notice stays as history; `null` while it is still up. */
   clearedAt: Date | null
-}
-
-/** A problem as its category judged it. */
-export interface Raised {
-  category: CategoryId
-  problem: Problem
 }
 
 // The stack keeps the newest this many; older ones fall off.
@@ -80,17 +74,17 @@ function raised(
     condition,
     count: (kept?.count ?? 0) + 1,
     at: new Date(),
-    read: false,
-    // An event is a click that did not go through, said where the operator is looking.
-    toasting: !condition || problem.urgent === true,
+    // A banner has said its problem already: it is kept here as history, counted and popped up by neither.
+    read: problem.surface === 'banner',
+    toasting: problem.surface === 'notice',
     clearedAt: null,
   }
 }
 
 /**
- * The problems up now, as the health categories last judged them: a new one comes up, one still up takes its newest
- * words, and one gone is cleared `CLEAR_HOLD_MS` later unless it is back by then. Only one that is `urgent`, or that
- * worsened to it, pops up as a toast.
+ * The problems up now that a banner or a notice says, as the health categories last judged them: a new one comes up,
+ * one still up takes its newest words, and one gone is cleared `CLEAR_HOLD_MS` later unless it is back by then. A
+ * notice pops up as a toast as it comes, and again if it worsens.
  */
 export function sync(current: Raised[]): void {
   let next = notices

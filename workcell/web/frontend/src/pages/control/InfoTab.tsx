@@ -8,7 +8,7 @@ import { cn } from '@/lib/utils'
 
 import { Errors } from '../robot-info/Errors'
 import { RobotView } from '../robot-info/RobotView'
-import { problemsOf, type Glance } from './glance'
+import type { Glance } from './glance'
 import { SwapArms } from './SwapArms'
 
 const VIEWS = [
@@ -42,7 +42,6 @@ export function InfoTab({ glance, joints }: { glance: Glance; joints: UrdfJoint[
     },
     [setParams]
   )
-  const problems = problemsOf(glance)
 
   return (
     <section className="flex min-h-[560px] min-w-0 flex-1 flex-col overflow-hidden rounded-lg bg-card lg:min-h-0">
@@ -56,16 +55,11 @@ export function InfoTab({ glance, joints }: { glance: Glance; joints: UrdfJoint[
               aria-selected={view === id}
               onClick={() => go(id, view === id || id === 'map' ? selected : null)}
               className={cn(
-                'flex h-9 cursor-pointer items-center gap-2 rounded-[10px] px-3.5 text-sm',
+                'flex h-9 cursor-pointer items-center rounded-[10px] px-3.5 text-sm',
                 view === id ? 'bg-ink font-semibold text-white' : 'font-medium hover:bg-surface-2'
               )}
             >
               {label}
-              {id === 'errors' && problems > 0 && (
-                <span className="flex h-5.5 min-w-5.5 items-center justify-center rounded-full bg-bad px-1.5 text-xs font-bold text-white">
-                  {problems}
-                </span>
-              )}
             </button>
           ))}
         </div>

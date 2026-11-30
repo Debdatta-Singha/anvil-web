@@ -1,4 +1,4 @@
-import { Boxes, Database, FlaskConical, Grab, PersonStanding, type LucideIcon } from 'lucide-react'
+import { Boxes, FlaskConical, Grab, type LucideIcon } from 'lucide-react'
 import { useCallback, useState } from 'react'
 import { Link } from 'react-router'
 
@@ -20,26 +20,11 @@ const FEATURES: {
   help: string
 }[] = [
   {
-    key: 'operator_avatar',
-    label: 'Quest operator in the 3D view',
-    icon: PersonStanding,
-    where: 'Robot, while the Quest drives',
-    help: 'Draws the person holding the Quest controllers, across from the robot. Needs streamer 1.3.0 or newer.',
-  },
-  {
     key: 'collision_avoidance',
     label: 'Collision avoidance',
     icon: Boxes,
     where: 'Settings › Collisions',
     help: 'Stops the arms short of each other and of keep-out boxes, as set there.',
-  },
-  {
-    key: 'lerobot_export',
-    label: 'Export to LeRobot',
-    icon: Database,
-    where: 'Data tab · LeRobot…',
-    settings: { tab: 'folders', label: 'Folders' },
-    help: 'Turns picked episodes into a LeRobot dataset to download. Runs only while the robot is idle.',
   },
   {
     key: 'udcap_gloves',

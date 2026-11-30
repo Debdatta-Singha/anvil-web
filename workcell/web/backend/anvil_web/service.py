@@ -28,8 +28,13 @@ UNIT = "anvil-web.service"
 UNIT_FILE = Path("/etc/systemd/system") / UNIT
 WEB = "anvil-web"
 SDK = "anvil-robotics"
-# What `uv tool install` leaves in each environment it makes: the mark of one.
-UV_RECEIPT = Path(sys.prefix) / "uv-receipt.toml"
+# This installation as this process loaded it, read once: an update replaces it on disk while this process still runs.
+WEB_VERSION = importlib.metadata.version(WEB)
+SDK_VERSION = importlib.metadata.version(SDK)
+# Whether `uv tool install` made this installation, by the receipt it leaves in each environment it makes.
+UV_TOOL = (Path(sys.prefix) / "uv-receipt.toml").is_file()
+# Where the web app was installed from, which says whether it runs from a checkout; `None` for one from an index.
+WEB_DIRECT_URL = importlib.metadata.distribution(WEB).read_text("direct_url.json")
 # The Python this installation runs on, which an update keeps: given none, uv takes the newest it finds, which our
 # dependencies may have no wheels for yet.
 PYTHON = f"{sys.version_info.major}.{sys.version_info.minor}"
@@ -44,14 +49,9 @@ ANSWER_TIMEOUT_S = 60
 COMMAND_TIMEOUT_S = 10
 
 
-def installed(package: str) -> str:
-    return importlib.metadata.version(package)
-
-
 def how_to_update() -> str:
     """What updates a web app installed some other way than `uv tool`: pip in its environment, or git in a checkout."""
-    direct = importlib.metadata.distribution(WEB).read_text("direct_url.json")
-    if direct is not None and json.loads(direct).get("dir_info", {}).get("editable"):
+    if WEB_DIRECT_URL is not None and json.loads(WEB_DIRECT_URL).get("dir_info", {}).get("editable"):
         return "git pull, then uv sync, in the checkout it runs from"
     return f"{Path(sys.executable)} -m pip install --upgrade {WEB}"
 
@@ -121,11 +121,10 @@ def tool_install(version: str | None, betas: bool) -> list[str]:
 
     An install rather than `uv tool upgrade`, which keeps the version an earlier install pinned: a box rolled back or
     pushed to would never update again. Pre-releases are allowed on a machine running one, so a box on the beta stream
-    gets the next beta rather than being moved back to the last final release, and with a pre-release asked for: a
-    failed install can leave no metadata to read the running one from. On the Python this one runs on, since `--force`
-    forgets the one the receipt names.
+    gets the next beta rather than being moved back to the last final release, and with a pre-release asked for. On the
+    Python this one runs on, since `--force` forgets the one the receipt names.
     """
-    beta = ["--prerelease", "allow"] if betas or Version(version or installed(WEB)).is_prerelease else []
+    beta = ["--prerelease", "allow"] if betas or Version(version or WEB_VERSION).is_prerelease else []
     return ["tool", "install", "--force", "--python", PYTHON, *beta, WEB if version is None else f"{WEB}=={version}"]
 
 
@@ -265,7 +264,7 @@ def update(version: str | None, user: str, uv_path: str, force: bool, betas: boo
     Where the web app is a service, as root: the machine and the service set up again from the new release, and the last
     one put back when it does not answer.
     """
-    if not UV_RECEIPT.is_file():
+    if not UV_TOOL:
         sys.exit(f"this web app was not installed with uv tool: {how_to_update()}")
     as_service = UNIT_FILE.exists()
     if as_service:
@@ -287,7 +286,6 @@ def update(version: str | None, user: str, uv_path: str, force: bool, betas: boo
                 + "\n  ".join(busy)
                 + "\nbring the robot down and run this again, or pass --force"
             )
-    previous = installed(WEB)
 
     def install(wanted: str | None) -> int:
         args = tool_install(version=wanted, betas=betas)
@@ -297,12 +295,12 @@ def update(version: str | None, user: str, uv_path: str, force: bool, betas: boo
 
     if install(wanted=version) != 0:
         # uv takes the old environment away before it builds the new one, so one that fails past resolving leaves none.
-        if install(wanted=previous) != 0:
+        if install(wanted=WEB_VERSION) != 0:
             sys.exit(
-                f"uv could not install {WEB} {version or 'from PyPI'}, nor put {previous} back: "
-                f"`uv tool install --force --python {PYTHON} {WEB}=={previous}` once the network or disk is back"
+                f"uv could not install {WEB} {version or 'from PyPI'}, nor put {WEB_VERSION} back: "
+                f"`uv tool install --force --python {PYTHON} {WEB}=={WEB_VERSION}` once the network or disk is back"
             )
-        sys.exit(f"uv could not install {WEB} {version or 'from PyPI'}; {previous} is back")
+        sys.exit(f"uv could not install {WEB} {version or 'from PyPI'}; {WEB_VERSION} is back")
     if not as_service:
         print(f"✓ {WEB} is up to date; start it again to run the new release")  # noqa: T201
         return
@@ -310,7 +308,7 @@ def update(version: str | None, user: str, uv_path: str, force: bool, betas: boo
     executable = str(Path(sys.executable).with_name(WEB))
     if subprocess.run([executable, "setup", "--user", user, "--force"], check=False).returncode == 0:  # noqa: S603
         return
-    print(f"✗ the new release did not come up; putting {previous} back")  # noqa: T201
-    if install(wanted=previous) == 0:
+    print(f"✗ the new release did not come up; putting {WEB_VERSION} back")  # noqa: T201
+    if install(wanted=WEB_VERSION) == 0:
         subprocess.run([executable, "setup", "--user", user, "--force"], check=False)  # noqa: S603
     sys.exit(1)

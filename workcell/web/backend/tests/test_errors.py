@@ -2,14 +2,16 @@
 connection."""
 
 import re
+import threading
 from collections import defaultdict
 from collections.abc import Iterator
 from pathlib import Path
 
+import anvil
 import pytest
 from fastapi.testclient import TestClient
 
-from anvil_web import app
+from anvil_web import app, errors, stalls
 from anvil_web.models import ErrorCode
 
 PACKAGE = Path(app.__file__).parent
@@ -30,15 +32,82 @@ def test_every_code_raised_is_one_the_schema_lists_and_always_has_one_status() -
     assert {code: seen for code, seen in statuses.items() if len(seen) > 1} == {}
 
 
-def test_a_bug_is_answered_as_one_and_the_connection_kept(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("raised", "answer", "reported"),
+    [
+        # A ValueError is a bug unless `anvil` raised it, though `anvil`'s refusals are ValueErrors too.
+        (ValueError("no scene"), (500, {"code": "internal", "message": "ValueError: no scene"}), True),
+        (anvil.OperationError("no scene"), (422, {"code": "refused", "message": "no scene"}), False),
+    ],
+)
+def test_a_bug_is_answered_as_one_and_reported_and_a_refusal_neither(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    raised: Exception,
+    answer: tuple[int, dict[str, str]],
+    reported: bool,
+) -> None:
     def broken(robot: object) -> list[str]:  # noqa: ARG001  as offered_scenes
-        missing = "scene"
-        raise KeyError(missing)
+        raise raised
 
+    reports: list[object] = []
     monkeypatch.setattr(app, "offered_scenes", broken)
-    # The test client raises what the app raises on after answering, as uvicorn closes the connection on it.
+    monkeypatch.setattr(errors, "report", lambda **said: reports.append(said["exceptions"]))
     reply = client.get("/api/v1/robot/sim/scenes")
-    assert (reply.status_code, reply.json()) == (500, {"code": "internal", "message": "KeyError: 'scene'"})
+    assert (reply.status_code, reply.json()) == answer
+    assert bool(reports) == reported
+
+
+def test_a_request_that_stalls_is_reported_once_with_where_it_waits_and_the_rest_still_answer(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entered, released = threading.Event(), threading.Event()
+
+    def stuck(robot: object) -> list[str]:  # noqa: ARG001  as offered_scenes
+        entered.set()
+        released.wait()
+        return []
+
+    # Other work in flight may stall at a threshold this short too, a stream pass; only the request is this test's.
+    stalled = "GET /api/v1/robot/sim/scenes"
+    reports: list[dict[str, dict[str, object]]] = []
+    reported = threading.Event()
+
+    def report(**said: dict[str, dict[str, object]]) -> None:
+        if said["contexts"]["stall"]["on"] == stalled:
+            reports.append(said["contexts"])
+            reported.set()
+
+    monkeypatch.setattr(stalls, "report", report)
+    monkeypatch.setattr(app, "offered_scenes", stuck)
+    waiting = threading.Thread(target=client.get, args=("/api/v1/robot/sim/scenes",))
+    waiting.start()
+    try:
+        assert entered.wait(timeout=5.0), "the request never reached the route"
+        # Stalled from here, and the watcher woken to see it: a request's first call can take a while to reach it.
+        monkeypatch.setattr(stalls, "STALLED_S", 0.0)
+        stalls.finish(work=stalls.start(on="waking the watcher"))
+        assert reported.wait(timeout=5.0), "the stalled request was never reported"
+        assert client.get("/api/v1/robot").status_code == 200
+    finally:
+        released.set()
+        waiting.join()
+    [contexts] = reports
+    assert any("in stuck" in stack for stack in contexts["stall"]["threads"].values())
+
+
+def test_an_error_the_page_caught_is_recorded_in_the_shape_the_sdk_reads(client: TestClient) -> None:
+    # The SDK reads the report whether or not telemetry is on, and refuses one in a shape it does not know.
+    frame = {"file": "http://box/assets/index-a1b2.js", "function": "Tile", "line": 12}
+    crash = {
+        "exception": {"type": "TypeError", "value": "joints is undefined", "frames": [frame]},
+        "mechanism": "react",
+        "path": "/",
+        "user_agent": "Mozilla/5.0",
+        "component_stack": "\n    at Tile\n    at InfoTab",
+    }
+    reply = client.post("/api/v1/telemetry/errors", json=crash)
+    assert reply.status_code == 204, reply.text
 
 
 def test_a_path_taken_by_other_methods_answers_405_allowing_each(client: TestClient) -> None:

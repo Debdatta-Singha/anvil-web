@@ -1,12 +1,10 @@
 import { useState } from 'react'
 
-import { useExperimental } from '@/api/experimental'
 import { call, client } from '@/api/client'
 import { ErrorNote } from '@/components/ErrorNote'
 import { Button } from '@/components/ui/Button'
 import { Card, CardLabel } from '@/components/ui/Card'
 import { useAction } from '@/lib/useAction'
-import { ExperimentalBadge } from '@/components/ui/ExperimentalBadge'
 
 import { useLoaded } from '../robot-info/data'
 
@@ -18,7 +16,6 @@ const loadPreferences = () => call(client.GET('/api/v1/preferences'))
  * the Developer page's. */
 export function Folders() {
   const preferences = useLoaded(loadPreferences)
-  const experimental = useExperimental()
   const saved = preferences.value
 
   return (
@@ -30,16 +27,13 @@ export function Folders() {
         onSaved={preferences.reload}
         about="Where each episode is recorded, a folder per session. Control and Data list what is in this folder: episodes already in the old one stay there."
       />
-      {experimental.lerobot_export && (
-        <Folder
-          label="LeRobot exports"
-          experimental
-          preference="lerobot_exports_root"
-          saved={saved?.lerobot_exports_root}
-          onSaved={preferences.reload}
-          about="Where the LeRobot datasets exported on the robot’s computer go, a folder each. Data lists what is in this folder."
-        />
-      )}
+      <Folder
+        label="LeRobot exports"
+        preference="lerobot_exports_root"
+        saved={saved?.lerobot_exports_root}
+        onSaved={preferences.reload}
+        about="Where the LeRobot datasets exported on the robot’s computer go, a folder each. Data lists what is in this folder."
+      />
       <ErrorNote error={preferences.error} />
     </div>
   )
@@ -52,15 +46,12 @@ function Folder({
   saved,
   onSaved,
   about,
-  experimental = false,
 }: {
   label: string
   preference: Preference
   saved: string | undefined
   onSaved: () => void
   about: string
-  /** The folder only an experimental feature uses, marked with the beaker. */
-  experimental?: boolean
 }) {
   const action = useAction()
   const [entered, setEntered] = useState<string | null>(null)
@@ -77,10 +68,7 @@ function Folder({
   return (
     <Card className="gap-3">
       <div className="flex flex-col gap-1">
-        <CardLabel className="flex items-center gap-1.5">
-          {label}
-          {experimental && <ExperimentalBadge />}
-        </CardLabel>
+        <CardLabel>{label}</CardLabel>
         <span className="font-mono text-[17px] font-semibold break-all">{saved ?? '…'}</span>
         <p className="max-w-150 text-sm leading-5 text-muted">{about}</p>
       </div>

@@ -2,6 +2,7 @@ import { CameraOff, Check, ChevronDown, Maximize2, Plus, RefreshCw, Save, Undo2,
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { call, client, type Schemas } from '@/api/client'
+import { useHostLimits } from '@/api/robot'
 import { defaultMode, type CameraConfig, type WorkcellWire } from '@/api/workcell'
 import { CameraView } from '@/components/CameraView'
 import { ErrorNote } from '@/components/ErrorNote'
@@ -81,6 +82,7 @@ export function CameraEditor({ saved, onSaved }: { saved: WorkcellWire; onSaved:
   const [links, setLinks] = useState<string[]>([])
   const [lenses, setLenses] = useState<Schemas['LensFov'][]>([])
   const inSim = useHealth().glance.sim === true
+  const noCameras = useHostLimits().cameras
   // Someone's changes to each device, over the workcell's cameras they were made over: saving it, they give way once it
   // is read back. Kept by device, so looking again shows a camera plugged in since on top of them.
   const [edits, setEdits] = useState<{ over: CameraConfig[]; changes: Record<string, Partial<CameraPick>> } | null>(
@@ -130,7 +132,7 @@ export function CameraEditor({ saved, onSaved }: { saved: WorkcellWire; onSaved:
           Your workcell&apos;s cameras, then the others on the robot&apos;s computer. Add or remove them, and Save to
           apply.
         </p>
-        <Button variant="ghost" size="sm" onClick={lookForDevices} disabled={devices === null}>
+        <Button variant="ghost" size="sm" onClick={lookForDevices} disabled={devices === null || noCameras !== null}>
           <RefreshCw className="size-4" />
           Look again
         </Button>
@@ -160,12 +162,15 @@ export function CameraEditor({ saved, onSaved }: { saved: WorkcellWire; onSaved:
             </div>
           )}
           <h4 className="mt-2 text-[13px] font-semibold text-muted">Other cameras on the robot&apos;s computer</h4>
+          {noCameras !== null && <p className="text-sm text-warn">{noCameras}</p>}
           {detected.length === 0 ? (
-            <p className="text-sm text-muted">
-              {picks.length === 0
-                ? 'No camera on the robot’s computer: plug one in and look again.'
-                : 'None: every camera is in.'}
-            </p>
+            noCameras === null && (
+              <p className="text-sm text-muted">
+                {picks.length === 0
+                  ? 'No camera on the robot’s computer: plug one in and look again.'
+                  : 'None: every camera is in.'}
+              </p>
+            )
           ) : (
             <div className="flex flex-col divide-y divide-line rounded-md border border-line bg-card">
               {detected.map((pick) => (
@@ -265,7 +270,7 @@ function PickRow({
               : cameraLocations(links)
           }
           value={locationKeyOf(pick)}
-          onChange={(location) => onChange(location === null ? { included: false } : location)}
+          onChange={onChange}
         />
         <select
           aria-label={`Lens of ${pick.name}`}
@@ -313,21 +318,19 @@ function PickRow({
 }
 
 /**
- * Where a camera is on the robot, from the places it can carry one; `onChange` takes `null` for Not used, offered only
- * with `unused`. A location saved before that the robot no longer offers stays listed, so it shows as it is.
+ * Where a camera is on the robot, from the places it can carry one, `null` for one not placed yet. A location saved
+ * before that the robot no longer offers stays listed, so it shows as it is.
  */
 export function LocationPicker({
   label,
   locations,
   value,
-  unused = false,
   onChange,
 }: {
   label: string
   locations: CameraLocation[]
   value: string | null
-  unused?: boolean
-  onChange: (location: Pick<CameraLocation, 'link' | 'role'> | null) => void
+  onChange: (location: Pick<CameraLocation, 'link' | 'role'>) => void
 }) {
   const listed = value === null || locations.some((location) => location.key === value)
   return (
@@ -337,15 +340,14 @@ export function LocationPicker({
       value={value ?? ''}
       onChange={(event) => {
         const picked = locations.find((location) => location.key === event.target.value)
-        onChange(picked === undefined ? null : { link: picked.link, role: picked.role })
+        if (picked !== undefined) onChange({ link: picked.link, role: picked.role })
       }}
     >
-      {value === null && !unused && (
+      {value === null && (
         <option value="" disabled>
           Select location
         </option>
       )}
-      {unused && <option value="">{value === null ? 'Select location' : 'Not used'}</option>}
       {!listed && <option value={value}>{value}</option>}
       {locations.map((location) => (
         <option key={location.key} value={location.key}>

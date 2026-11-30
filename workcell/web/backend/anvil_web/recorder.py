@@ -364,6 +364,22 @@ class Recording:
             self._lock.release()
         self._hub.event(kind="recording", message=f"the session {name} and its episodes were deleted")
 
+    def move_episodes(self, root: Path, episodes: Sequence[Path], name: str) -> None:
+        """Moves each of `episodes` under `root` into the session `name`, made when there is none, as its next episodes
+        in the order given; refused for the one being recorded, which the recorder still writes."""
+        self._take()
+        try:
+            for path in episodes:
+                self.not_recording(path=path)
+            session = anvil.recorder.Session(root=root, name=name)
+            for path in episodes:
+                taken = session.path / f"{session.take_episode(episode=path)}.mcap"
+                if self.last == path:
+                    self.last = taken
+        finally:
+            self._lock.release()
+        self._hub.event(kind="recording", message=f"{len(episodes)} episodes were moved into the session {name}")
+
     def _refuse_recording_into(self, name: str, doing: str) -> None:
         session = self.session
         if self.recording and session is not None and session.name == name:

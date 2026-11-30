@@ -7,27 +7,26 @@ import { Button, buttonVariants } from '@/components/ui/Button'
 import { Dialog, DialogContent } from '@/components/ui/Dialog'
 import { cn } from '@/lib/utils'
 
-import { archiveUrl, bySession, episodeKey } from './archive'
+import { archiveUrl, episodeKey, sessionsOf } from './archive'
 import { EpisodePick } from './EpisodePick'
 
 /**
- * Download, from a pick of sessions and episodes: every session on the box, each opened out to its episodes, the
- * `chosen` one picked as the dialog opens. What is picked downloads as one tar laid out as the box keeps it. The
+ * Download, from a pick of sessions and episodes: every session on the box, each opened out to its episodes, `initial`
+ * picked as the dialog opens. What is picked downloads as one tar laid out as the box keeps it. The
  * episode being recorded is not listed, so `episodes` leaves it out.
  */
 export function DownloadEpisodes({
   sessions,
   episodes,
-  chosen,
+  initial,
 }: {
   sessions: Schemas['SessionInfo'][]
   episodes: Schemas['Episode'][]
-  chosen: string | undefined
+  initial: string[]
 }) {
   const [open, setOpen] = useState(false)
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set())
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set())
-  const grouped = bySession(episodes)
   const pickedEpisodes = episodes.filter((episode) => picked.has(episodeKey(episode)))
   const pickedBytes = pickedEpisodes.reduce((total, episode) => total + episode.size_bytes, 0)
 
@@ -38,8 +37,8 @@ export function DownloadEpisodes({
         size="sm"
         disabled={episodes.length === 0}
         onClick={() => {
-          setPicked(new Set((chosen === undefined ? [] : (grouped.get(chosen) ?? [])).map(episodeKey)))
-          setOpened(new Set(chosen === undefined ? [] : [chosen]))
+          setPicked(new Set(initial))
+          setOpened(sessionsOf(initial))
           setOpen(true)
         }}
       >

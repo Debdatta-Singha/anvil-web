@@ -40,6 +40,7 @@ nav:
       - Watch a robot live in Foxglove: how-to/watch-live-in-foxglove.md
       - Protect the motors from heat and overload: how-to/protect-the-motors.md
       - Log your own data into an episode: how-to/log-your-own-data.md
+      - Choose what a dataset holds: how-to/choose-dataset-features.md
   - Explanation:
       - Actuators, joints and arms: explanation/actuators-joints-and-arms.md
       - The sim: explanation/the-sim.md

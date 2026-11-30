@@ -9,8 +9,6 @@ import { stream } from '@/api/stream'
 import { episodeLabel } from '@/api/teleop'
 import type { CameraConfig } from '@/api/workcell'
 import { ErrorNote } from '@/components/ErrorNote'
-import { FaultNotice } from '@/components/FaultNotice'
-import { ProtectionNotice } from '@/components/ProtectionNotice'
 import { Button } from '@/components/ui/Button'
 import { Dialog, DialogContent } from '@/components/ui/Dialog'
 import { useAction } from '@/lib/useAction'
@@ -51,6 +49,9 @@ export function HealthModal() {
           {category.id === 'motors' && (
             <MotorGrid glance={glance} onJoint={(actuator) => deepDive(`/info?joint=${actuator}`)} />
           )}
+          {(category.id === 'quest' || leaders) && glance.driver?.kind === 'float' && (
+            <FloatHolds teleop={leaders ? 'leader arms' : 'Quest'} onOpen={() => deepDive(FLOAT_SETTINGS)} />
+          )}
           {category.id === 'quest' && <QuestDetails glance={glance} />}
           {category.id === 'cameras' && <CameraDetails glance={glance} />}
           {category.id === 'episode' && <EpisodeDetails glance={glance} />}
@@ -65,9 +66,27 @@ export function HealthModal() {
   )
 }
 
+// Where the Float switch is.
+const FLOAT_SETTINGS = '/settings?tab=tuning'
+
+/** How to hand the arms back to `teleop` from the Float setting holding them, and the way to its switch. */
+function FloatHolds({ teleop, onOpen }: { teleop: string; onOpen: () => void }) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <p className="text-sm">
+        Switch Float off, in Settings › Gains &amp; speeds, to hand the arms back to the {teleop}.
+      </p>
+      <Button variant="dark" size="sm" onClick={onOpen}>
+        Open Float in Settings
+      </Button>
+    </div>
+  )
+}
+
 /** Whether the leader arms drive the followers now, and if not, why. */
 function leadersText(glance: Glance): string {
   if (glance.driver?.kind === 'leader_follower') return 'Connected: each follower follows its leader.'
+  if (glance.driver?.kind === 'float') return 'Floating: the followers do not follow the leaders now.'
   if (isLive(glance.robot)) return 'Not attached: the followers do not follow the leaders now.'
   return 'Not connected: Activate brings the leaders up with the followers.'
 }
@@ -118,26 +137,19 @@ function ControlDetails({ glance }: { glance: Glance }) {
   if (robot === undefined)
     return <p className="text-sm text-muted">The page is not connected to the robot&apos;s computer.</p>
   return (
-    <>
-      <FaultNotice robot={robot} />
-      <ProtectionNotice robot={robot} />
-      <Facts
-        rows={[
-          [
-            'Phase',
-            `${PHASE_LABELS[robot.phase]}${robot.phase === 'up' ? (robot.homed ? ', homed' : ', not homed') : ''}`,
-          ],
-          ['Controller', robot.active ?? state?.active ?? '—'],
-          ['Loop', robot.achieved_hz ? `${Math.round(robot.achieved_hz)} of ${robot.rate_hz} Hz` : '—'],
-          [
-            'Late ticks',
-            robot.late_us == null ? '—' : `${robot.late_us} µs late, at most ${robot.most_late_us ?? 0} µs`,
-          ],
-          ['Active since', robot.up_since ? new Date(robot.up_since).toLocaleTimeString() : '—'],
-          ['In the sim', robot.sim ? 'yes' : 'no'],
-        ]}
-      />
-    </>
+    <Facts
+      rows={[
+        [
+          'Phase',
+          `${PHASE_LABELS[robot.phase]}${robot.phase === 'up' ? (robot.homed ? ', homed' : ', not homed') : ''}`,
+        ],
+        ['Controller', robot.active ?? state?.active ?? '—'],
+        ['Loop', robot.achieved_hz ? `${Math.round(robot.achieved_hz)} of ${robot.rate_hz} Hz` : '—'],
+        ['Late ticks', robot.late_us == null ? '—' : `${robot.late_us} µs late, at most ${robot.most_late_us ?? 0} µs`],
+        ['Active since', robot.up_since ? new Date(robot.up_since).toLocaleTimeString() : '—'],
+        ['In the sim', robot.sim ? 'yes' : 'no'],
+      ]}
+    />
   )
 }
 
@@ -219,7 +231,9 @@ function QuestDetails({ glance }: { glance: Glance }) {
     return (
       <>
         <QuestControllers />
-        <p className="text-sm text-muted">Quest teleop is not on: Activate turns it on.</p>
+        {driver?.kind !== 'float' && (
+          <p className="text-sm text-muted">Quest teleop is not on: Activate turns it on.</p>
+        )}
         <HeadsetHealth />
       </>
     )

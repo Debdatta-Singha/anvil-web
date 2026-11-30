@@ -7,7 +7,6 @@ import asyncio
 import errno
 import functools
 import hashlib
-import importlib.metadata
 import itertools
 import json
 import logging
@@ -20,7 +19,7 @@ import socket
 import threading
 import time
 from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
-from contextlib import asynccontextmanager, suppress
+from contextlib import ExitStack, asynccontextmanager, suppress
 from http import HTTPStatus
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -28,13 +27,14 @@ from urllib.parse import quote
 
 import anvil
 import anvil.apps
+import anvil.camera
 import anvil.control
 import anvil.hw
 import anvil.kinematics
 import anvil.recorder
 import anvil.sim
 import anvil.workcell
-from anvil._telemetry import track
+from anvil._telemetry import report, track
 from anvil.apps import QUEST_BUTTONS
 from anvil.camera import CameraControl, Mode, VideoDevice
 from fastapi import APIRouter, Body, FastAPI, HTTPException, Query, Request, Response, WebSocket
@@ -59,6 +59,7 @@ from . import (
     homing,
     host,
     inspection,
+    lerobot,
     logs,
     motors,
     network,
@@ -73,6 +74,7 @@ from . import (
     service,
     sim_view,
     software,
+    stalls,
     stream,
     tuning,
     viewers,
@@ -98,6 +100,7 @@ from .models import (
     BetaRelease,
     BurnInStart,
     BurnInStatus,
+    CalibrationSaved,
     CameraControlSet,
     CameraStatus,
     CollisionBox,
@@ -106,6 +109,7 @@ from .models import (
     ControllerStatus,
     Dataset,
     DatasetExportStart,
+    DeclaredChannel,
     Discarded,
     Disk,
     DriverAttach,
@@ -119,9 +123,13 @@ from .models import (
     EpisodeAnnotation,
     EpisodeInspection,
     EpisodeOutcome,
+    EpisodePick,
+    EpisodesMove,
     ErrorBody,
     ErrorCode,
     Event,
+    ExportChoices,
+    ExportChoicesAsk,
     FaultReplay,
     GloveModeChange,
     GloveSide,
@@ -142,6 +150,7 @@ from .models import (
     LogLine,
     MotorDetails,
     NetworkStatus,
+    PageCrash,
     PageEvent,
     Phase,
     Placement,
@@ -176,6 +185,7 @@ from .models import (
     SoftwareUpdate,
     StreamTopic,
     SystemInfo,
+    TunedArm,
     TuningProfileCreate,
     TuningProfilePatch,
     TuningProfiles,
@@ -309,12 +319,11 @@ def _serve_requests() -> None:
     """Does what a driver asks for on the path the routes take, so a headset button is refused as a click would be."""
     while (request := robot.requests.get()) is not None:
         try:
-            _serve(request=request)
-        except ApiError as error:
-            hub.event(kind="refused", message=error.body.message)
-        # What `anvil` raises is a refusal, as a route maps it; anything else is a bug, said with its traceback. Left
-        # to propagate either would end this thread, and every headset button after it would do nothing.
-        except (ValueError, RuntimeError) as error:
+            with stalls.working(on=f"the driver's {request} request"):
+                _serve(request=request)
+        # A refusal, as a route maps it; anything else is a bug, said with its traceback. Left to propagate either would
+        # end this thread, and every headset button after it would do nothing.
+        except errors.REFUSALS as error:
             hub.event(kind="refused", message=str(error))
         except Exception as error:
             logger.exception("%s failed", request)
@@ -425,7 +434,7 @@ class _Started(logging.Filter):
         if not service.running_as_service():
             lines.append(f"Add --port to serve on another port: anvil-web serve --port {config.PORT + 1}")
             setup = "full setup, which prepares this machine to drive the arms and starts the web app at every boot"
-            if service.UV_RECEIPT.is_file():
+            if service.UV_TOOL:
                 lines.append(f"For {setup}, run anvil-web setup")
             else:
                 # The note on a line of its own, so the command above it pastes into a shell as it stands.
@@ -445,14 +454,16 @@ _STARTED = _Started()
 @asynccontextmanager
 async def _lifespan(_app: FastAPI) -> AsyncGenerator[None]:
     errors.watch_backend(context=_error_context)
-    # Down as the backend starts, so on what the robot comes up next.
-    robot.sim = config.load_preferences().sim
+    stalls.watch()
+    # Down as the backend starts, so on what the robot comes up next: the sim where this host has no hardware to drive,
+    # whatever a saved preference says, which is left as it was saved.
+    robot.sim = config.load_preferences().sim or anvil.hw.host_unsupported() is not None
     # uvicorn's own logger, which its startup lines go to on the console, so these sit in line with them.
     uvicorn_logger = logging.getLogger("uvicorn.error")
     uvicorn_logger.info(
         "anvil-web %s (anvil %s, %s) on %s, %s",
-        importlib.metadata.version("anvil-web"),
-        Version(importlib.metadata.version("anvil-robotics")),
+        service.WEB_VERSION,
+        Version(service.SDK_VERSION),
         "a service" if service.running_as_service() else "run by hand",
         platform.machine(),
         f"Activate brings the robot up in the sim, on {config.SIM_WORLD.address or 'a server of its own'}"
@@ -565,7 +576,7 @@ class _FiniteJsonRoute(APIRoute):
         return handle
 
 
-app = FastAPI(title="anvil", version=importlib.metadata.version("anvil-web"), lifespan=_lifespan)
+app = FastAPI(title="anvil", version=service.WEB_VERSION, lifespan=_lifespan)
 # Every refusal and failure has the one body, whatever the status.
 api = APIRouter(
     prefix="/api/v1",
@@ -585,11 +596,11 @@ def _api_error(_request: Request, error: ApiError) -> JSONResponse:
 
 
 @app.exception_handler(anvil.Error)
-@app.exception_handler(ValueError)
-@app.exception_handler(RuntimeError)
+@app.exception_handler(ValidationError)
 def _refused(_request: Request, error: Exception) -> JSONResponse:
     """What `anvil` raises is a refusal with the library's own message, or the failure a client can act on that its
-    class names; a panic caught at its boundary is a bug."""
+    class names; a panic caught at its boundary is a bug. A model refuses what it is handed alike. A plain ValueError or
+    RuntimeError is a bug, which `_AnsweringBugs` answers."""
     if isinstance(error, anvil.PanicError):
         # The SDK has reported the panic itself, so this line carries no traceback for `errors` to report again.
         logger.error("%s %s panicked in the SDK: %s", _request.method, _request.url.path, error)
@@ -635,6 +646,29 @@ class _AnsweringBugs:
                 raise
             logger.exception("%s %s failed", scope["method"], scope["path"])
             await _internal(_request=Request(scope=scope), error=error)(scope, receive, send)
+
+
+class _Watched:
+    """Watches each request as `stalls` does until its answer starts: a streamed body runs as long as it is read."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self._app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self._app(scope, receive, send)
+            return
+        work = stalls.start(on=f"{scope['method']} {scope['path']}")
+
+        async def sending(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                stalls.finish(work=work)
+            await send(message)
+
+        try:
+            await self._app(scope, receive, sending)
+        finally:
+            stalls.finish(work=work)
 
 
 class _HeadersSent(Exception):  # noqa: N818  not an error: how a HEAD stops its GET once the headers are out
@@ -689,6 +723,7 @@ class _Capped:
 
 
 app.add_middleware(_AnsweringBugs)
+app.add_middleware(_Watched)
 app.add_middleware(_Head)
 app.add_middleware(_Capped)
 
@@ -801,7 +836,10 @@ def post_robot() -> RobotStatus:
 def put_robot_sim(body: SimChoice) -> RobotStatus:
     """Chooses what Activate brings the robot up on, the sim or the drives on the CAN links, kept for the next start.
     Only while the robot is down: up, it stays on what it came up on. Open cameras follow at once, and choosing the
-    drives closes the sim's world, which is set up again as Activate or a camera next wants it."""
+    drives closes the sim's world, which is set up again as Activate or a camera next wants it. The drives are refused
+    on a host that cannot drive them, as `hardware_unsupported` in `GET /robot` says."""
+    if not body.sim:
+        _refuse_without_hardware()
     if robot.phase != Phase.DOWN:
         message = f"the robot is {robot.phase}, on what it came up on; switch once it is down"
         if robot.phase != Phase.STOPPING:
@@ -966,11 +1004,10 @@ def get_settings(controller: str) -> ControllerSettings:
 @api.patch("/controllers/{controller}/settings")
 def patch_settings(controller: str, patch: Annotated[dict[str, Any], Body()]) -> ControllerSettings:
     """A JSON merge-patch over the controller's settings, taken at once, its gains ramping there over the `gain_slew_s`
-    preference. The controller is then on no tuning profile. Refused for an arm's `guards.limits.position` or
-    `guards.gain_slew_ns` other than the `position_limits` and `gain_slew_s` preferences set: they alone change them."""
-    merged = robot.configure(controller=controller, patch=patch)
-    tuning.forget_active(controller=controller)
-    return merged
+    preference. The controller stays on its tuning profile, which the patch is a change to that nothing keeps: the next
+    robot up starts on the profile as saved. Refused for an arm's `guards.limits.position` or `guards.gain_slew_ns`
+    other than the `position_limits` and `gain_slew_s` preferences set: they alone change them."""
+    return robot.configure(controller=controller, patch=patch)
 
 
 @api.post("/controllers/{controller}/settings/save")
@@ -980,6 +1017,22 @@ def post_settings_save(controller: str) -> Workcell:
     and assist, which every controller reads, onto the arm; `ee_pose`'s rest posture goes into its section's IK too,
     and its other IK parameters are not kept."""
     workcell = robot.save_settings(controller=controller)
+    return json.loads(workcell.to_json())
+
+
+@api.get("/controllers/{controller}/settings/calibration")
+def get_settings_calibration(controller: str) -> CalibrationSaved:
+    """Whether the saved workcell holds the calibration `controller` runs, each chain joint's gravity correction and
+    `ee_pose`'s rest posture: `POST .../save-calibration` saves it."""
+    return CalibrationSaved(saved=robot.calibration_saved(controller=controller))
+
+
+@api.post("/controllers/{controller}/settings/save-calibration")
+def post_settings_save_calibration(controller: str) -> Workcell:
+    """Saves into the saved workcell what `controller` runs that is the robot's own and no profile's: each chain
+    joint's gravity correction, onto the arm, and `ee_pose`'s rest posture, into its section's IK. Its gains, speeds
+    and gripper settings are left as the workcell has them."""
+    workcell = robot.save_calibration(controller=controller)
     return json.loads(workcell.to_json())
 
 
@@ -995,7 +1048,7 @@ def post_settings_reset(controller: str) -> ControllerSettings:
 def get_tuning_profiles() -> TuningProfiles:
     """Every tuning profile and the arm and gripper presets they are made of, judged against the robot that is up,
     else the saved workcell's: its arms and the controllers it holds. With no workcell saved, they are unjudged."""
-    return _tuning_view(store=tuning.load())
+    return _tuning_view(store=_tuning_load())
 
 
 @api.post("/tuning/profiles")
@@ -1005,7 +1058,7 @@ def post_tuning_profile(body: TuningProfileCreate) -> TuningProfileView:
     if body.controller not in CONTROLLERS:
         message = f"there is no {body.controller} controller; a profile is one of {', '.join(CONTROLLERS)}'s"
         raise ApiError(status_code=422, code="refused", message=message)
-    store, profile = tuning.edit(
+    store, profile = _tuning_edit(
         change=lambda store: tuning.add_profile(
             store=store,
             name=body.name,
@@ -1049,7 +1102,7 @@ def patch_tuning_profile(profile_id: int, body: TuningProfilePatch) -> TuningPro
             profile.gripper_preset = body.gripper_preset
         return profile
 
-    store, profile = tuning.edit(change=change)
+    store, profile = _tuning_edit(change=change)
     # A new name alone changes no gain, so the controller on the profile is left as it is.
     if body.arm_preset is not None or "gripper_preset" in body.model_fields_set:
         _reapply(store=store, profiles=[profile])
@@ -1068,7 +1121,7 @@ def delete_tuning_profile(profile_id: int) -> None:
             del store.active[profile.controller]
         return profile
 
-    _, profile = tuning.edit(change=change)
+    _, profile = _tuning_edit(change=change)
     hub.event(kind="settings", message=f"the {profile.name} profile was deleted")
 
 
@@ -1079,27 +1132,43 @@ def post_tuning_profile_apply(profile_id: int) -> TuningProfileView:
     Answers the profile, now `active`, either way; `GET /controllers/{controller}/settings` reads what runs. Refused
     for one that does not fit the robot."""
     _apply_profile(profile_id=profile_id)
-    store = tuning.load()
+    store = _tuning_load()
     return _profile_view(store=store, profile=tuning.profile(store=store, profile_id=profile_id))
+
+
+@api.post("/tuning/shipped/restore")
+def post_tuning_shipped_restore() -> TuningProfiles:
+    """Puts the profiles and presets every robot ships with back as shipped, those changed and those deleted, and
+    answers every profile and preset there then is. The operator's own are left alone, and a controller on a profile
+    put back is applied it again."""
+    tuning.restore_shipped()
+    store = _tuning_load()
+    _reapply(store=store, profiles=[profile for profile in store.profiles if tuning.is_shipped(profile.id)])
+    hub.event(kind="settings", message="the shipped tuning profiles were put back as shipped")
+    return _tuning_view(store=store)
 
 
 @api.post("/tuning/arm-presets")
 def post_arm_preset(body: ArmPresetCreate) -> ArmPresetView:
-    """Saves a preset of the arm gains and speeds the controller runs now, answering it. Refused while the robot is
-    down."""
-    workcell, settings = _running_workcell(), robot.settings(controller=body.controller)
-    store, added = tuning.edit(
+    """Saves a preset of the arm gains and speeds `body` gives, else of those the controller runs now, answering it.
+    With none given it is refused while the robot is down."""
+    if body.tuning is None:
+        workcell, settings = _running_workcell(), robot.settings(controller=body.controller)
+    else:
+        workcell, settings = _given(given=body.tuning)
+    store, added = _tuning_edit(
         change=lambda store: tuning.add_arm_preset(
             store=store, name=body.name, controller=body.controller, settings=settings, workcell=workcell
         )
     )
-    hub.event(kind="settings", message=f"the {added.name} arm preset was saved from the {body.controller} controller")
+    hub.event(kind="settings", message=f"the {added.name} arm preset was saved for the {body.controller} controller")
     return _arm_preset_view(store=store, preset=added)
 
 
 @api.patch("/tuning/arm-presets/{preset_id}")
 def patch_arm_preset(preset_id: int, body: ArmPresetPatch) -> ArmPresetView:
-    """Renames or recaptures the arm preset as `body` says, answering it as changed."""
+    """Renames the arm preset, and gives it new gains and speeds, as `body` says, answering it as changed."""
+    given = None if body.tuning is None else _given(given=body.tuning)
 
     def change(store: config.TuningStore) -> config.ArmPreset:
         preset = tuning.arm_preset(store=store, preset_id=preset_id)
@@ -1109,12 +1178,15 @@ def patch_arm_preset(preset_id: int, body: ArmPresetPatch) -> ArmPresetView:
             ]
             tuning.unique_name(taken=taken, name=body.name)
             preset.name = body.name
-        if body.capture:
+        if given is not None:
+            workcell, settings = given
+            preset.arms = tuning.captured_arms(settings=settings, workcell=workcell)
+        elif body.capture:
             settings = robot.settings(controller=preset.controller)
             preset.arms = tuning.captured_arms(settings=settings, workcell=_running_workcell())
         return preset
 
-    store, preset = tuning.edit(change=change)
+    store, preset = _tuning_edit(change=change)
     _reapply(store=store, profiles=tuning.with_arm_preset(store=store, preset_id=preset.id))
     hub.event(kind="settings", message=f"the {preset.name} arm preset was changed")
     return _arm_preset_view(store=store, preset=preset)
@@ -1131,30 +1203,36 @@ def delete_arm_preset(preset_id: int) -> None:
         store.arm_presets.remove(preset)
         return preset
 
-    _, preset = tuning.edit(change=change)
+    _, preset = _tuning_edit(change=change)
     hub.event(kind="settings", message=f"the {preset.name} arm preset was deleted")
 
 
 @api.post("/tuning/gripper-presets")
 def post_gripper_preset(body: GripperPresetCreate) -> GripperPresetView:
-    """Saves a preset of the gripper settings the controller runs now, answering it. Refused while the robot is
-    down."""
-    workcell, settings = _running_workcell(), robot.settings(controller=body.controller)
-    store, added = tuning.edit(
+    """Saves a preset of the gripper settings `body` gives, else of those the controller runs now, answering it. With
+    none given it is refused while the robot is down."""
+    if body.tuning is None:
+        workcell, settings = _running_workcell(), robot.settings(controller=body.controller)
+    else:
+        workcell, settings = _given(given=body.tuning)
+    store, added = _tuning_edit(
         change=lambda store: tuning.add_gripper_preset(
             store=store, name=body.name, settings=settings, workcell=workcell, gripper=body.gripper
         )
     )
-    hub.event(
-        kind="settings", message=f"the {added.name} gripper preset was saved from the {body.controller} controller"
-    )
+    hub.event(kind="settings", message=f"the {added.name} gripper preset was saved")
     return _gripper_preset_view(store=store, preset=added)
 
 
 @api.patch("/tuning/gripper-presets/{preset_id}")
 def patch_gripper_preset(preset_id: int, body: GripperPresetPatch) -> GripperPresetView:
-    """Renames or recaptures the gripper preset as `body` says, answering it as changed."""
-    settings = None if body.capture_from is None else robot.settings(controller=body.capture_from)
+    """Renames the gripper preset, and gives it new settings, as `body` says, answering it as changed."""
+    if body.tuning is not None:
+        workcell, settings = _given(given=body.tuning)
+    elif body.capture_from is not None:
+        workcell, settings = _running_workcell(), robot.settings(controller=body.capture_from)
+    else:
+        workcell, settings = None, None
 
     def change(store: config.TuningStore) -> config.GripperPreset:
         preset = tuning.gripper_preset(store=store, preset_id=preset_id)
@@ -1162,13 +1240,13 @@ def patch_gripper_preset(preset_id: int, body: GripperPresetPatch) -> GripperPre
             taken = [one.name for one in store.gripper_presets if one.gripper == preset.gripper and one.id != preset.id]
             tuning.unique_name(taken=taken, name=body.name)
             preset.name = body.name
-        if settings is not None:
-            captured = tuning.captured_gripper(settings=settings, workcell=_running_workcell(), gripper=preset.gripper)
+        if settings is not None and workcell is not None:
+            captured = tuning.captured_gripper(settings=settings, workcell=workcell, gripper=preset.gripper)
             fields = ("kp", "kd", "assist", "arms")
             preset.kp, preset.kd, preset.assist, preset.arms = (captured[field] for field in fields)
         return preset
 
-    store, preset = tuning.edit(change=change)
+    store, preset = _tuning_edit(change=change)
     _reapply(store=store, profiles=tuning.with_gripper_preset(store=store, preset_id=preset.id))
     hub.event(kind="settings", message=f"the {preset.name} gripper preset was changed")
     return _gripper_preset_view(store=store, preset=preset)
@@ -1185,7 +1263,7 @@ def delete_gripper_preset(preset_id: int) -> None:
         store.gripper_presets.remove(preset)
         return preset
 
-    _, preset = tuning.edit(change=change)
+    _, preset = _tuning_edit(change=change)
     hub.event(kind="settings", message=f"the {preset.name} gripper preset was deleted")
 
 
@@ -1202,7 +1280,7 @@ def _reapply(store: config.TuningStore, profiles: list[config.TuningProfile]) ->
 def _apply_profile(profile_id: int) -> None:
     """Retunes a profile's controller to it, on the path a click and a headset button share; with the robot down, keeps
     it for the next robot up to start the controller on."""
-    store = tuning.load()
+    store = _tuning_load()
     profile = tuning.profile(store=store, profile_id=profile_id)
     if robot.workcell is None:
         arms = tuning.arm_preset(store=store, preset_id=profile.arm_preset)
@@ -1237,6 +1315,30 @@ def _judging() -> tuple[anvil.workcell.WorkcellConfig | None, list[str]]:
         return None, []
     saved = load_workcell()
     return saved, held_controllers(robot_config=saved.robot)
+
+
+def _tuning_load() -> config.TuningStore:
+    """Every profile and preset, the shipped ones as they are for the robot a tuning is judged against."""
+    return tuning.load(workcell=_judging()[0])
+
+
+def _tuning_edit[T](change: Callable[[config.TuningStore], T]) -> tuple[config.TuningStore, T]:
+    return tuning.edit(change=change, workcell=_judging()[0])
+
+
+def _given(given: list[TunedArm | None]) -> tuple[anvil.workcell.WorkcellConfig, dict[str, Any]]:
+    """The tuning a request gave a preset to hold, as a controller's settings carry one, and the workcell whose arms it
+    is the tuning of: the one the robot is up with, else the saved one. Refused with neither, or for a tuning that is
+    not an entry per arm."""
+    workcell = _judging()[0]
+    if workcell is None:
+        message = "no workcell is saved, so there are no arms for the tuning to be of; save one under Settings first"
+        raise ApiError(status_code=404, code="no_workcell", message=message)
+    arms = workcell.robot.arms
+    if len(given) != len(arms):
+        message = f"the tuning has {len(given)} entries and the robot {len(arms)} arms; give one per arm, in its order"
+        raise ApiError(status_code=422, code="refused", message=message)
+    return workcell, {"tuning": [None if arm is None else arm.model_dump() for arm in given]}
 
 
 def _tuning_view(store: config.TuningStore) -> TuningProfiles:
@@ -1383,6 +1485,7 @@ def put_collisions(collisions: Collisions) -> Collisions:
 def post_workcell_check(wire: Annotated[Workcell, Body()]) -> anvil.hw.Report:
     """The readiness check of the workcell given, as `PUT /workcell` takes it, without saving it: whether this hardware
     fits a preset before it is chosen. Holds the robot down while it reads the buses."""
+    _refuse_without_hardware()
     return hardware.check(
         robot=robot, workcell=anvil.workcell.WorkcellConfig.from_json(wire=json.dumps(wire), strict=True)
     )
@@ -1526,6 +1629,30 @@ def _refuse_while_up(doing: str) -> None:
     if robot.phase not in {Phase.DOWN, Phase.FAILED}:
         message = f"the robot is {robot.phase}; DELETE /robot (Deactivate) before {doing}"
         raise ApiError(status_code=409, code="robot_up", message=message)
+
+
+def _refuse_without_hardware() -> None:
+    """Refuses what would open a CAN bus on a host that cannot drive the hardware, as `hardware_unsupported` in
+    `GET /robot` says, rather than answering as if nothing were plugged in or failing at the first bus opened."""
+    if unsupported := anvil.hw.host_unsupported():
+        message = f"this host cannot drive the hardware: {unsupported}"
+        raise ApiError(status_code=422, code="no_hardware", message=message)
+
+
+def _refuse_without_cameras() -> None:
+    """Refuses what would list or open a UVC camera on a host that has none, as `cameras_unsupported` in `GET /robot`
+    says, rather than answering as if nothing were plugged in or failing at the first device opened."""
+    if unsupported := anvil.camera.host_unsupported():
+        message = f"this host cannot open a camera: {unsupported}"
+        raise ApiError(status_code=422, code="no_hardware", message=message)
+
+
+def _refuse_without_hands() -> None:
+    """Refuses scanning for the RealHands on a host that cannot drive one, as `hands_unsupported` in `GET /robot` says,
+    rather than answering as if none were plugged in."""
+    if unsupported := anvil.hw.RealHand.host_unsupported():
+        message = f"this host cannot drive a RealHand: {unsupported}"
+        raise ApiError(status_code=422, code="no_hardware", message=message)
 
 
 @api.get("/workcell/homing")
@@ -1952,6 +2079,7 @@ def post_gloves_scan() -> GlovesStatus:
     """Finds which CAN links a RealHand answers on, asking each without moving it; a second or two. Each one found is
     driven from then on, in its glove's mode."""
     _gloves_shown()
+    _refuse_without_hands()
     gloves.scan()
     return get_gloves()
 
@@ -2187,9 +2315,10 @@ def _checked(preferences: config.Preferences, current: config.Preferences, on_th
     keep numbered, the Quest's or the keyboard's configuration, the force feedback or the motor protection, which their
     own routes check, or the sim chosen, which `PUT /robot/sim` switches; when it moves the episodes, the LeRobot
     exports or the projects anywhere but a directory on the box it can read and write, or into one another, or moves
-    one a recording or an export is using, or pins a session there is not; when it grows a preference keyed by names
-    past `MAX_NAMED_PREFERENCE_BYTES`; when a page off the box would change who sees the cameras, which would leave
-    keeping them to the box's screen meaning nothing."""
+    one a recording or an export is using, or pins a session there is not; when it moves the live view onto a port the
+    web app or the headset's teleop takes; when it grows a preference keyed by names past `MAX_NAMED_PREFERENCE_BYTES`;
+    when a page off the box would change who sees the cameras, which would leave keeping them to the box's screen
+    meaning nothing."""
     if preferences.driver not in {None, current.driver, *DRIVERS}:
         message = f"no {preferences.driver} driver; the drivers are {', '.join(DRIVERS)}"
         raise ApiError(status_code=422, code="refused", message=message)
@@ -2222,6 +2351,7 @@ def _checked(preferences: config.Preferences, current: config.Preferences, on_th
     if preferences.port != current.port:
         message = "port is changed through PUT /system/port, which restarts the web app onto it, not here"
         raise ApiError(status_code=422, code="refused", message=message)
+    _refuse_taken_live_port(preferences=preferences, current=current)
     _check_folders(preferences=preferences, current=current)
     if preferences.pinned_session not in {None, current.pinned_session}:
         recorder.session_named(root=preferences.episodes_root, name=preferences.pinned_session)
@@ -2232,6 +2362,22 @@ def _checked(preferences: config.Preferences, current: config.Preferences, on_th
         )
         raise ApiError(status_code=403, code="cameras_private", message=message)
     return preferences
+
+
+def _refuse_taken_live_port(preferences: config.Preferences, current: config.Preferences) -> None:
+    """Refuses `preferences` moving the live view to the port the web app serves on, now or from its next start, or the
+    one the headset's teleop connects to: whichever of the two started second would not."""
+    port = preferences.foxglove_live_port
+    if port == current.foxglove_live_port:
+        return
+    if port in {config.PORT, current.port}:
+        taker = "the web app itself serves"
+    elif port == _headset_port():
+        taker = "the headset's teleop connects"
+    else:
+        return
+    message = f"port {port} is where {taker}; pick another for the live view"
+    raise ApiError(status_code=422, code="refused", message=message)
 
 
 def _check_folders(preferences: config.Preferences, current: config.Preferences) -> None:
@@ -2316,11 +2462,13 @@ def get_cameras() -> list[CameraStatus]:
 @api.get("/cameras/devices")
 def get_camera_devices() -> list[VideoDevice]:
     """The box's video devices."""
+    _refuse_without_cameras()
     return anvil.camera.devices()
 
 
 @api.get("/cameras/devices/modes")
 def get_camera_modes(device: str) -> list[Mode]:
+    _refuse_without_cameras()
     return anvil.camera.modes(device=device)
 
 
@@ -2328,6 +2476,7 @@ def get_camera_modes(device: str) -> list[Mode]:
 def get_camera_device_frame(device: str, request: Request) -> Response:
     """One JPEG of what `device` sees, so a camera can be told apart before it is named; it is opened for the frame
     unless the workcell has it open."""
+    _refuse_without_cameras()
     _refuse_cameras(request)
     return Response(content=cameras.device_frame(device=device), media_type="image/jpeg")
 
@@ -2335,6 +2484,7 @@ def get_camera_device_frame(device: str, request: Request) -> Response:
 @api.get("/cameras/devices/controls")
 def get_camera_controls(device: str) -> list[CameraControl]:
     """Every setting the device offers — brightness, exposure, white balance — with what it holds now. Reads only."""
+    _refuse_without_cameras()
     return anvil.camera.controls(device=device)
 
 
@@ -2342,6 +2492,7 @@ def get_camera_controls(device: str) -> list[CameraControl]:
 def put_camera_control(body: CameraControlSet) -> None:
     """Sets one of the device's settings now, streaming or not. Saving it into the workcell's camera, `controls`, is
     what has it written every time the camera opens."""
+    _refuse_without_cameras()
     anvil.camera.set_control(device=body.device, key=body.key, value=body.value)
 
 
@@ -2413,9 +2564,9 @@ def put_recording_channel(body: RecordingChannel) -> None:
 
 
 @api.get("/recording/channels")
-def get_recording_channels() -> list[RecordingChannel]:
-    """Every channel declared, the drivers' own among them."""
-    return [RecordingChannel.of(channel=channel) for channel in recording.channels()]
+def get_recording_channels() -> list[DeclaredChannel]:
+    """Every channel declared, the drivers' own among them, each with whether an export to LeRobot reads it."""
+    return [DeclaredChannel.of(channel=channel) for channel in recording.channels()]
 
 
 @api.post("/recording/messages", status_code=204)
@@ -2498,6 +2649,23 @@ def get_episodes() -> list[Episode]:
     # Queued first: one that starts compressing in between is then listed as both, never as neither.
     queued = compressor.queued(root=root)
     return recorder.episodes(root=root, compressing=compressor.compressing, queued=queued)
+
+
+@api.post("/episodes/move")
+def post_episodes_move(body: EpisodesMove) -> SessionInfo:
+    """Moves each of `body.episodes`, `<session>/<index>`, into the session `body.session`, made when there is none, as
+    its next episodes, each with its layout. What an episode says about itself keeps the session and task it was
+    recorded under. A compression of one is stopped first, its file left as it was. Refused for the episode being
+    recorded and one being exported."""
+    root = config.load_preferences().episodes_root
+    picked = recorder.picked(root=root, sessions=[], episodes=body.episodes, recording=recording.path)
+    for path in picked:
+        exporter.refuse_reading(within=path, doing="move it")
+    with ExitStack() as held:
+        for path in picked:
+            held.enter_context(compressor.set_aside(within=path))
+        recording.move_episodes(root=root, episodes=picked, name=body.session)
+    return _session_info(name=body.session)
 
 
 @api.get("/episodes/disk")
@@ -2716,12 +2884,8 @@ def get_lerobot_datasets() -> list[Dataset]:
     return exporter.datasets()
 
 
-@api.post("/lerobot/datasets", status_code=202)
-def post_lerobot_datasets(body: DatasetExportStart) -> Dataset:
-    """Exports every episode of each of `body.sessions` and each of `body.episodes` into a new LeRobot dataset on the
-    box, encoding their video: minutes of CPU. An episode cut off by a crash is left out, as the `lerobot` event the
-    export starts with says. Refused unless the robot is idle, and canceled, nothing kept, once it is not. A `lerobot`
-    event says when it is done, or why it was not."""
+def _exportable(body: EpisodePick) -> tuple[list[Path], list[Path]]:
+    """The episodes `body` picks that export, and the ones that do not, cut off by a crash; refused when none does."""
     picked = recorder.picked(
         root=config.load_preferences().episodes_root,
         sessions=body.sessions,
@@ -2732,7 +2896,35 @@ def post_lerobot_datasets(body: DatasetExportStart) -> Dataset:
     if len(cut_off) == len(picked):
         message = "every episode picked was cut off by a crash or a power cut, and none of them exports; pick others"
         raise ApiError(status_code=422, code="unfinished", message=message)
-    name = exporter.start(episodes=[path for path in picked if path not in cut_off], codec=body.codec, cut_off=cut_off)
+    return [path for path in picked if path not in cut_off], cut_off
+
+
+@api.post("/lerobot/choices")
+def post_lerobot_choices(body: ExportChoicesAsk) -> ExportChoices:
+    """What the episodes picked offer an export to make its features of, read from their summaries in moments: the
+    cameras and the channels every one of them holds, the numbers in each channel, the features an export of them has
+    when it is given none, and why one with `body.features` is refused, where it is."""
+    episodes, _ = _exportable(body=body)
+    return lerobot.choices(episodes=episodes, features=body.features)
+
+
+@api.post("/lerobot/datasets", status_code=202)
+def post_lerobot_datasets(body: DatasetExportStart) -> Dataset:
+    """Exports every episode of each of `body.sessions` and each of `body.episodes` into a new LeRobot dataset on the
+    box, named, framed and encoded as `body` says, its columns `body.features`, encoding their video: minutes of CPU.
+    An episode cut off by a crash is left out, as the `lerobot` event the export starts with says. Refused unless the
+    robot is idle, and canceled, nothing kept, once it is not. A `lerobot` event says when it is done, with the frames
+    it left out, or why it was not."""
+    episodes, cut_off = _exportable(body=body)
+    name = exporter.start(
+        episodes=episodes,
+        name=body.name,
+        codec=body.codec,
+        anchor_camera=body.anchor_camera,
+        fallback_task=body.fallback_task,
+        features=body.features,
+        cut_off=cut_off,
+    )
     return Dataset(name=name, exporting=True)
 
 
@@ -2879,6 +3071,8 @@ def delete_burn_in() -> Response | None:
 def get_hardware() -> HardwareReport:
     """The links and joints while the robot is up; while it is down, every CAN interface read as it stands, none
     configured and a link lit by `PUT /hardware/enabled` left lit."""
+    if robot.runtime is None:
+        _refuse_without_hardware()
     return hardware.report(robot=robot, configure_buses=False)
 
 
@@ -2887,6 +3081,7 @@ def post_hardware_probe() -> HardwareReport:
     """As `GET /hardware`, but while the robot is down every CAN interface is configured first and a lit link let go,
     as an Activate does: a probe ends a link a closed page left on rather than waiting on it."""
     if robot.runtime is None:
+        _refuse_without_hardware()
         enabled.release()
     return hardware.report(robot=robot, configure_buses=True)
 
@@ -2895,6 +3090,7 @@ def post_hardware_probe() -> HardwareReport:
 def put_hardware_enabled(body: EnableLink) -> None:
     """Enables the link's motors limp, lights green and holding nothing, letting go of any link enabled before; the
     robot stays down until `DELETE`. Nothing moves."""
+    _refuse_without_hardware()
     motors = [anvil.hw.DamiaoMotor(slave_id=motor.slave, master_id=motor.master) for motor in body.motors]
     enabled.enable(robot=robot, interface=body.interface, motors=motors)
 
@@ -2908,6 +3104,7 @@ def delete_hardware_enabled() -> None:
 def get_motor(arm: str, joint: str) -> MotorDetails:
     """One motor's identity record and registers, read off its bus while the robot is down and kept from then while it
     is up. Reads only."""
+    _refuse_without_hardware()
     return motor_details.details(robot=robot, arm=arm, joint=joint)
 
 
@@ -2915,6 +3112,7 @@ def get_motor(arm: str, joint: str) -> MotorDetails:
 def post_zeroing_zero(body: ZeroInPlace) -> list[dict[str, Any]]:
     """Zeroes every joint of the arm where it stands, or puts it back to its factory zero, and saves it to flash, one
     outcome per joint. Moves nothing."""
+    _refuse_without_hardware()
     return zeroing.zero_in_place(
         robot=robot, workcell=load_workcell(), arm=body.arm, interface=body.interface, kind=body.kind
     )
@@ -2938,6 +3136,7 @@ def get_zeroing() -> ZeroingStatus:
 def post_zeroing(body: ZeroingStart) -> ZeroingStatus:
     """Begins a sweep, its joints passive and read from now, or connects an automatic run, which waits for
     `POST /zeroing/start`. Holds the robot down until the run is committed or aborted."""
+    _refuse_without_hardware()
     _refuse_while_updating()
     zeroings.begin(
         robot=robot,
@@ -2984,8 +3183,8 @@ def delete_zeroing() -> ZeroingStatus | Response:
 def get_system() -> SystemInfo:
     # As PyPI spells each release, `2.0.0b5`: a build from the source records the crate's `2.0.0-b5`.
     return SystemInfo(
-        anvil_version=str(Version(importlib.metadata.version("anvil-robotics"))),
-        backend_version=str(Version(importlib.metadata.version("anvil-web"))),
+        anvil_version=str(Version(service.SDK_VERSION)),
+        backend_version=str(Version(service.WEB_VERSION)),
         hostname=socket.gethostname(),
         page_build=PAGE_BUILD,
         can_card=network.can_card(),
@@ -3033,6 +3232,11 @@ def _refuse_while_updating() -> None:
         raise ApiError(status_code=409, code="updating", message=message)
 
 
+def _headset_port() -> int:
+    """The port the headset's teleop connects to."""
+    return int(anvil.apps.QuestConfig().address.rpartition(":")[2])
+
+
 @api.get("/system/port")
 def get_system_port() -> WebPort:
     """Where the web app serves, where it will at its next start, and whether the page can restart it."""
@@ -3050,7 +3254,7 @@ def put_system_port(body: PortChange) -> WebPort:
     if restarting and (robot.status().phase != Phase.DOWN or recording.status().recording):
         message = "bring the robot down and stop the recording first: changing the port restarts the web app"
         raise ApiError(status_code=409, code="busy", message=message)
-    headset = int(anvil.apps.QuestConfig().address.rpartition(":")[2])
+    headset = _headset_port()
     if body.port == headset:
         message = f"port {headset} is where the headset's teleop connects; pick another"
         raise ApiError(status_code=422, code="refused", message=message)
@@ -3129,6 +3333,29 @@ def post_telemetry_event(body: PageEvent) -> None:
     """Records something only the page knows happened, sent on with the backend's own events: nothing with telemetry
     switched off."""
     track(event=body.event, properties=body.properties, session_id=body.session_id)
+
+
+@api.post("/telemetry/errors", status_code=204)
+def post_telemetry_error(body: PageCrash) -> None:
+    """Records an error the page caught in its own code, sent on with the backend's own: nothing with telemetry
+    switched off."""
+    exception = body.exception
+    report(
+        exceptions=[
+            {
+                "type": exception.type,
+                "module": None,
+                "value": exception.value,
+                "frames": [{**frame.model_dump(), "module": None} for frame in exception.frames],
+            }
+        ],
+        mechanism=body.mechanism,
+        handled=False,
+        message=None,
+        thread=None,
+        contexts={"page": {"path": body.path, "user_agent": body.user_agent, "component_stack": body.component_stack}},
+        platform="javascript",
+    )
 
 
 @api.get("/system/network")

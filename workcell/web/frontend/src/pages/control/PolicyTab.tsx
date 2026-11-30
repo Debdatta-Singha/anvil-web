@@ -9,14 +9,16 @@ import { cn } from '@/lib/utils'
 
 import { CameraStage } from './CameraStage'
 import type { Glance } from './glance'
-import { RemoteInstructions, SENDING } from './RemoteHelp'
+import { AgentNote, RemoteInstructions, SENDING } from './RemoteHelp'
+import { SimCameras, SimWorld } from './SimTab'
 import { SimView } from './SimView'
 import { TeleopAside } from './TeleopTab'
 
 /**
  * Control while a policy drives: the cameras, or the sim's world while the robot is in the sim, and under them how a
  * program drives the arms, which controller it commands and a box to send one command by hand; beside them, the session
- * and the record button. In full screen, the view alone.
+ * and the record button, and in the sim the world's scene and lift, as the Sim tab has them, and the robot's cameras. In
+ * full screen, the view alone.
  */
 export function PolicyTab({ glance, fullscreen, idle }: { glance: Glance; fullscreen: boolean; idle: boolean }) {
   const sim = glance.robot?.sim === true
@@ -31,7 +33,9 @@ export function PolicyTab({ glance, fullscreen, idle }: { glance: Glance; fullsc
         </div>
         <PolicyConsole glance={glance} />
       </div>
-      <TeleopAside glance={glance} />
+      <TeleopAside glance={glance} below={sim && <SimCameras glance={glance} />}>
+        {sim && <SimWorld glance={glance} />}
+      </TeleopAside>
     </div>
   )
 }
@@ -46,9 +50,10 @@ function PolicyConsole({ glance }: { glance: Glance }) {
       <div className="flex flex-col gap-1">
         <h2 className="text-lg font-semibold">Deploy a policy</h2>
         <p className="text-sm text-muted">{SENDING}</p>
+        <AgentNote />
       </div>
       <section className="flex flex-col gap-2">
-        <h3 className="text-sm font-semibold text-muted">What your program commands</h3>
+        <h3 className="text-sm font-semibold text-muted">What your model commands</h3>
         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
           {REMOTE_CONTROLLERS.map((option) => (
             <button
@@ -107,7 +112,7 @@ function TryIt({ glance, controller }: { glance: Glance; controller: RemoteContr
     <section className="flex flex-col gap-2">
       <h3 className="text-sm font-semibold text-muted">Try it</h3>
       <p className="text-[13px] text-muted">
-        Sends one command to the arms, as your program would. It starts as one that holds them where they are; change it
+        Sends one command to the arms, as your model would. It starts as one that holds them where they are; change it
         and the arms move.
       </p>
       <textarea

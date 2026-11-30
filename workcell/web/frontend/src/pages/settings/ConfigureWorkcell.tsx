@@ -213,7 +213,6 @@ function MountEditor({
                   if (!disabled) onSelect(prefix)
                 },
               }}
-              operator={false}
               reach={false}
             />
           </Suspense>

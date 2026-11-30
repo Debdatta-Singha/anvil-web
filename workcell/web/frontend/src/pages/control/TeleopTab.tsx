@@ -5,7 +5,7 @@ import { Link } from 'react-router'
 import { call, client, type RobotStatus, type Schemas } from '@/api/client'
 import { useEvents, type StreamEvent } from '@/api/stream'
 import { parseBinding, buttonLabel, episodeLabel, episodeOfPath, type EpisodeReplayStatus } from '@/api/teleop'
-import { controlLabel } from '@/api/workcell'
+import { CONTROLS, controlLabel } from '@/api/workcell'
 import { ErrorNote } from '@/components/ErrorNote'
 import { useRobotRun } from '@/components/robotRunContext'
 import { Button } from '@/components/ui/Button'
@@ -311,7 +311,14 @@ function undrivenText(glance: Glance): string | null {
   const { robot, driver, mode } = glance
   if (robot?.phase !== 'up' || mode === null) return null
   const back = `${homeLabel(robot)} to hand them to ${mode.policy ? 'the policy' : controlLabel(mode)}`
-  if (driver?.kind === 'float') return `The arms float under the hand. ${back}`
+  if (driver?.kind === 'float') {
+    // Switched off on a robot homed, the float hands the arms to the mode's teleop, as Activate would.
+    const teleop = CONTROLS.find((control) => control.id === mode.control)?.label
+    if (robot.homed && teleop !== undefined) {
+      return `The arms float under the hand. Switch Float off, in Settings › Gains & speeds, to hand them to ${teleop}`
+    }
+    return `The arms float under the hand. ${back}`
+  }
   if (driver === null && robot.policy?.driving !== 'policy') return `Nothing is driving the arms. ${back}`
   return null
 }

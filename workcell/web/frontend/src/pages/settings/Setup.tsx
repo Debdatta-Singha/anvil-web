@@ -2,6 +2,7 @@ import type { RobotStatus } from '@/api/client'
 import type { Mode, WorkcellWire } from '@/api/workcell'
 import { useHealth } from '@/health/context'
 import { Card, CardLabel } from '@/components/ui/Card'
+import { CanReading } from '@/pages/mode/CanReading'
 import { ControlLabel } from '@/pages/mode/ControlLabel'
 import { RobotEditor, SaveButton } from '@/pages/mode/RobotEditor'
 
@@ -61,7 +62,10 @@ function ChangeRobot({
           <>
             {lead && <p className="text-sm text-muted">{lead}</p>}
             {body}
-            <SaveButton save={save} className="self-end" />
+            <div className="flex items-center justify-end gap-3">
+              {save.reading && <CanReading />}
+              <SaveButton save={save} />
+            </div>
           </>
         )}
       </RobotEditor>

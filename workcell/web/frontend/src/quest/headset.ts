@@ -110,11 +110,15 @@ export interface HeadsetView {
   error: unknown
 }
 
-/** The attached Quest driver's view of the headset, else the headset watched for as long as the caller is mounted. */
+/**
+ * The attached Quest driver's view of the headset, else the page's watch of it for a workcell it drives, else the
+ * headset watched for as long as the caller is mounted.
+ */
 export function useHeadsetView(): HeadsetView {
-  const { driver } = useHealth().glance
+  const { driver, headset } = useHealth().glance
   const attached = driver?.kind === 'quest' ? driver.status : null
-  const watched = useHeadset(attached === null)
+  const own = useHeadset(attached === null && headset === null)
+  const watched = headset ?? own
   if (attached !== null) {
     return {
       checks: attached.headset,

@@ -462,6 +462,13 @@ const ACTIVATE_STEPS: [StepId, () => Promise<string>][] = [
   ],
 ]
 
+/** The mode's teleop driver attached, unless it is already or the policy alone drives, saying which; `null` with no
+ * teleop to attach. */
+export async function attachModeTeleop(): Promise<string | null> {
+  const { teleop } = await modeDrivers()
+  return teleop === null ? null : attachTeleop(teleop)
+}
+
 /** The mode's teleop driver attached, unless it is already, saying which. */
 async function attachTeleop(teleop: DriverChoice): Promise<string> {
   if ((await attachedDriver()) === teleop.name) return `${controlName(teleop.name)} already on`

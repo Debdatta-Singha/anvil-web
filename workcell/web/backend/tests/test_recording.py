@@ -251,7 +251,7 @@ def _declare_own_channel(client: TestClient) -> None:
     channel = {"topic": FORCE_TOPIC, "message_encoding": "json", "schema": schema}
     declared = client.put("/api/v1/recording/channels", json=channel)
     assert declared.status_code == 204, declared.text
-    assert channel in client.get("/api/v1/recording/channels").json()
+    assert channel | {"exported": True} in client.get("/api/v1/recording/channels").json()
 
 
 def _log_on_own_channel(client: TestClient) -> int:
@@ -424,7 +424,7 @@ def test_a_driver_request_that_raises_leaves_the_requests_served(monkeypatch: py
             message = "the disk is full"
             raise OSError(message)
         message = "the recorder's writer stopped"
-        raise RuntimeError(message)
+        raise anvil.OperationError(message)
 
     monkeypatch.setattr(app.recording, "stop", refuse)
     app.robot.requests.put("record_stop")

@@ -52,7 +52,7 @@ def create(name: str, instructions: Path) -> Project:
             args=["init", "--app", "--no-package", "--name", name, "--python", sys.executable, str(root)],
             cwd=projects_root,
         )
-        sdk = f"anvil-robotics[sim]=={service.installed(service.SDK)}"
+        sdk = f"anvil-robotics[sim]=={service.SDK_VERSION}"
         _uv(args=["add", "--python", sys.executable, sdk], cwd=root)
     except ApiError:
         # Half a project would only take the name a retry wants.

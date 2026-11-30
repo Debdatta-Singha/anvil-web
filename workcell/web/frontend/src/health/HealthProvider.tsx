@@ -10,9 +10,10 @@ import { modeOf, savedWorkcell } from '@/api/workcell'
 import { call, client, type Schemas } from '@/api/client'
 import { shownCameras, type Glance } from '@/pages/control/glance'
 import { usePoll } from '@/lib/usePoll'
+import { useHeadset } from '@/quest/headset'
 import { fetchUrdf, useHardware, useLoaded, type CanLink } from '@/pages/robot-info/data'
 
-import { categoriesOf, type DetailsId } from './categories'
+import { categoriesOf, raisedOn, type DetailsId } from './categories'
 import { HealthContext } from './context'
 import { sync } from './notifications'
 
@@ -55,6 +56,36 @@ function useSystem(): Schemas['SystemInfo'] | undefined {
   }, [])
   usePoll(poll, CAN_CARD_PERIOD_MS)
   return system
+}
+
+// A camera is called dropping frames for this many readings after its count last went up, about as many seconds: one
+// that loses a frame now and then is marked steadily, not on and off.
+const DROPPING_READINGS = 10
+
+/**
+ * The cameras dropping frames now, not ever: each whose count of dropped frames went up within the last
+ * `DROPPING_READINGS` readings. The same list while the same cameras are, so nothing judged from it is judged again.
+ */
+function useDropping(cameras: Schemas['CameraStatus'][] | undefined): string[] {
+  const [seen, setSeen] = useState<{
+    reading: unknown
+    dropped: Record<string, number>
+    quietFor: Record<string, number>
+    dropping: string[]
+  }>({ reading: cameras, dropped: {}, quietFor: {}, dropping: [] })
+  if (seen.reading === cameras) return seen.dropping
+  const dropped: Record<string, number> = {}
+  const quietFor: Record<string, number> = {}
+  for (const camera of cameras ?? []) {
+    dropped[camera.name] = camera.frames_dropped
+    const before = seen.dropped[camera.name]
+    const rose = before !== undefined && camera.frames_dropped > before
+    quietFor[camera.name] = rose ? 0 : (seen.quietFor[camera.name] ?? DROPPING_READINGS) + 1
+  }
+  const now = Object.keys(quietFor).filter((name) => quietFor[name]! < DROPPING_READINGS)
+  const dropping = now.join() === seen.dropping.join() ? seen.dropping : now
+  setSeen({ reading: cameras, dropped, quietFor, dropping })
+  return dropping
 }
 
 /** Whether `count` went up between the reading before `reading` and `reading` itself: dropping now, not ever. */
@@ -143,8 +174,7 @@ export function HealthProvider({ children }: { children: ReactNode }) {
   const links = hardware.report?.links ?? undefined
   const canDrops = useCanDrops(links, robot?.up_since)
   const canDropsRising = useRising(hardware.report, canDrops)
-  const cameraDrops = cameras === undefined ? null : cameras.reduce((sum, camera) => sum + camera.frames_dropped, 0)
-  const cameraDropsRising = useRising(cameras, cameraDrops)
+  const camerasDropping = useDropping(cameras)
   const [everConnected, setEverConnected] = useState(false)
   if (connected && !everConnected) setEverConnected(true)
 
@@ -154,6 +184,13 @@ export function HealthProvider({ children }: { children: ReactNode }) {
   const mode = useMemo(
     () => (saved.value ? modeOf(saved.value, { ...preferences.value, ...JSON.parse(attached) }) : null),
     [saved.value, preferences.value, attached]
+  )
+  // Unlike the drives, the headset answers with the robot down: it is watched as soon as it drives the workcell.
+  const watchHeadset = mode?.control === 'quest' && driver?.kind !== 'quest'
+  const watchedHeadset = useHeadset(watchHeadset)
+  const headset = useMemo(
+    () => (watchHeadset ? { status: watchedHeadset.status, error: watchedHeadset.error } : null),
+    [watchHeadset, watchedHeadset.status, watchedHeadset.error]
   )
   // The loop's timing is all most robot messages change, and the page under the provider renders again with each new
   // glance: that timing is shown as of the last change to anything else, which the loop's state brings while it runs.
@@ -174,6 +211,7 @@ export function HealthProvider({ children }: { children: ReactNode }) {
       hardware,
       canCard: system?.can_card,
       sim: robot?.sim,
+      headset,
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the newest robot, taken when its facts change
     [
@@ -190,17 +228,19 @@ export function HealthProvider({ children }: { children: ReactNode }) {
       motorHealth,
       hardware,
       system,
+      headset,
     ]
   )
   const lostPct = preferences.value?.health_lost_pct
   const categories = useMemo(
-    () => categoriesOf({ glance, canDrops, canDropsRising, cameraDropsRising, disconnected, lostPct }),
-    [glance, canDrops, canDropsRising, cameraDropsRising, disconnected, lostPct]
+    () => categoriesOf({ glance, canDrops, canDropsRising, camerasDropping, disconnected, lostPct }),
+    [glance, canDrops, canDropsRising, camerasDropping, disconnected, lostPct]
   )
 
-  // The notices hold each problem for as long as it lasts, and say when it comes and when it goes.
+  // The notices hold each problem a banner or a notice says for as long as it lasts, and say when it comes and when
+  // it goes; what only a tile says stays with its tile.
   useEffect(() => {
-    sync(categories.flatMap((category) => category.problems.map((problem) => ({ category: category.id, problem }))))
+    sync([...raisedOn(categories, 'banner'), ...raisedOn(categories, 'notice')])
   }, [categories])
 
   const urdfRead = useMemo(() => ({ value: urdf.value, error: urdf.error }), [urdf.value, urdf.error])
@@ -209,6 +249,7 @@ export function HealthProvider({ children }: { children: ReactNode }) {
       glance,
       categories,
       canDrops,
+      camerasDropping,
       joints: joints.value,
       urdf: urdfRead,
       preferences: preferences.value,
@@ -216,7 +257,7 @@ export function HealthProvider({ children }: { children: ReactNode }) {
       opened,
       open,
     }),
-    [glance, categories, canDrops, joints.value, urdfRead, preferences.value, reloadWorkcell, opened]
+    [glance, categories, canDrops, camerasDropping, joints.value, urdfRead, preferences.value, reloadWorkcell, opened]
   )
 
   return <HealthContext.Provider value={health}>{children}</HealthContext.Provider>

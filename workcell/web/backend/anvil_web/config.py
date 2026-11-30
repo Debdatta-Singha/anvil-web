@@ -9,11 +9,12 @@ import threading
 from collections.abc import Callable
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Annotated, Any, Literal, NamedTuple
 
 import anvil.apps
 import anvil.control
 import anvil.hw
+import anvil.recorder
 from pydantic import (
     BaseModel,
     Field,
@@ -62,6 +63,9 @@ MAX_GAIN_SLEW_S = 10.0
 # How far from the controller a kept Quest pivot may sit, either way, in meters: quest-teleop's `PIVOT_MAX_M` as it was
 # when version 3 began, which `_pivot_near_the_wrist` brings an older file's into.
 PIVOT_MAX_M = 0.5
+# The port the live view serves on until Settings saves another: the one Foxglove's Open connection offers first, so a
+# viewer gives only the box's address.
+DEFAULT_FOXGLOVE_LIVE_PORT = 8765
 # The slowest a teleop driver sends its command: a controller holds a command older than 100 ms stale, so a slower one
 # would go stale between every two and the arms stutter.
 MIN_COMMAND_HZ = 10.0
@@ -289,13 +293,16 @@ class AnnotationPresets(BaseModel, extra="forbid"):
 class TuningStore(BaseModel, extra="forbid"):
     """Every tuning profile and the arm and gripper presets they are made of, numbered from `next_id` so a number never
     means two things, and the profile each controller was last switched to, by controller, which the next robot up
-    starts on."""
+    starts on. Of the profiles and presets every robot ships with, `anvil_web.tuning` adds them as it reads this, and
+    the file holds only those someone changed, under the shipped one's number, and in `shipped_deleted` the numbers of
+    those someone deleted."""
 
     profiles: list[TuningProfile] = []
     arm_presets: list[ArmPreset] = []
     gripper_presets: list[GripperPreset] = []
     next_id: int = 1
     active: dict[str, int] = {}
+    shipped_deleted: list[int] = []
 
 
 class GloveCalibration(BaseModel, extra="forbid"):
@@ -306,10 +313,48 @@ class GloveCalibration(BaseModel, extra="forbid"):
     bent: list[float]
 
 
+class JointsSource(BaseModel, extra="forbid"):
+    """A source of a `VectorFeature`, as `anvil.recorder.Joints` states one: every actuator's position as the tick
+    measured it, or as the same tick commanded it."""
+
+    kind: Literal[anvil.recorder.Joints.MEASURED, anvil.recorder.Joints.COMMANDED]
+
+
+class FieldsSource(BaseModel, extra="forbid"):
+    """A source of a `VectorFeature`, as `anvil.recorder.Fields` states one: the numbers at `paths` of the latest
+    message on `topic`, a channel recorded as JSON or protobuf, a frame left out as stale once that message is older
+    than `max_age_ns`, `None` for the SDK's own measure of it."""
+
+    kind: Literal["fields"]
+    topic: str
+    paths: list[str]
+    max_age_ns: int | None = Field(default=None, ge=0, lt=2**64)
+
+
+class VectorFeature(BaseModel, extra="forbid"):
+    """A feature of a LeRobot dataset holding numbers, as `anvil.recorder.VectorFeature` states one: its name in the
+    dataset, e.g. `observation.state`, and what fills a row, one source after another."""
+
+    kind: Literal["vector"]
+    key: str
+    sources: list[Annotated[JointsSource | FieldsSource, Field(discriminator="kind")]]
+
+
+class VideoFeature(BaseModel, extra="forbid"):
+    """A feature of a LeRobot dataset holding one camera's frames as video, as `anvil.recorder.VideoFeature` states
+    one: its name in the dataset, e.g. `observation.images.wrist`, and the camera."""
+
+    kind: Literal["video"]
+    key: str
+    camera: str
+
+
+type ExportFeature = Annotated[VectorFeature | VideoFeature, Field(discriminator="kind")]
+
+
 class Preferences(BaseModel, extra="forbid"):
-    """What the operator last chose: the teleop driver the command center offers first, with its options, and who
-    drives once the robot is up, teleop, the policy or both, and whether a policy deployed runs with DAgger, where
-    episodes are
+    """What the operator last chose: the teleop driver the command center offers first, with its options, and who drives
+    once the robot is up, teleop, the policy or both, and whether a policy deployed runs with DAgger, where episodes are
     recorded, LeRobot datasets exported and projects made, the pinned session, which a recording that names none goes
     into, the setup guide's progress, the Quest's configuration and the keyboard's, their bindings among them, the
     leaders' force feedback, the temperatures short of a drive's cutoff and the shares of a motor's torque at which the
@@ -318,16 +363,16 @@ class Preferences(BaseModel, extra="forbid"):
     happens as the arms close on themselves and on each keep-out box, and how near the arms are let come to themselves
     before they are held, how long a retuned gain takes to get where it was sent, the tuning profiles, the annotations
     an operator pins, whether every finished episode is compressed while the robot is idle, whether the robot is served
-    live to Foxglove while it is up, whether Activate brings the robot up in the sim rather than on the drives, which
-    only `PUT /robot/sim` changes, and the scene the sim stands it in, the port the web app serves on, which only `PUT
-    /system/port` changes, which experimental features the page shows, each on its own: the Quest's operator in the
-    robot's 3D view, collision avoidance, exporting episodes to LeRobot datasets on the box, and driving RealHands from
-    UDCap gloves, with each glove's calibration by its name, and whether the 3D view draws where each gripper can reach,
-    what it tints each link by, whether it draws the pose the arms are told to go to, a flash on each joint a guard or a
-    limit clamps, each gripper's trail and which cameras' views with their live images, which coordinate frames the 3D
-    views draw, and whether Inspect draws an episode's arms in 3D; whether the cameras' images are shown only on the
-    box's own screen, which only that screen changes; what the header's health counts the frames lost over and the
-    share lost past which it warns; and the share of an episode's data lost past which the episode is marked lossy."""
+    live to Foxglove while it is up, and the port it is served on, whether Activate brings the robot up in the sim
+    rather than on the drives, which only `PUT /robot/sim` changes, and the scene the sim stands it in, the port the web
+    app serves on, which only `PUT /system/port` changes, which experimental features the page shows, each on its own:
+    collision avoidance, and driving RealHands from UDCap gloves, with each glove's calibration by its name, and whether
+    the 3D view draws where each gripper can reach, what it tints each link by, whether it draws the pose the arms are
+    told to go to, a flash on each joint a guard or a limit clamps, each gripper's trail and which cameras' views with
+    their live images, which coordinate frames the 3D views draw, and whether Inspect draws an episode's arms in 3D;
+    whether the cameras' images are shown only on the box's own screen, which only that screen changes; what the
+    header's health counts the frames lost over and the share lost past which it warns; the share of an episode's data
+    lost past which the episode is marked lossy; and the features the last export to LeRobot was given."""
 
     driver: str | None = None
     options: dict[str, Any] = {}
@@ -344,6 +389,9 @@ class Preferences(BaseModel, extra="forbid"):
     episodes_root: Path = Field(default_factory=lambda: DEFAULT_EPISODES_ROOT)
     lerobot_exports_root: Path = Field(default_factory=lambda: DEFAULT_LEROBOT_EXPORTS_ROOT)
     projects_root: Path = Field(default_factory=lambda: DEFAULT_PROJECTS_ROOT)
+    # The features the Export to LeRobot dialog was last told to export, which it opens on; none is the SDK's own for
+    # whichever episodes are picked: the joints, and every camera they recorded.
+    lerobot_features: list[ExportFeature] | None = None
     pinned_session: str | None = None
     setup_guide: SetupGuide = SetupGuide()
     # The Quest's configuration as last edited, by arm family, each the fields of its wire that differ from the one
@@ -375,9 +423,9 @@ class Preferences(BaseModel, extra="forbid"):
     auto_compress: bool = False
     # Off as it ships: it serves every interface the page does, with nothing encrypted or authenticated.
     foxglove_live: bool = False
-    operator_avatar: bool = False
+    # Where the live view listens, which a viewer's address ends in.
+    foxglove_live_port: int = Field(default=DEFAULT_FOXGLOVE_LIVE_PORT, ge=MIN_PORT, le=MAX_PORT)
     collision_avoidance: bool = False
-    lerobot_export: bool = False
     udcap_gloves: bool = False
     glove_calibrations: dict[str, GloveCalibration] = {}
     view_reach_envelope: bool = False

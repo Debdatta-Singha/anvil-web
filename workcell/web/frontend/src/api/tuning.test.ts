@@ -4,11 +4,14 @@ import {
   armPresetLine,
   changedCount,
   gripperPresetLine,
-  savedControllers,
   savedTuning,
   settingsPatch,
-  STARTING_POINTS,
-  startingFrom,
+  holdsArmPreset,
+  holdsGripperPreset,
+  sameCalibration,
+  tunedArms,
+  withArmPreset,
+  withGripperPreset,
   withField,
   withRestPosture,
   type ControllerSettings,
@@ -97,13 +100,6 @@ describe('controller tuning', () => {
     expect(savedTuning(saved, 'ee_pose')).toEqual(edited)
     expect(savedTuning(saved, 'joint')[0]?.joints[0]?.kp).toBe(savedTuning(wire, 'joint')[0]?.joints[0]?.kp)
   })
-
-  it('offers leader_follower only to a workcell with leader arms, as the robot holds it only then', () => {
-    expect(savedControllers(wire)).toEqual(['joint', 'ee_pose'])
-    const [follower] = wire.robot.arms
-    const withLeader = { ...wire, robot: { ...wire.robot, arms: [follower, { ...follower, role: 'leader' }] } }
-    expect(savedControllers(withLeader as WorkcellWire)).toEqual(['joint', 'ee_pose', 'leader_follower'])
-  })
 })
 
 describe("ee_pose's rest posture", () => {
@@ -147,18 +143,31 @@ describe('a preset in a line', () => {
   })
 })
 
-describe('a tuning to start from', () => {
-  it('scales the workcell’s gains and squeeze, holds a gain at its ceiling and leaves the gripper’s gains alone', () => {
-    const workcell = savedTuning(wire, 'joint')
-    const running = structuredClone(workcell)
-    running[0]!.joints[0]!.kp = 5
-    running[0]!.guards = { max_kp: [50, 60], max_kd: null, gain_slew_ns: null, limits: { position: true } }
-    const high = startingFrom(running, workcell, STARTING_POINTS.find((point) => point.id === 'high')!)
-    expect(high[0]?.joints.map((gains) => gains.kp)).toEqual([50, 42])
-    expect(high[0]?.gripper).toMatchObject({
-      kp: 0.1,
-      kd: 0.05,
-      assist: { max_torque_nm: 2.25, stiffness_nm_per_m: 50 },
+describe('a preset over a tuning', () => {
+  it('writes what it holds over each arm, and is held only by a tuning that runs exactly that', () => {
+    const tuning = savedTuning(wire, 'ee_pose')
+    const soft = { kp: 12, kd: 0.8, max_dps: 60 }
+    const arms = { on_arms: [{ variant: 'openarm/v2', role: 'follower', joints: [soft, soft], tcp_max_mps: null }] }
+    const staged = withArmPreset(tuning, arms)
+    expect(staged[0]?.joints.map((gains) => gains.kp)).toEqual([12, 12])
+    // A speed the preset states none of is left as the arm has it.
+    expect(staged[0]?.speed).toEqual({ max_dps: [60, 60], tcp_max_mps: 1.5 })
+    // The gravity correction is the robot's own, which no preset touches.
+    expect(sameCalibration(staged, tuning)).toBe(true)
+    expect([holdsArmPreset(staged, arms), holdsArmPreset(tuning, arms)]).toEqual([true, false])
+    // A preset that holds nothing for this robot's arms is held by no tuning of them.
+    expect(holdsArmPreset(tuning, { on_arms: [null] })).toBe(false)
+
+    const grip = { on_arms: [{ kp: 0.1, kd: 0.05, assist: { ...assist, max_torque_nm: 0.5 } }] }
+    const gentle = withGripperPreset(staged, grip)
+    expect([holdsGripperPreset(gentle, grip), holdsGripperPreset(staged, grip)]).toEqual([true, false])
+    expect(tunedArms(gentle)[0]).toEqual({
+      joints: [
+        { kp: 12, kd: 0.8 },
+        { kp: 12, kd: 0.8 },
+      ],
+      speed: { max_dps: [60, 60], tcp_max_mps: 1.5 },
+      gripper: { kp: 0.1, kd: 0.05, assist: { ...assist, max_torque_nm: 0.5 } },
     })
   })
 })

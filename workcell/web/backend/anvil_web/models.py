@@ -26,7 +26,7 @@ from pydantic import (
 from pydantic_core import PydanticCustomError
 
 from . import config
-from .config import ArmPreset, GripperPreset, TuningProfile
+from .config import ArmKindGains, ArmPreset, GripperPreset, GripperSettings, TuningProfile
 from .port import MAX_PORT, MIN_PORT
 from .sdk_schemas import KeyboardConfig, ProtectionLimits, QuestConfig
 
@@ -518,7 +518,9 @@ class RobotStatus(BaseModel):
     """The robot as `GET /robot` reports it. The loop's numbers are `None` while there is no loop to read. `faults`
     is every drive reporting a fault right now: the robot stays `up` through one, and the page says what to do.
     `estoppable` is whether `POST /robot/estop` has something moving the arms to stop. `started_despite` is each part
-    that did not answer when the robot came up with strict start off, which it would otherwise have refused on.
+    that did not answer when the robot came up with strict start off, which it would otherwise have refused on, and
+    `started_with` each warning the readiness check gave of a whole CAN interface as it came up, a motor answering that
+    the workcell drives nothing with among them.
     `position_limits` is whether the controllers hold the arms to their travel, and `collision_avoidance` whether the
     collision rules act on the arms, each `None` while the robot is down.
     `keep_out` is how near the arms stand to each of the workcell's keep-out boxes, as the collision stop last
@@ -529,8 +531,12 @@ class RobotStatus(BaseModel):
     is none. An actuator whose drive has not answered since the robot came up, or has gone silent, has no measured
     position: its `q_rad` entry is `None`, and so is its arm's `tcp`, or for a gripper's drive only the `tcp`'s
     `grip_m`. `sim` is whether the robot is in the sim: up,
-    what it came up on; down, what Activate brings it up on, as `PUT /robot/sim` chose. `protection` is what motor
-    protection makes of the motors' temperatures and torques, nothing over any level while the robot is down.
+    what it came up on; down, what Activate brings it up on, as `PUT /robot/sim` chose. `hardware_unsupported` is why
+    this host cannot drive the hardware, as `anvil.hw.host_unsupported` says, `None` where it can; while it is set,
+    `sim` is always true. `cameras_unsupported` is why no UVC camera opens or lists on this host, as
+    `anvil.camera.host_unsupported` says, `None` where one can, and `hands_unsupported` why no RealHand opens or scans,
+    as `anvil.hw.RealHand.host_unsupported` says. `protection` is what motor protection makes of the motors'
+    temperatures and torques, nothing over any level while the robot is down.
     `policy` is who has the arms and what the policy has sent, `None` until the policy is first handed them since the
     robot came up. `t_ns` is the hw interface's stamp on the tick the loop's numbers, `tcp` and `q_rad` were read at, as
     a `state` message from `WS /stream` is stamped: `CLOCK_MONOTONIC` on real drives, simulated time in the sim.
@@ -542,6 +548,9 @@ class RobotStatus(BaseModel):
     phase: Phase
     homed: bool
     sim: bool
+    hardware_unsupported: str | None = None
+    cameras_unsupported: str | None = None
+    hands_unsupported: str | None = None
     estoppable: bool = False
     up_since: datetime | None = None
     active: str | None = None
@@ -558,6 +567,7 @@ class RobotStatus(BaseModel):
     faults: list[JointFault] = []
     error: str | None = None
     started_despite: list[str] = []
+    started_with: list[str] = []
     position_limits: bool | None = None
     collision_avoidance: bool | None = None
     keep_out: list[KeepOutGap] = []
@@ -637,26 +647,36 @@ class Engagement(RequestBody):
 
 class TuningProfileView(TuningProfile):
     """One profile as `GET /tuning/profiles` lists it: why its arm preset cannot be applied to the workcell's robot,
-    `null` when it can, and whether its controller is on it, which the next robot up starts the controller on."""
+    `null` when it can, whether its controller is on it, which the next robot up starts the controller on, and whether
+    it is one every robot ships with, changed since or not."""
 
     unfit: str | None
     active: bool
+    shipped: bool
 
 
 class ArmPresetView(ArmPreset):
     """One arm preset as `GET /tuning/profiles` lists it: why it cannot be applied to the workcell's robot, `null` when
-    it can, and the profiles made with it, by number."""
+    it can, the profiles made with it, by number, the gains it holds for each arm of the workcell's robot, in the
+    robot's order, `null` for an arm it holds none for and throughout with no workcell to judge it against, and whether
+    it is one every robot ships with."""
 
     unfit: str | None
     profiles: list[int]
+    on_arms: list[ArmKindGains | None] | None
+    shipped: bool
 
 
 class GripperPresetView(GripperPreset):
     """One gripper preset as `GET /tuning/profiles` lists it: whether an arm of the workcell carries its gripper,
-    `null` with no workcell to judge it against, and the profiles made with it, by number."""
+    `null` with no workcell to judge it against, the profiles made with it, by number, the settings it holds for each
+    arm of the workcell's robot, in the robot's order, `null` for an arm carrying another gripper and throughout with
+    no workcell, and whether it is one every robot ships with."""
 
     fits: bool | None
     profiles: list[int]
+    on_arms: list[GripperSettings | None] | None
+    shipped: bool
 
 
 class TuningProfiles(BaseModel):
@@ -699,37 +719,84 @@ class TuningProfilePatch(RequestBody):
         return value
 
 
+class CalibrationSaved(BaseModel):
+    """`GET /controllers/{controller}/settings/calibration`: whether the saved workcell holds the calibration the
+    controller runs."""
+
+    saved: bool
+
+
+class TunedJoint(RequestBody):
+    """One chain joint's gains, as a preset takes them."""
+
+    kp: float
+    kd: float
+
+
+class TunedSpeed(RequestBody):
+    """How fast an arm's targets move, as a preset takes it: each chain joint's, degrees per second, and the tool
+    frame's, meters per second; `null` for one the controller states none of."""
+
+    max_dps: list[float] | None
+    tcp_max_mps: float | None
+
+
+class TunedGripper(RequestBody):
+    """A gripper's gains and grip assist, as a preset takes them."""
+
+    kp: float
+    kd: float
+    assist: dict[str, float]
+
+
+class TunedArm(RequestBody):
+    """One arm's tuning as a preset takes it, the parts of a controller's `tuning` entry a preset holds: each chain
+    joint's gains, the speeds, and the gripper's settings, `null` for an arm whose gripper no controller tunes."""
+
+    joints: list[TunedJoint]
+    speed: TunedSpeed
+    gripper: TunedGripper | None
+
+
 class ArmPresetCreate(RequestBody):
-    """`POST /tuning/arm-presets`: a preset saved from the arm gains and speeds `controller` runs now."""
+    """`POST /tuning/arm-presets`: a preset of `controller`'s arm gains and speeds, those in `tuning`, an entry per arm
+    of the workcell's robot in its order, `null` for an arm the controller does not drive; left out, those the
+    controller runs now, which needs the robot up."""
 
     name: Name
     controller: str
+    tuning: list[TunedArm | None] | None = None
 
 
 class ArmPresetPatch(RequestBody):
-    """`PATCH /tuning/arm-presets/{id}`: a new name, and `capture` takes the arm gains and speeds its controller runs
-    now. Every profile made with it that its controller is on is applied again once edited."""
+    """`PATCH /tuning/arm-presets/{id}`: a new name, and new gains and speeds: those in `tuning`, as `POST` takes them,
+    or with `capture` those its controller runs now. Every profile made with it that its controller is on is applied
+    again once edited."""
 
     name: Name | None = None
     capture: bool = False
+    tuning: list[TunedArm | None] | None = None
 
 
 class GripperPresetCreate(RequestBody):
-    """`POST /tuning/gripper-presets`: a preset saved from the settings `controller` runs `gripper` (`family/vN`)
-    with now, the first arm's gripper when none is named."""
+    """`POST /tuning/gripper-presets`: a preset of `gripper`'s settings (`family/vN`), the first arm's gripper when
+    none is named: those in `tuning`, as `POST /tuning/arm-presets` takes it; left out, those `controller` runs now,
+    which needs the robot up."""
 
     name: Name
     controller: str
     gripper: str | None = None
+    tuning: list[TunedArm | None] | None = None
 
 
 class GripperPresetPatch(RequestBody):
-    """`PATCH /tuning/gripper-presets/{id}`: a new name, and `capture_from` names the controller whose gripper settings
-    the preset takes as it runs them now. Every profile made with it that its controller is on is applied again once
-    edited."""
+    """`PATCH /tuning/gripper-presets/{id}`: a new name, and new settings: those in `tuning`, as `POST
+    /tuning/arm-presets` takes it, or those the controller `capture_from` names runs now. Every profile made with it
+    that its controller is on is applied again once edited."""
 
     name: Name | None = None
     capture_from: str | None = None
+    tuning: list[TunedArm | None] | None = None
 
 
 class QuestConfigView(BaseModel):
@@ -925,6 +992,14 @@ class SessionRename(RequestBody):
     name: str
 
 
+class EpisodesMove(RequestBody):
+    """`POST /episodes/move`: each of `episodes`, `<session>/<index>`, into the session `session`, which is made when
+    there is none."""
+
+    episodes: list[str]
+    session: str
+
+
 class Discarded(BaseModel):
     """What `DELETE /sessions/{name}/episodes/last` deleted: the episode's index, as `/episodes/{session}/{index}` takes
     it."""
@@ -952,8 +1027,9 @@ class ChannelSchema(RequestBody):
 
 class RecordingChannel(RequestBody):
     """`PUT /recording/channels`: a channel of a client's own, a sensor's say, as `anvil.recorder.Channel` states it:
-    its topic, e.g. `/wrist/force`, how its messages are encoded, `json`, `protobuf`, `cdr`, `ros1`, `flatbuffer`,
-    `cbor` or `msgpack`, and the schema they follow, required for all but JSON, CBOR and msgpack."""
+    its topic, e.g. `/wrist/force`, how its messages are encoded, and the schema they follow, required for all but
+    JSON, CBOR and msgpack. Preferred encodings: `json` and `protobuf`, the two an export to LeRobot reads fields of.
+    Also recorded, and drawn by Foxglove, but never exported: `cdr`, `ros1`, `flatbuffer`, `cbor` and `msgpack`."""
 
     topic: str
     message_encoding: str
@@ -970,8 +1046,15 @@ class RecordingChannel(RequestBody):
             else anvil.recorder.Schema(name=schema.name, encoding=schema.encoding, data=schema.data),
         )
 
+
+class DeclaredChannel(RecordingChannel):
+    """`GET /recording/channels`: a channel declared, and whether an export to LeRobot reads its fields, which it does
+    of the encodings `anvil.recorder.EXPORTED_ENCODINGS` names."""
+
+    exported: bool
+
     @classmethod
-    def of(cls, channel: anvil.recorder.Channel) -> "RecordingChannel":
+    def of(cls, channel: anvil.recorder.Channel) -> "DeclaredChannel":
         schema = channel.schema
         return cls(
             topic=channel.topic,
@@ -979,6 +1062,7 @@ class RecordingChannel(RequestBody):
             schema=None
             if schema is None
             else ChannelSchema(name=schema.name, encoding=schema.encoding, data=schema.data),
+            exported=channel.message_encoding in anvil.recorder.EXPORTED_ENCODINGS,
         )
 
 
@@ -999,8 +1083,9 @@ class LoggedMessages(RequestBody):
 
 
 class LiveStatus(BaseModel):
-    """The live view to Foxglove: the port it serves on, `None` while it does not, which is while the preferences'
-    `foxglove_live` is off or the robot is down; and why its last start failed, until it is turned off or starts."""
+    """The live view to Foxglove: the port it serves on, the preferences' `foxglove_live_port`, `None` while it does
+    not, which is while the preferences' `foxglove_live` is off or the robot is down; and why its last start failed,
+    until it is turned off, moved to another port or starts."""
 
     port: int | None
     error: str | None
@@ -1088,13 +1173,56 @@ class Episode(BaseModel):
     queued: bool
 
 
-class DatasetExportStart(RequestBody):
-    """`POST /lerobot/datasets`: every episode of each of `sessions` and each of `episodes`, `<session>/<index>`, into
-    one new LeRobot dataset, its videos encoded with `codec`."""
+class EpisodePick(RequestBody):
+    """Every episode of each of `sessions` and each of `episodes`, `<session>/<index>`."""
 
     sessions: list[str] = []
     episodes: list[str] = []
+
+
+class ExportChoicesAsk(EpisodePick):
+    """`POST /lerobot/choices`: the episodes picked, and the `features` an export of them would be given, `None` for
+    the ones it has when it is given none."""
+
+    features: list[config.ExportFeature] | None = None
+
+
+class DatasetExportStart(EpisodePick):
+    """`POST /lerobot/datasets`: the episodes picked into one new LeRobot dataset named `name`, `None` for its first
+    session's name and the time, its videos encoded with `codec`, its frames those of `anchor_camera`, `None` for the
+    first camera by name, `fallback_task` the task of an episode recorded without one, `None` for `unspecified`, and
+    its columns `features`, in order, `None` for the joints and every camera the episodes recorded, the `features` of
+    `POST /lerobot/choices`."""
+
+    name: str | None = None
     codec: Annotated[anvil.recorder.VideoCodec, LAX] = anvil.recorder.VideoCodec.H264
+    anchor_camera: str | None = None
+    fallback_task: str | None = None
+    features: list[config.ExportFeature] | None = None
+
+
+class ExportChannel(BaseModel):
+    """One channel every episode picked holds, as `anvil.recorder.ExportChannel` states it: its topic, how its messages
+    are encoded, whether a program of the customer's logged it rather than the recorder writing it, each number in it
+    a feature can take, by its path, and why an export reads none of them, where it cannot, as for a channel that is
+    neither JSON nor protobuf."""
+
+    topic: str
+    message_encoding: str
+    logged: bool
+    fields: list[str]
+    refused: str | None
+
+
+class ExportChoices(BaseModel):
+    """What the episodes picked offer an export, as `anvil.recorder.ExportChoices` states it: the features an export
+    of them has when it is given none, the cameras every one of them recorded, and every other channel they all
+    hold; and why the SDK refuses an export of them with the features asked about, `None` where it does not."""
+
+    features: list[config.ExportFeature]
+    cameras: list[str]
+    channels: list[ExportChannel]
+    refused: str | None
 
 
 class Dataset(BaseModel):
@@ -1336,6 +1464,33 @@ class PageEvent(RequestBody):
     session_id: int = Field(gt=0, le=2**64 - 1)
 
 
+class PageFrame(RequestBody):
+    """One frame of a stack the page's JavaScript was thrown through: the script's URL, the function, its line."""
+
+    file: str
+    function: str
+    line: int = Field(ge=1)
+
+
+class PageException(RequestBody):
+    """An error the page's JavaScript threw: its type by name, what it says, and its stack, outermost first."""
+
+    type: str
+    value: str
+    frames: list[PageFrame]
+
+
+class PageCrash(RequestBody):
+    """`POST /telemetry/errors`: an error the page caught in its own code, as `mechanism` caught it, on the page at
+    `path` in the browser `user_agent` names; `component_stack` the components it was drawing, where React says."""
+
+    exception: PageException
+    mechanism: Literal["react", "onerror", "onunhandledrejection"]
+    path: str
+    user_agent: str
+    component_stack: str | None = None
+
+
 class NetworkInterface(BaseModel):
     """One network interface of the box: `kind` one of wifi, ethernet, can, virtual; its addresses bar link-local
     ones; the Wi-Fi network it is on, where it is one and says; whether it carries the default route."""
@@ -1436,6 +1591,7 @@ class ErrorCode(StrEnum):
     # 422
     CAN_CARD_LOST = "can_card_lost"
     DRIVER_DOESNT_FIT = "driver_doesnt_fit"
+    NO_HARDWARE = "no_hardware"
     NO_MODE = "no_mode"
     NO_SEQUENCE = "no_sequence"
     NOT_AN_EPISODE = "not_an_episode"

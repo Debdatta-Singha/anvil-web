@@ -68,6 +68,7 @@ function glance(changes: Partial<Glance>): Glance {
     hardware: { report: undefined, error: null, scanning: false, scan: async () => undefined, live: false },
     canCard: undefined,
     sim: undefined,
+    headset: null,
     mode: changes.saved ? modeOf(changes.saved) : null,
     ...changes,
   }
@@ -98,7 +99,7 @@ function judged(changes: Partial<Glance>, input: Partial<HealthInput> = {}) {
     glance: glance(changes),
     canDrops: null,
     canDropsRising: false,
-    cameraDropsRising: false,
+    camerasDropping: [],
     disconnected: false,
     lostPct: 5,
     ...input,
@@ -129,17 +130,22 @@ describe('the health categories', () => {
     // Lenient: a quarter under its rate is still not slow.
     expect(judged({ robot: up, saved, cameras: [camera(25)] })('cameras')?.tone).toBe('good')
     expect(judged({ robot: up, saved, cameras: [camera(20)] })('cameras')?.tone).toBe('warn')
-    expect(judged({ robot: up, saved, cameras: [camera(29, 4)] }, { cameraDropsRising: true })('cameras')?.tone).toBe(
-      'warn'
-    )
+    const dropping = judged(
+      { robot: up, saved, cameras: [camera(29, 4)] },
+      { camerasDropping: ['chest_cam'] }
+    )('cameras')
+    expect([dropping?.tone, dropping?.problems[0]?.text]).toEqual(['warn', 'chest_cam is dropping frames'])
     expect(judged({ robot: up, saved, cameras: [] })('cameras')?.tone).toBe('neutral')
     const stopped = judged({ robot: up, saved, cameras: [camera(0, 0, 'chest_cam: stopped delivering')] })('cameras')
-    expect([stopped?.tone, stopped?.value]).toEqual(['warn', '0/1'])
+    expect([stopped?.tone, stopped?.value]).toEqual(['bad', '0/1'])
     // The backend retries one that is out, closing and opening it: still the one problem, not one for each way.
     const waist = { ...cameraConfig, name: 'waist_cam' }
     const closed = judged({ robot: up, saved: workcell([cameraConfig, waist]), cameras: [camera(29)] })('cameras')
     expect(closed?.problems.map((problem) => problem.text)).toEqual(['waist_cam: no video'])
     expect(stopped?.problems.map((problem) => problem.key)).toEqual(['cameras:out'])
+    // One short of its rate for a whole session is said by its tile alone: no notice, no banner.
+    const slow = judged({ robot: up, saved, cameras: [camera(20)] })('cameras')
+    expect(slow?.problems.map((problem) => problem.surface)).toEqual(['card'])
     const none = judged({ robot: up, saved: workcell([cameraConfig, waist]), cameras: [] })('cameras')
     expect(none?.value).toBe('Closed')
     const bothOut = judged({ robot: up, saved: workcell([cameraConfig, waist]), cameras: [camera(0, 0, 'gone')] })(
@@ -165,15 +171,19 @@ describe('the health categories', () => {
     expect(control?.problems.map((problem) => problem.detail)).toEqual(['left gripper: J8 (slave 0x08) did not answer'])
   })
 
-  it('raise an urgent Control problem while motor protection cannot judge a motor', () => {
+  it('raise a notice while motor protection cannot judge a motor, but not for one that does not answer', () => {
     const why = 'left joint_2: its drive has not said the temperature its windings cut out at'
     const unwatched = [{ actuator: 1, arm: 'left', joint: 'joint_2', why: 'winding_cutoff_unknown' }]
     const blind = { ...up, protection: { unwatched, unwatched_why: why } } as RobotStatus
     const control = judged({ robot: blind })('control')
     expect(control?.tone).toBe('bad')
-    expect(control?.problems.map((problem) => [problem.key, problem.urgent, problem.detail])).toEqual([
-      ['control:protection-unwatched', true, why],
+    expect(control?.problems.map((problem) => [problem.key, problem.surface])).toEqual([
+      ['control:protection-unwatched', 'notice'],
     ])
+    expect(control?.problems[0]?.detail).toContain(why)
+    // Its silence is the motors' fault, which a banner says: not being watched follows from it, and is not said again.
+    const faults = [{ actuator: 1, arm: 'left', joint: 'joint_2', status: 'CommunicationLoss' }]
+    expect(judged({ robot: { ...blind, faults } })('control')?.problems).toEqual([])
   })
 
   it('warn on Control while the robot runs with joint limits off', () => {
@@ -203,10 +213,11 @@ describe('the health categories', () => {
     ])
     const category = judged({ robot: up, saved: workcell([]), state, motors, health })('motors')
     expect(category?.tone).toBe('bad')
-    expect(category?.problems.map((problem) => [problem.tone, problem.text, problem.detail])).toEqual([
-      ['bad', '2 motors: Overcurrent', 'Arm J2, Arm J3'],
-      ['bad', 'Arm J1 is hot: 95 °C', undefined],
+    expect(category?.problems.map((problem) => [problem.surface, problem.text])).toEqual([
+      ['banner', '2 motors: Overcurrent'],
+      ['notice', 'Arm J1 is hot: 95 °C'],
     ])
+    expect(category?.problems[0]?.detail).toMatch(/^Arm J2, Arm J3\. Pushing harder than it can\./)
     const allOut = new Map(motors.map((motor) => [motor.actuator, 'fault' as const]))
     const everyOne = { ...state, status_names: ['Overcurrent', 'Overcurrent', 'Overcurrent'] } as StateData
     expect(
@@ -236,7 +247,7 @@ describe('the health categories', () => {
 
 describe('the header tiles', () => {
   const tilesWith = (changes: Partial<Glance>) => {
-    const input = { glance: glance(changes), canDrops: null, canDropsRising: false, cameraDropsRising: false }
+    const input = { glance: glance(changes), canDrops: null, canDropsRising: false, camerasDropping: [] }
     const tiles = tilesOf(input.glance, categoriesOf({ ...input, disconnected: false, lostPct: 5 }))
     return (id: string) => tiles.find((tile) => tile.id === id)
   }
@@ -259,24 +270,40 @@ describe('the header tiles', () => {
     expect(tilesWith({ robot: slow })('can')).toMatchObject({ value: '300 Hz', tone: 'bad' })
   })
 
-  it('read the Quest’s batteries once the driver has them, amber when a battery check warns', () => {
-    const quest = (left_pct: number | null, outcome: 'passed' | 'warned') =>
+  it('say what is off with the Quest in a word or two, red where it is slow to mend, and its batteries otherwise', () => {
+    const quest = (left_pct: number | null, checks: [string, string, string][], connected = true) =>
       ({
         kind: 'quest',
         status: {
           batteries: { headset_pct: 81, left_pct, right_pct: 64 },
-          headset: [{ name: 'Controller batteries', stage: 'Batteries', outcome, message: '' }],
+          headset: checks.map(([name, stage, outcome]) => ({ name, stage, outcome, message: '' })),
+          connected,
           error: null,
         },
       }) as unknown as Glance['driver']
+    const tile = (driver: Glance['driver']) => tilesWith({ saved: workcell([]), driver })('quest')
     expect(tilesWith({ saved: workcell([]) })('quest')).toMatchObject({ label: 'Quest', tone: 'neutral' })
-    expect(tilesWith({ saved: workcell([]), driver: quest(null, 'passed') })('quest')).toMatchObject({
-      value: '81 – 64',
+    expect(tile(quest(null, []))).toMatchObject({ value: '81 – 64', tone: 'good' })
+    expect(tile(quest(12, [['Controller batteries', 'Batteries', 'warned']]))).toMatchObject({
+      value: 'Battery low',
+      tone: 'bad',
     })
-    expect(tilesWith({ saved: workcell([]), driver: quest(12, 'warned') })('quest')).toMatchObject({
-      value: '81 12 64',
+    expect(tile(quest(90, [['Quest awake', 'Running', 'failed']], false))).toMatchObject({
+      value: 'Asleep',
       tone: 'warn',
     })
+    // A check the page has no word for still says the headset is not ready.
+    expect(tile(quest(90, [['Something new', 'Running', 'failed']], false))).toMatchObject({ value: 'Not ready' })
+    // Before Activate attaches the driver, the headset is judged all the same.
+    const unplugged = { name: 'Quest USB connected', stage: 'Connection', outcome: 'failed', message: '' }
+    const headset = { status: { ready: false, checks: [unplugged], batteries: null }, error: null }
+    expect(tilesWith({ saved: workcell([]), headset } as unknown as Partial<Glance>)('quest')).toMatchObject({
+      value: 'Unplugged',
+      tone: 'warn',
+    })
+    // The float in teleop's place says so, rather than that the Quest is not attached.
+    const float = { kind: 'float', status: { floating: true, error: null } } as Glance['driver']
+    expect(tile(float)).toMatchObject({ value: 'Floating', tone: 'warn' })
   })
 
   it('end on the Quest, the leader arms or the remote program, whichever drives the workcell', () => {

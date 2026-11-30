@@ -177,7 +177,7 @@ def _decoded(units: list[bytes]) -> bytes:
     if decoded.returncode == NICE_NOT_FOUND:
         message = (
             "the episode is compressed, and ffmpeg is not on PATH to decode it: POST /system/setup/ffmpeg "
-            "(Settings › Compression) sets it up, as does `anvil-robotics setup-ffmpeg`"
+            "(Settings › Data) sets it up, as does `anvil-robotics setup-ffmpeg`"
         )
         raise ApiError(status_code=503, code="no_ffmpeg", message=message)
     if decoded.returncode != 0 or not decoded.stdout:

@@ -5,9 +5,9 @@ import { Link } from 'react-router'
 import { isProblem, summarize } from '@/api/findings'
 import { ErrorNote } from '@/components/ErrorNote'
 import { Button } from '@/components/ui/Button'
-import { Spinner } from '@/components/ui/Spinner'
 import { cn } from '@/lib/utils'
 
+import { CanReading } from './CanReading'
 import { armsAlive, lifeLine } from './armsAlive'
 import type { ModeChoice } from './useModeChoice'
 
@@ -33,14 +33,7 @@ export function ProofOfLife({
   if (sim) return null
   // An active robot holds its buses: the editor says so, with the way to deactivate it.
   if (!robotDown || held || !preset) return null
-  if (checking || result === undefined) {
-    return perArm ? (
-      <p className="flex items-center gap-2 text-[15px]">
-        <Spinner className="size-4" />
-        Asking every motor of each arm…
-      </p>
-    ) : null
-  }
+  if (checking || result === undefined) return perArm ? <CanReading /> : null
   if ('refused' in result) {
     return (
       <div className="flex flex-col gap-2">

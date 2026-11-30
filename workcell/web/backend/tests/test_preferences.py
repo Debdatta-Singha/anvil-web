@@ -38,9 +38,15 @@ def test_a_preferences_patch_leaves_what_it_does_not_name(client: TestClient) ->
         {"motor_protection": {"warn_torque_share": 5}},
         {"episodes_root": ""},
         {"pinned_session": "../folds"},
+        {"foxglove_live_port": 80},
     ):
         refused = client.patch("/api/v1/preferences", json=wrong)
         assert refused.status_code in {404, 422}, (wrong, refused.text)
+    refused = client.patch("/api/v1/preferences", json={"foxglove_live_port": config.PORT})
+    assert (refused.status_code, refused.json()["message"]) == (
+        422,
+        f"port {config.PORT} is where the web app itself serves; pick another for the live view",
+    )
     assert client.get("/api/v1/preferences").json() == patched.json()
 
 
@@ -55,7 +61,7 @@ def test_an_annotation_defined_twice_is_refused_and_nothing_saved(client: TestCl
 def test_the_quest_bindings_are_edited_with_no_robot_up_and_kept_by_family(client: TestClient) -> None:
     view = client.get(QUEST_CONFIG).json()
     assert (view["family"], view["attached"]) == ("openyam", False)
-    assert set(view["config"]["bindings"]) == set(view["buttons"])
+    assert set(view["config"]["bindings"]) <= set(view["buttons"])
     assert {"record_start", "record_stop", "rehome", "switch_profile"} <= set(view["actions"])
 
     patched = client.patch(QUEST_CONFIG, json={"bindings": {"right_a": "toggle_velocity", "right_b": "toggle_rigid"}})
@@ -188,19 +194,21 @@ def test_a_field_this_release_cannot_read_or_does_not_know_is_kept_through_a_sav
 
 def changed_preferences() -> config.Preferences:
     """Preferences with each thing an operator chooses chosen, every value one a default is unlikely ever to become: a
-    driver and its options, who drives and DAgger with a policy, where episodes go and the session pinned, the setup
-    guide's progress, the Quest's configuration, its axis locks and a button that stops an episode as a success among
-    it, and the keyboard's each edited, the force feedback turned on, the motor protection's levels changed, the
-    robot's start and limits, a collision rule and a keep-out box's, a slower gain slew, a tuning profile, its presets
-    each holding an arm tuned apart, an annotation, the alpha features, a glove's calibration, the 3D view's overlays,
-    coordinate frames and camera views, the cameras kept to the box, the health window, the shares of frames lost the
-    header and an episode are held to, and the sim's scene. A version 5 file holds the first of those, up to the
-    annotation, but for the arms tuned apart."""
+    driver and its options, who drives and DAgger with a policy, where episodes go, the features an export to LeRobot
+    was last given and the session pinned, the setup guide's progress, the Quest's configuration, its axis locks, an arm
+    floating once let go, and a button that stops an episode as a failure among it, and the keyboard's each edited, the
+    force feedback turned on, the motor protection's levels changed, the robot's start and limits, a collision rule and
+    a keep-out box's, a slower gain slew, a tuning profile, its presets each holding an arm tuned apart, a shipped
+    profile deleted, an annotation, the live view and its port, the alpha features, a glove's calibration, the 3D view's
+    overlays, coordinate frames and camera views, the cameras kept to the box, the health window, the shares of frames
+    lost the header and an episode are held to, and the sim's scene. A version 5 file holds the first of those, up to
+    the annotation, but for the arms tuned apart."""
     quest_config = anvil.apps.QuestConfig.shipped(family="openyam")
     quest_config.position_scale = 1.7
     quest_config.axis_lock = ["world:z", "gripper:z"]
+    quest_config.float_released = True
     quest_config.bind(button="right_a", action=anvil.apps.QuestAction.toggle_axis_lock(arms="left"))
-    quest_config.bind(button="right_b", action=anvil.apps.QuestAction.record_stop(outcome="success"))
+    quest_config.bind(button="right_b", action=anvil.apps.QuestAction.record_stop(outcome="failure"))
     keyboard_config = anvil.apps.KeyboardConfig()
     keyboard_config.speed_mps = 0.17
     shipped_quest = json.loads(anvil.apps.QuestConfig.shipped(family="openyam").to_json())
@@ -211,6 +219,17 @@ def changed_preferences() -> config.Preferences:
         drives=config.Drives.BOTH,
         dagger=True,
         episodes_root=Path("/data/anvil-episodes"),
+        lerobot_features=[
+            config.VectorFeature(
+                kind="vector",
+                key="observation.state",
+                sources=[
+                    config.JointsSource(kind="measured_joints"),
+                    config.FieldsSource(kind="fields", topic="/wrist/ft", paths=["force.x"], max_age_ns=50_000_000),
+                ],
+            ),
+            config.VideoFeature(kind="video", key="observation.images.hand", camera="wrist"),
+        ],
         pinned_session="picks",
         setup_guide=config.SetupGuide(completed=["arms", "cameras"]),
         quest_configs={
@@ -264,13 +283,15 @@ def changed_preferences() -> config.Preferences:
             ],
             next_id=4,
             active={"joint": 2},
+            shipped_deleted=[4143919538],
         ),
         annotation_presets=config.AnnotationPresets(
             presets=[config.AnnotationPreset(id=1, key="phase", value="grasp")], next_id=2
         ),
         auto_compress=True,
+        foxglove_live=True,
+        foxglove_live_port=9123,
         collision_avoidance=True,
-        lerobot_export=True,
         udcap_gloves=True,
         glove_calibrations={"left": config.GloveCalibration(flat=[0.1] * 12, bent=[0.9] * 12)},
         view_reach_envelope=True,

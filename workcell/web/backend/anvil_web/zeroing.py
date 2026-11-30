@@ -23,7 +23,7 @@ from typing import Any
 import anvil.workcell
 from anvil.hw import DamiaoBus, DamiaoMotor, NoAutoRunError, ZeroAuto, ZeroLimitSweep
 
-from . import config
+from . import config, stalls
 from .models import ApiError, ZeroingStatus
 from .robot import Robot
 
@@ -321,7 +321,8 @@ class Zeroing:
         abort, since letting go of an arm is a decision someone makes with a hand on it."""
         while self._polling.is_set():
             try:
-                self._progress = run.poll()
+                with stalls.working(on="zeroing's poll of its run"):
+                    self._progress = run.poll()
             except (RuntimeError, ValueError) as error:
                 self._error = str(error)
                 self._polling.clear()

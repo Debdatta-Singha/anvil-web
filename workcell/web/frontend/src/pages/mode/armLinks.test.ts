@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import type { Schemas } from '@/api/client'
 import type { ArmWire, WorkcellWire } from '@/api/workcell'
 
-import { armLinks, assign, assignAndInfer, confirmGuesses, placedArms, savedEdits } from './armLinks'
+import { armLinks, assign, assignAndInfer, confirmGuesses, missingMotors, placedArms, savedEdits } from './armLinks'
 
 type PlacedBy = Schemas['DetectedArm']['placed_by']
 
@@ -125,5 +125,19 @@ describe('assignAndInfer', () => {
     const edits = { a: 'can2', c: 'can0' }
     const twoSaid = assignAndInfer(armLinks('BIMANUAL', quad, found, edits), edits, ['a'], ports, 'b', 'can0')
     expect(twoSaid).toEqual({ a: 'can2', b: 'can0', c: 'can1' })
+  })
+})
+
+describe('the motors an interface is short of', () => {
+  it('counts only motors the workcell’s arm on it has, so not a gripper that is external', () => {
+    const port = {
+      identified: { candidates: [{ variant: 'openyam/v2', family: 'openyam', missing: ['J3', 'J7'] }] },
+    } as unknown as Schemas['SurveyedInterface']
+    const joints = [{ motor: 'J1' }, { motor: 'J3' }]
+    const driven = { description: { joints, gripper: { joint: { motor: 'J7' } } } } as unknown as ArmWire
+    const external = { description: { joints, gripper: { external: {} } } } as unknown as ArmWire
+    expect([missingMotors(port, driven), missingMotors(port, external), missingMotors(port, undefined)]).toEqual([
+      2, 1, 2,
+    ])
   })
 })

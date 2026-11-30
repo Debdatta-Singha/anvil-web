@@ -493,7 +493,6 @@ function BoxEditor({
                     }))
                   ),
               }}
-              operator={false}
               reach={preferences?.view_reach_envelope ?? false}
             />
           </Suspense>

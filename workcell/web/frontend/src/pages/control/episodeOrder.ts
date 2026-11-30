@@ -6,6 +6,14 @@ export type EpisodeSort = 'newest' | 'oldest' | 'longest' | 'shortest' | 'outcom
 /** Which outcome the Data tab shows, or every one. */
 export type OutcomeFilter = Schemas['Outcome'] | 'all'
 
+/** Each outcome filter, as a `Select` offers it. */
+export const OUTCOME_FILTERS: { value: OutcomeFilter; label: string }[] = [
+  { value: 'all', label: 'All' },
+  { value: 'success', label: 'Success' },
+  { value: 'failure', label: 'Failure' },
+  { value: 'unlabeled', label: 'Unlabeled' },
+]
+
 // Successes first, then failures, then what nobody judged; an episode never stopped has no outcome and comes last.
 const OUTCOME_RANK: Record<Schemas['Outcome'], number> = { success: 0, failure: 1, unlabeled: 2 }
 

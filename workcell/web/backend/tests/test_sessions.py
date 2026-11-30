@@ -1,6 +1,7 @@
-"""The sessions under the episodes root over HTTP: made, listed with their counts, pinned, their last episode
-discarded, renamed and deleted with their episodes, and an episode's compression held to one at a time and stopped for
-its deletion. None needs the robot; an episode here is a file where the recorder would write one."""
+"""The sessions under the episodes root over HTTP: made, listed with their counts, pinned, their last episode discarded,
+renamed and deleted with their episodes, and an episode's compression held to one at a time and stopped for its
+deletion, and episodes moved between sessions. None needs the robot; an episode here is a file where the recorder would
+write one."""
 
 import io
 import tarfile
@@ -125,6 +126,26 @@ def test_sessions_and_episodes_picked_download_as_one_tar_laid_out_as_the_root(c
 
     nothing = client.get("/api/v1/episodes/archive")
     assert (nothing.status_code, nothing.json()["code"]) == (422, "nothing_picked"), nothing.text
+
+
+def test_episodes_moved_into_a_session_made_for_them_take_its_next_indices_with_their_layouts(
+    client: TestClient,
+) -> None:
+    for name in ("folds", "keepers"):
+        client.post(SESSIONS, json={"name": name, "pin": False})
+    for index in (1, 2, 3):
+        _episode(session="folds", index=index)
+    _episode(session="keepers", index=1)
+
+    moved = client.post("/api/v1/episodes/move", json={"episodes": ["folds/1", "folds/3"], "session": "keepers"})
+    assert moved.json()["episodes"] == 3, moved.text
+    root = config.load_preferences().episodes_root
+    assert sorted(path.name for path in (root / "keepers").glob("000*")) == [
+        f"{index:04d}{suffix}" for index in (1, 2, 3) for suffix in (".foxglove-layout.json", ".mcap")
+    ]
+    assert [path.name for path in (root / "folds").glob("*.mcap")] == ["0002.mcap"]
+    made = client.post("/api/v1/episodes/move", json={"episodes": ["folds/2"], "session": "new picks"})
+    assert (made.json()["name"], made.json()["episodes"]) == ("new picks", 1), made.text
 
 
 def test_a_session_that_is_not_there_is_refused_naming_those_that_are(client: TestClient) -> None:

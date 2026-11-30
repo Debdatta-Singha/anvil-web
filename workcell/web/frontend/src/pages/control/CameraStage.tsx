@@ -1,4 +1,4 @@
-import { Camera, LayoutGrid, LayoutTemplate, OctagonPause, TriangleAlert } from 'lucide-react'
+import { Camera, LayoutGrid, LayoutTemplate, OctagonPause } from 'lucide-react'
 import { useMemo, useState, type ReactNode } from 'react'
 
 import type { Schemas } from '@/api/client'
@@ -6,6 +6,7 @@ import { gapLabel, holdOf, pairLabel } from '@/api/collisions'
 import type { CameraConfig, WorkcellWire } from '@/api/workcell'
 import { CameraView } from '@/components/CameraView'
 import { FullscreenToggle } from '@/components/Fullscreen'
+import { useHealth } from '@/health/context'
 import { cn } from '@/lib/utils'
 
 import { camerasOf, type Glance } from './glance'
@@ -20,6 +21,9 @@ type Ring = 'holding' | 'warning' | null
 const BIG_RATE_HZ = 30
 const GRID_RATE_HZ = 15
 const TINY_RATE_HZ = 5
+// A soft amber outline around the feed of a camera short of its rate or dropping frames, so a glance says which one;
+// the Cameras tile says the rest.
+const SHORT_RING = 'pointer-events-none absolute z-10 ring-3 ring-warn/60 ring-inset'
 // The view this browser last chose, kept for the next visit.
 const MODE_KEY = 'anvil.cameras.mode'
 
@@ -62,11 +66,15 @@ export function CameraStage({
   const cameras = useMemo(() => staged(glance.saved, glance.cameras), [glance.saved, glance.cameras])
   const [mode, setMode] = useState(readMode)
   const [focus, setFocus] = useState<string | null>(null)
+  const { camerasDropping } = useHealth()
+  // One with no video at all is out, not short: the Cameras tile says that, in red.
+  const short = cameras
+    .filter((camera) => camera.error === null)
+    .filter((camera) => camerasOf([camera])?.slow === true || camerasDropping.includes(camera.name))
+    .map((camera) => camera.name)
 
   const isRecording = recording?.recording === true
   const elapsed = isRecording ? (recording.elapsed_s ?? 0) : 0
-  const health = camerasOf(cameras)
-  const slow = health !== null && health.slow ? health.worst : null
   const collisions = glance.robot?.collisions ?? []
   const hold = holdOf(collisions)
   const ring: Ring = hold !== null ? 'holding' : collisions.length > 0 ? 'warning' : null
@@ -85,18 +93,27 @@ export function CameraStage({
           </span>
         </div>
       ) : mode === 'grid' && cameras.length > 1 ? (
-        <Grid cameras={cameras} />
+        <Grid cameras={cameras} short={short} />
       ) : (
-        <Focus cameras={cameras} focus={focus} onFocus={setFocus} />
+        <Focus
+          cameras={cameras}
+          short={short}
+          focus={focus}
+          onFocus={setFocus}
+          // Inside the recording's outline, and round as the stage is while it is not the whole screen.
+          edge={cn(
+            isRecording ? 'inset-[5px]' : 'inset-0',
+            !fullscreen && (isRecording ? 'rounded-[15px]' : 'rounded-lg')
+          )}
+        />
       )}
-      <HoldRing ring={ring} fullscreen={fullscreen} inside={isRecording || slow !== null} />
-      {(isRecording || slow) && (
+      <HoldRing ring={ring} fullscreen={fullscreen} inside={isRecording} />
+      {isRecording && (
         <span
           aria-hidden
           className={cn(
-            'pointer-events-none absolute inset-0 z-20 ring-5 ring-inset',
-            !fullscreen && 'rounded-lg',
-            slow ? 'ring-bad' : 'ring-accent'
+            'pointer-events-none absolute inset-0 z-20 ring-5 ring-accent ring-inset',
+            !fullscreen && 'rounded-lg'
           )}
         />
       )}
@@ -145,12 +162,6 @@ export function CameraStage({
           >
             <OctagonPause className="size-4" />
             Collision hold · {pairLabel(hold)} · {gapLabel(hold.distance_m)}
-          </div>
-        )}
-        {slow && (
-          <div className="flex items-center gap-2 rounded-sm bg-bad px-3 py-1.5 text-sm font-semibold text-white">
-            <TriangleAlert className="size-4" />
-            {slow.name} dropping frames · {Math.round(slow.achieved_fps ?? 0)} of {slow.fps} fps
           </div>
         )}
       </div>
@@ -230,15 +241,20 @@ function HoldRing({ ring, fullscreen, inside }: { ring: Ring; fullscreen: boolea
   )
 }
 
-/** One camera big, the rest as thumbnails over its corner, one tapped swapping in. */
+/** One camera big, the rest as thumbnails over its corner, one tapped swapping in; each in `short` outlined, the big
+ * one along the stage's `edge`. */
 function Focus({
   cameras,
+  short,
   focus,
   onFocus,
+  edge,
 }: {
   cameras: CameraStatus[]
+  short: string[]
   focus: string | null
   onFocus: (name: string) => void
+  edge: string
 }) {
   const big =
     cameras.find((camera) => camera.name === focus) ?? cameras.find((camera) => camera.role === 'scene') ?? cameras[0]!
@@ -246,6 +262,7 @@ function Focus({
   return (
     <>
       <CameraView key={big.name} camera={big.name} rate={Math.min(big.fps, BIG_RATE_HZ)} className="size-full" />
+      {short.includes(big.name) && <span aria-hidden data-testid="camera-short" className={cn(SHORT_RING, edge)} />}
       {small.length > 0 && (
         <div className="absolute right-3 bottom-3 flex gap-2.5">
           {small.map((camera) => (
@@ -257,6 +274,9 @@ function Focus({
               onClick={() => onFocus(camera.name)}
             >
               <CameraView camera={camera.name} rate={TINY_RATE_HZ} className="size-full rounded-none" />
+              {short.includes(camera.name) && (
+                <span aria-hidden data-testid="camera-short" className={cn(SHORT_RING, 'inset-0 rounded-md')} />
+              )}
             </button>
           ))}
         </div>
@@ -266,7 +286,7 @@ function Focus({
 }
 
 /** Every camera the same size: two side by side, up to four two by two, more in as square a grid as fits them. */
-function Grid({ cameras }: { cameras: CameraStatus[] }) {
+function Grid({ cameras, short }: { cameras: CameraStatus[]; short: string[] }) {
   const cols = cameras.length <= 4 ? 2 : Math.ceil(Math.sqrt(cameras.length))
   return (
     <div
@@ -280,6 +300,9 @@ function Grid({ cameras }: { cameras: CameraStatus[] }) {
             rate={Math.min(camera.fps, GRID_RATE_HZ)}
             className="size-full min-h-0 rounded-none"
           />
+          {short.includes(camera.name) && (
+            <span aria-hidden data-testid="camera-short" className={cn(SHORT_RING, 'inset-0')} />
+          )}
         </div>
       ))}
     </div>

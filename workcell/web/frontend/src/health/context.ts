@@ -11,6 +11,8 @@ interface Health {
   categories: Category[]
   /** Frames the arms' CAN links dropped since the robot came up; `null` without kernel counters. */
   canDrops: number | null
+  /** The cameras dropping frames now, by name. */
+  camerasDropping: string[]
   /** The saved workcell's URDF joints and the motors they follow; `undefined` while they load. */
   joints: UrdfJoint[] | undefined
   /** The saved workcell's URDF, read again with its joints so a drawing never outlives the workcell it drew. */

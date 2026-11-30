@@ -76,7 +76,7 @@ export type Drives = Schemas['Drives']
 export const POLICY = {
   id: 'policy',
   label: 'Deploy a policy',
-  description: 'Your program drives the arms, from the robot’s computer or another',
+  description: 'Your model, or an LLM agent, drives the arms, from the robot’s computer or another',
 } as const
 
 /** Each teleop control as Change mode offers it. */

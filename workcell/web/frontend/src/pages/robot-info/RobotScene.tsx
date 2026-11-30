@@ -1,4 +1,3 @@
-import { LocateFixed } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 
 import { cameraStream, type Frame } from '@/api/cameras'
@@ -6,15 +5,12 @@ import { call, client } from '@/api/client'
 import type { NearCollision } from '@/api/collisions'
 import type { Health, UrdfJoint } from '@/api/motors'
 import type { MountChange, PlacedMount } from '@/api/placement'
-import { useTopic, type StateData } from '@/api/stream'
-import { driverStatusOf } from '@/api/teleop'
+import type { StateData } from '@/api/stream'
 import { Loading } from '@/components/Loading'
-import { Button } from '@/components/ui/Button'
 
 import type { FrustumCamera } from './cameraFrustums'
 import type { Tone } from './clearance'
 import type { DrawnBox, EditMode, KeepOutBox } from './keepOutScene'
-import { wornHead } from './operator'
 import { PlacementScene, type PlaceMode } from './placementScene'
 import type { ReachEnvelope } from './reachCloud'
 import type { ArmLabel, SceneView } from './scene'
@@ -31,10 +27,6 @@ export interface Overlays {
   gripperTrails: boolean
 }
 
-// How often the operator is redrawn: the headset sends at its display rate, far more than a figure needs.
-const OPERATOR_RATE_HZ = 30
-// How long the operator has, once Reset is pressed on the screen, to turn and face the way the robot does, seconds.
-const RESET_COUNTDOWN_S = 3
 // How often a camera's image on its frustum is refreshed: enough to see it live, a fraction of what the camera sends.
 const FRUSTUM_IMAGE_RATE_HZ = 5
 // A frustum's image is decoded no wider than this, pixels: it is drawn a few centimeters across.
@@ -48,7 +40,7 @@ const FRUSTUM_IMAGE_WIDTH_PX = 320
  * Each of `collisions` lights the links it names, with a line across its gap. The workcell's keep-out boxes stand
  * around it, each in its color and tone; with `editing`, a tap on one selects it,
  * and its handles drag it as `mode` says. With `placing`, each unit stands at its mount and the selected one's handles
- * slide or turn it. With `operator`, the Quest's operator stands across from it; with `reach`,
+ * slide or turn it. With `reach`,
  * where each follower's gripper can reach, fetched once per URDF. Each of `cameras` draws its field of view on its
  * link, its live image on the far plane, or why there is none. The meshes are fetched once per mount and revalidated
  * by the browser.
@@ -66,7 +58,6 @@ export default function RobotScene({
   keepOut,
   editing,
   placing,
-  operator,
   reach,
   cameras,
   collisions,
@@ -95,7 +86,6 @@ export default function RobotScene({
     onPlace: (mount: MountChange) => void
     onPick: (prefix: string | null) => void
   }
-  operator: boolean
   reach: boolean
   cameras: FrustumCamera[]
   collisions?: NearCollision[]
@@ -242,7 +232,6 @@ export default function RobotScene({
 
   return (
     <div ref={container} className="relative size-full overflow-hidden">
-      {operator && !loading && <OperatorFeed scene={scene} />}
       {!loading &&
         cameras.map((camera) => (
           <CameraFeed key={camera.name} scene={scene} camera={camera.name} onUnseen={onUnseen} />
@@ -258,45 +247,6 @@ export default function RobotScene({
       )}
       {loading && <Loading label="Loading the robot's meshes…" className="pointer-events-none absolute inset-0" />}
     </div>
-  )
-}
-
-/**
- * The Quest driver's newest reading of the operator, handed to the scene as it comes; the figure goes with this. While
- * it is drawn, Reset counts down long enough to turn from the screen to face the way the robot does, then stands the
- * figure beside the robot again from where the operator is then.
- */
-function OperatorFeed({ scene }: { scene: RefObject<PlacementScene | null> }) {
-  const driver = driverStatusOf(useTopic('driver', OPERATOR_RATE_HZ)?.data)
-  const operator = driver?.kind === 'quest' ? driver.status.operator : null
-  const [countdown, setCountdown] = useState<number | null>(null)
-  useEffect(() => {
-    scene.current?.showOperator(operator)
-  }, [scene, operator])
-  useEffect(() => () => scene.current?.showOperator(null), [scene])
-  useEffect(() => {
-    if (countdown === null) return
-    const tick = setTimeout(() => {
-      if (countdown > 1) setCountdown(countdown - 1)
-      else {
-        scene.current?.recenterOperator()
-        setCountdown(null)
-      }
-    }, 1000)
-    return () => clearTimeout(tick)
-  }, [scene, countdown])
-  if (wornHead(operator) === null) return null
-  return (
-    <Button
-      size="sm"
-      className="absolute bottom-2.5 left-26 z-10 bg-card/85"
-      disabled={countdown !== null}
-      onClick={() => setCountdown(RESET_COUNTDOWN_S)}
-      title="Stands the operator beside the robot again: press, then face the way the robot faces before the count ends"
-    >
-      <LocateFixed className="size-4" />
-      {countdown === null ? 'Reset operator' : `Face the robot's way… ${countdown}`}
-    </Button>
   )
 }
 

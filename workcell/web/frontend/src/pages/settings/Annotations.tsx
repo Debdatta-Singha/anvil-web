@@ -5,7 +5,7 @@ import { Link } from 'react-router'
 import { call, client, type Schemas } from '@/api/client'
 import { ErrorNote } from '@/components/ErrorNote'
 import { Button } from '@/components/ui/Button'
-import { Card, CardLabel } from '@/components/ui/Card'
+import { Card } from '@/components/ui/Card'
 import { useAction } from '@/lib/useAction'
 import { cn } from '@/lib/utils'
 import { useLoaded } from '@/pages/robot-info/data'
@@ -48,7 +48,6 @@ export function Annotations() {
 
   return (
     <Card className="gap-3">
-      <CardLabel>Annotations</CardLabel>
       <p className="max-w-150 text-sm leading-5 text-muted">
         Labels to pin to a moment of an episode as it records, such as contact: cup, or slipped with no value.
       </p>

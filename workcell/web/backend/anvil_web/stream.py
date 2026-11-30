@@ -25,6 +25,7 @@ import anvil.control
 from fastapi import WebSocket
 from fastapi.encoders import jsonable_encoder
 
+from . import stalls
 from .models import Event, StreamTopic
 
 # The topics a client asks a rate of, and the one it switches on or off.
@@ -280,7 +281,8 @@ class Hub:
         said: str | None = None
         while not self._stopped.is_set():
             try:
-                self._pass(sample=sample)
+                with stalls.working(on="a stream pass"):
+                    self._pass(sample=sample)
                 said = None
             except Exception as error:
                 # The next pass retries; a stopped stream would hide the robot from every page.

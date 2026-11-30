@@ -3,7 +3,7 @@ import { useEffect, useSyncExternalStore } from 'react'
 import { call, client } from './client'
 
 /** An experimental feature, by the preference that shows it. */
-export type ExperimentalFeature = 'operator_avatar' | 'collision_avoidance' | 'lerobot_export' | 'udcap_gloves'
+export type ExperimentalFeature = 'collision_avoidance' | 'udcap_gloves'
 
 /** Whether each experimental feature shows, each switched on its own. */
 export type ExperimentalPreferences = Record<ExperimentalFeature, boolean>
@@ -11,9 +11,7 @@ export type ExperimentalPreferences = Record<ExperimentalFeature, boolean>
 // Read once for the whole page, since every episode row asks, and changed only from its setting. Every experimental one
 // is off until it has been read.
 let experimental: ExperimentalPreferences = {
-  operator_avatar: false,
   collision_avoidance: false,
-  lerobot_export: false,
   udcap_gloves: false,
 }
 let read: Promise<void> | undefined
@@ -21,9 +19,7 @@ const listeners = new Set<() => void>()
 
 function publish(next: ExperimentalPreferences): void {
   experimental = {
-    operator_avatar: next.operator_avatar,
     collision_avoidance: next.collision_avoidance,
-    lerobot_export: next.lerobot_export,
     udcap_gloves: next.udcap_gloves,
   }
   for (const listener of listeners) listener()

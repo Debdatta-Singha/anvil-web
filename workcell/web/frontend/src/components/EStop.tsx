@@ -36,6 +36,7 @@ export function EStop({ className }: { className?: string }) {
         key: `estop:${frozen ? 'release' : 'stop'}:${said}`,
         tone: 'bad',
         text: `${frozen ? 'Release' : 'The e-stop'} did not go through: ${said}`,
+        surface: 'notice',
       })
     } finally {
       setPending(false)

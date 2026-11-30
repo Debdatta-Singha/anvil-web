@@ -1,6 +1,6 @@
 """Tuning profiles and the arm and gripper presets they are made of, over HTTP, in the sim: the presets saved from what
-a controller runs, combined into profiles, switched to by a click and by a headset button, kept for the next robot up,
-and judged against the robot's arms."""
+a controller runs or from a tuning given, combined into profiles, switched to by a click and by a headset button, kept
+for the next robot up, and judged against the robot's arms; and the profiles every robot ships with."""
 
 import copy
 import time
@@ -48,6 +48,15 @@ def _soft_profile(client: TestClient) -> tuple[dict, dict, dict]:
     return made.json(), arm_preset, gripper_preset
 
 
+def _own(client: TestClient) -> dict:
+    """Every profile and preset but the ones every robot ships with."""
+    listed = client.get(PROFILES).json()
+    return {
+        kind: [one for one in listed[kind] if not one["shipped"]]
+        for kind in ("profiles", "arm_presets", "gripper_presets")
+    }
+
+
 def _wait_for_event(client: TestClient, text: str) -> None:
     deadline_s = time.monotonic() + HOMING_TIMEOUT_S
     while not any(text in event["message"] for event in client.get("/api/v1/events").json()):
@@ -89,7 +98,7 @@ def test_a_profile_is_made_of_presets_switched_to_and_kept_for_the_next_robot_up
         True,
     )
     assert gripper_preset["assist"] == soft["tuning"][0]["gripper"]["assist"]
-    listed = client.get(PROFILES).json()
+    listed = _own(client=client)
     assert (listed["arm_presets"][0]["profiles"], listed["gripper_presets"][0]["profiles"]) == (
         [profile["id"]],
         [profile["id"]],
@@ -99,7 +108,7 @@ def test_a_profile_is_made_of_presets_switched_to_and_kept_for_the_next_robot_up
     assert refused.status_code == 422, refused.text
     assert "soft is taken" in refused.json()["message"]
 
-    # A retune by hand leaves the controller on no profile; a switch brings the profile's gains back.
+    # A reset leaves the controller on no profile; a switch brings the profile's gains back.
     assert client.post(f"{SETTINGS}/reset").json() == at_up
     applied = client.post(f"{PROFILES}/{profile['id']}/apply")
     assert applied.status_code == 200, applied.text
@@ -109,9 +118,9 @@ def test_a_profile_is_made_of_presets_switched_to_and_kept_for_the_next_robot_up
     # The next robot up starts the controller on the profile; a reset goes back to the workcell's own tuning.
     _restart(client=client)
     assert client.get(SETTINGS).json() == soft
-    assert client.get(PROFILES).json()["profiles"][0]["active"] is True
+    assert _own(client=client)["profiles"][0]["active"] is True
     assert client.post(f"{SETTINGS}/reset").json() == at_up
-    assert client.get(PROFILES).json()["profiles"][0]["active"] is False
+    assert _own(client=client)["profiles"][0]["active"] is False
 
     # Switched to with the robot down, the profile is kept for the next robot up to start on.
     assert client.request("DELETE", ROBOT, json={"dehome": False}).status_code == 202
@@ -126,10 +135,10 @@ def test_a_profile_is_made_of_presets_switched_to_and_kept_for_the_next_robot_up
     assert refused.status_code == 422, refused.text
     assert "in the soft profile" in refused.json()["message"]
     assert client.delete(f"{PROFILES}/{profile['id']}").status_code == 204
-    kept = client.get(PROFILES).json()
+    kept = _own(client=client)
     assert (kept["profiles"], len(kept["arm_presets"]), len(kept["gripper_presets"])) == ([], 1, 1)
     assert client.delete(f"{ARM_PRESETS}/{arm_preset['id']}").status_code == 204
-    assert client.get(PROFILES).json()["arm_presets"] == []
+    assert _own(client=client)["arm_presets"] == []
     assert client.post(f"{PROFILES}/{profile['id']}/apply").json()["code"] == "not_found"
 
 
@@ -141,11 +150,11 @@ def test_a_profile_is_judged_against_the_robots_arms(client: TestClient) -> None
     wait_for_phase(client=client, phase="down")
 
     anvil.workcell.WorkcellConfig.presets()["OPENARM_V2_BIMANUAL"].save(path=config.WORKCELL_PATH)
-    [judged] = client.get(PROFILES).json()["profiles"]
+    [judged] = _own(client=client)["profiles"]
     assert "follower openarm/v2" in judged["unfit"], judged
     assert client.post(ROBOT).status_code == 200
     _wait_for_event(client=client, text="its soft profile no longer fits")
-    assert client.get(PROFILES).json()["profiles"][0]["active"] is False, "forgotten, so it is not applied again"
+    assert _own(client=client)["profiles"][0]["active"] is False, "forgotten, so it is not applied again"
     refused = client.post(f"{PROFILES}/{profile['id']}/apply")
     assert refused.status_code == 422, refused.text
     assert refused.json()["code"] == "profile_doesnt_fit"
@@ -173,6 +182,95 @@ def test_a_profile_is_judged_against_the_robots_arms(client: TestClient) -> None
     assert (refused.status_code, refused.json()["code"]) == (422, "profile_doesnt_fit"), refused.text
     [kept] = [one for one in client.get(PROFILES).json()["profiles"] if one["id"] == lopsided_profile["id"]]
     assert (kept["arm_preset"], kept["active"]) == (lopsided["id"], True)
+
+
+def _shipped(client: TestClient, controller: str) -> dict[str, dict]:
+    """The profiles every robot ships with for `controller`, by name."""
+    profiles = client.get(PROFILES).json()["profiles"]
+    return {one["name"]: one for one in profiles if one["shipped"] and one["controller"] == controller}
+
+
+def test_every_robot_ships_three_profiles_that_change_and_go_like_any_other(client: TestClient) -> None:
+    assert client.post(ROBOT).status_code == 200
+    at_up = client.get(SETTINGS).json()
+    shipped = _shipped(client=client, controller="joint")
+    assert list(shipped) == ["Low", "Medium", "High"]
+    assert all(one["unfit"] is None and one["gripper_preset"] is not None for one in shipped.values())
+
+    # Medium is the shipped tuning as it is, Low the same arms softer with a gentler grip.
+    assert client.post(f"{PROFILES}/{shipped['Medium']['id']}/apply").status_code == 200
+    assert client.get(SETTINGS).json() == at_up
+    assert client.post(f"{PROFILES}/{shipped['Low']['id']}/apply").status_code == 200
+    low = client.get(SETTINGS).json()
+    kp, squeeze = (
+        at_up["tuning"][0]["joints"][0]["kp"],
+        at_up["tuning"][0]["gripper"]["assist"]["max_torque_nm"],
+    )
+    assert low["tuning"][0]["joints"][0]["kp"] == float(f"{kp * 0.5:.3g}")
+    assert low["tuning"][0]["joints"][0]["kd"] == at_up["tuning"][0]["joints"][0]["kd"]
+    assert low["tuning"][0]["gripper"]["assist"]["max_torque_nm"] == float(f"{squeeze * 0.5:.3g}")
+    listed = client.get(PROFILES).json()
+    [low_arms] = [one for one in listed["arm_presets"] if one["id"] == shipped["Low"]["arm_preset"]]
+    assert low_arms["on_arms"][0]["joints"][0]["kp"] == low["tuning"][0]["joints"][0]["kp"]
+    [low_grip] = [one for one in listed["gripper_presets"] if one["id"] == shipped["Low"]["gripper_preset"]]
+    assert low_grip["on_arms"][0]["assist"] == low["tuning"][0]["gripper"]["assist"]
+
+    # A retune by hand is a change to the profile nothing keeps: the controller stays on it.
+    tweaked = copy.deepcopy(low)
+    tweaked["tuning"][0]["joints"][0]["kp"] = kp
+    assert client.patch(SETTINGS, json=tweaked).status_code == 200
+    assert _shipped(client=client, controller="joint")["Low"]["active"] is True
+
+    # Nothing of a shipped profile is saved until someone changes it, and then only what they changed.
+    assert config.load_preferences().tuning.profiles == []
+    assert client.patch(f"{PROFILES}/{shipped['Low']['id']}", json={"name": "Soft"}).status_code == 200
+    assert client.delete(f"{PROFILES}/{shipped['High']['id']}").status_code == 204
+    assert list(_shipped(client=client, controller="joint")) == ["Soft", "Medium"]
+    saved = config.load_preferences().tuning
+    assert [(one.id, one.name) for one in saved.profiles] == [(shipped["Low"]["id"], "Soft")]
+    assert (saved.arm_presets, saved.shipped_deleted) == ([], [shipped["High"]["id"]])
+
+    assert client.post("/api/v1/tuning/shipped/restore").status_code == 200
+    assert list(_shipped(client=client, controller="joint")) == ["Low", "Medium", "High"]
+    assert (config.load_preferences().tuning.profiles, config.load_preferences().tuning.shipped_deleted) == ([], [])
+
+
+def test_a_preset_takes_a_tuning_given_and_calibration_is_saved_apart(client: TestClient) -> None:
+    assert client.post(ROBOT).status_code == 200
+    at_up = client.get(SETTINGS).json()
+    retuned = copy.deepcopy(at_up)
+    retuned["tuning"][0]["joints"][0]["kp"] = at_up["tuning"][0]["joints"][0]["kp"] / 2
+    retuned["tuning"][0]["joints"][0]["gravity"]["scale"] = 0.9
+    assert client.patch(SETTINGS, json=retuned).status_code == 200
+
+    # The gravity correction is the robot's own, and goes into the workcell without the gains beside it.
+    before = client.get("/api/v1/workcell").json()["robot"]["arms"][0]["description"]
+    assert client.get(f"{SETTINGS}/calibration").json() == {"saved": False}
+    assert client.post(f"{SETTINGS}/save-calibration").status_code == 200
+    assert client.get(f"{SETTINGS}/calibration").json() == {"saved": True}
+    after = client.get("/api/v1/workcell").json()["robot"]["arms"][0]["description"]
+    assert after["joints"][0]["gravity"]["scale"] == 0.9
+    assert after["tuning"]["joint"] == before["tuning"]["joint"]
+
+    # With the robot down there is nothing running to save, and a preset holds the tuning it is given.
+    assert client.request("DELETE", ROBOT, json={"dehome": False}).status_code == 202
+    wait_for_phase(client=client, phase="down")
+    assert client.post(ARM_PRESETS, json={"name": "none", "controller": "joint"}).status_code == 409
+    arm = retuned["tuning"][0]
+    given = {
+        "joints": [{"kp": joint["kp"], "kd": joint["kd"]} for joint in arm["joints"]],
+        "speed": arm["speed"],
+        "gripper": {field: arm["gripper"][field] for field in ("kp", "kd", "assist")},
+    }
+    made = client.post(ARM_PRESETS, json={"name": "given", "controller": "joint", "tuning": [given]})
+    assert made.status_code == 200, made.text
+    assert made.json()["on_arms"][0]["joints"][0]["kp"] == arm["joints"][0]["kp"]
+    given["gripper"]["assist"]["max_torque_nm"] = 0.25
+    changed = client.post(PRESETS, json={"name": "given", "controller": "joint", "tuning": [given]})
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["on_arms"][0]["assist"]["max_torque_nm"] == 0.25
+    refused = client.post(ARM_PRESETS, json={"name": "short", "controller": "joint", "tuning": []})
+    assert (refused.status_code, "one per arm" in refused.json()["message"]) == (422, True)
 
 
 def test_a_headset_button_switches_profiles_on_the_requests_path(client: TestClient) -> None:

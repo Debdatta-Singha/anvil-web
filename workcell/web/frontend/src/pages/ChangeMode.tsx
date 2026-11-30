@@ -3,6 +3,7 @@ import type { Mode, WorkcellWire } from '@/api/workcell'
 import { Button } from '@/components/ui/Button'
 import { DialogClose, DialogContent } from '@/components/ui/Dialog'
 
+import { CanReading } from './mode/CanReading'
 import { RobotEditor, SaveButton } from './mode/RobotEditor'
 
 /** Robot & control: the robot editor as a dialog over the command center, its save kept in sight as the rest scrolls. */
@@ -25,6 +26,7 @@ export function ChangeMode({
             {lead && <p className="text-sm text-muted">{lead}</p>}
             {body}
             <div className="sticky -bottom-6 -mx-6 -mb-6 flex items-center justify-end gap-2.5 border-t border-line bg-card px-5 py-4">
+              {save.reading && <CanReading className="mr-auto" />}
               <DialogClose asChild>
                 <Button variant="quiet" size="md">
                   Cancel

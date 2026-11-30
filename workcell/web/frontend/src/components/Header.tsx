@@ -1,49 +1,43 @@
-import { ArrowLeft, TriangleAlert, Wifi, WifiOff } from 'lucide-react'
+import { ArrowLeft, TriangleAlert } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
 import { call, client } from '@/api/client'
-import { faultOf, useEventLog, useRobot } from '@/api/robot'
-import { useConnected } from '@/api/stream'
 import { BoxAddress } from '@/components/BoxAddress'
 import { BarLine } from '@/components/GlobalControls'
 import { RecordingBadge } from '@/components/RecordingBadge'
 import { RobotButtons } from '@/components/RobotRun'
-import { jointLabel } from '@/pages/control/glance'
-
-const chip = 'flex h-9 items-center gap-2 rounded-sm bg-surface px-3 text-sm font-medium whitespace-nowrap'
+import { raisedOn } from '@/health/categories'
+import { useHealth } from '@/health/context'
 
 /**
- * The one fault indicator, on every page: red while the robot has stopped on a fault or a drive reports one, linking
- * to Robot's errors, where it is explained.
+ * What stopped the robot or leaves it undrivable, on the pages that have neither the command center's banner nor its
+ * tiles: the worst of it in a chip, opening the details that explain it; nothing while all is well.
  */
-export function FaultIndicator() {
-  const robot = useRobot()
-  const fault = faultOf(robot)
-  const drives = robot?.faults ?? []
-  const lastFault = useEventLog().find((event) => event.kind === 'fault')
-  if (fault === null && drives.length === 0) return null
-  const title =
-    fault !== null
-      ? (lastFault?.message ?? fault)
-      : drives.map((joint) => `${joint.arm} ${jointLabel(joint.joint)}: ${joint.status}`).join('\n')
+export function ProblemChip() {
+  const { categories, open } = useHealth()
+  const raised = raisedOn(categories, 'banner')
+  const worst = raised[0]
+  if (worst === undefined) return null
   return (
-    <Link
-      to="/info?view=errors"
-      title={title}
+    <button
+      type="button"
+      onClick={() => open(worst.category)}
+      title={raised.map(({ problem }) => problem.text).join('\n')}
       data-testid="fault"
-      className="flex h-9 shrink-0 items-center gap-2 rounded-sm bg-bad px-3 text-sm font-semibold whitespace-nowrap text-white hover:bg-bad-ink hover:text-white"
+      className="flex h-9 max-w-56 shrink-0 cursor-pointer items-center gap-2 rounded-sm bg-bad px-3 text-sm font-semibold text-white hover:bg-bad-ink"
     >
-      <TriangleAlert className="size-4" />
-      {fault !== null ? 'Fault' : `${drives.length} drive ${drives.length === 1 ? 'fault' : 'faults'}`}
-    </Link>
+      <TriangleAlert className="size-4 shrink-0" />
+      {/* Its words only where the bar has room for them beside the robot's buttons: on the box's screen, the icon. */}
+      <span className="truncate max-xl:sr-only">{worst.problem.text}</span>
+    </button>
   )
 }
 
 // What is running on the machine, asked once per page load: it changes only with an update, which restarts the backend.
 let versionOnce: Promise<string> | null = null
 
-/** The release running on the machine, beside the fault indicator, so a report of a fault says what it was on. */
+/** The release running on the machine, in every bar, so a report of a fault says what it was on. */
 export function Version() {
   const [version, setVersion] = useState<string | null>(null)
   useEffect(() => {
@@ -56,19 +50,6 @@ export function Version() {
   return (
     <span className="font-mono text-[11px] leading-4 text-muted" title="The anvil release on the robot’s computer">
       v{version}
-    </span>
-  )
-}
-
-/** Whether the page reaches the machine, as an icon: the bar keeps its room for the robot's buttons. */
-function ConnectionChip() {
-  const connected = useConnected()
-  return (
-    <span
-      className={chip}
-      title={connected ? 'Connected to the robot’s computer' : 'Reconnecting to the robot’s computer…'}
-    >
-      {connected ? <Wifi className="size-4" /> : <WifiOff className="size-4 text-bad" />}
     </span>
   )
 }
@@ -97,9 +78,8 @@ export function Header({ title, children }: { title: string; children?: ReactNod
         </div>
         <BoxAddress />
         <Version />
-        <FaultIndicator />
+        <ProblemChip />
         <RecordingBadge />
-        <ConnectionChip />
         <RobotButtons compact />
       </BarLine>
     </header>

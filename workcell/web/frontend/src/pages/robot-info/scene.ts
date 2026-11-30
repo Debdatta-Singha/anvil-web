@@ -5,12 +5,10 @@ import URDFLoader, { type URDFJoint, type URDFRobot } from 'urdf-loader'
 
 import { gapLabel, type NearCollision } from '@/api/collisions'
 import type { Health, UrdfJoint } from '@/api/motors'
-import type { QuestOperator } from '@/api/teleop'
 
 import { CameraFrustums, type FrustumCamera } from './cameraFrustums'
 import { firstJointsOf, framedNames, Frames, linkTreeOf, NO_FRAMES, type LinkTree, type ViewFrames } from './frames'
 import { ViewGizmo } from './gizmo'
-import { OperatorFigure } from './operator'
 import { Trail } from './trail'
 
 // Where the URDF's mesh filenames resolve: `GET /workcell/urdf/files/{filename}`, the meshes the SDK carries.
@@ -89,13 +87,6 @@ const GAP_LINE = 0xf59e0b
 const GAP_END_M = 0.006
 const GHOST = 0x4f7cac
 const GHOST_OPACITY = 0.3
-// How far out to the robot's left the Quest's operator stands, facing as it does, meters.
-const OPERATOR_STANDOFF_M = 0.35
-// The operator is an avatar, drawn at this share of their size: life size, they would dwarf the robot the view is for.
-const OPERATOR_SCALE = 0.6
-// The room the operator takes around where they stand, framed with the robot while they are drawn, life size, meters.
-const OPERATOR_ROOM_MIN_M = new THREE.Vector3(-0.4, 0, -0.4)
-const OPERATOR_ROOM_MAX_M = new THREE.Vector3(0.7, 2.0, 0.4)
 // How long the view takes to turn to look along an axis picked on the gizmo.
 const TURN_MS = 300
 // The view already looks from a side when the camera stands this near straight out from it, as a cosine.
@@ -232,10 +223,6 @@ export class Scene {
   private ghost: { robot: URDFRobot; joints: ActuatorJoints; material: THREE.MeshPhongMaterial } | null = null
   private trails: { links: string[]; drawn: { link: THREE.Object3D; trail: Trail }[] } | null = null
   private readonly tcp = new THREE.Vector3()
-  // Where the operator stands, once the robot is framed: on its floor, beside it, facing as it does.
-  private stand: THREE.Vector3 | null = null
-  private operator: OperatorFigure | null = null
-  private operatorFramed = false
   private readonly frustums = new CameraFrustums()
   // Each mesh material of a link a collision rule acts on, and how; the gaps drawn across, with their labels.
   private close = new Map<THREE.Material, NearCollision['state']>()
@@ -355,10 +342,9 @@ export class Scene {
     return { position: this.camera.position.clone(), target: this.controls.target.clone(), near, far }
   }
 
-  /** Looks as `view` says once the robot is in, in place of framing it, and is not framed again for its operator. */
+  /** Looks as `view` says once the robot is in, in place of framing it. */
   keepView(view: SceneView): void {
     this.kept = view
-    this.operatorFramed = true
   }
 
   /** Poses every joint off one `state` message's `q`, drawing only when a joint moved enough to show. */
@@ -447,33 +433,6 @@ export class Scene {
     for (const { link, trail } of this.trails.drawn)
       changed = trail.add(link.getWorldPosition(this.tcp), nowMs) || changed
     if (changed) this.render()
-  }
-
-  /** Stands the Quest's operator beside the robot again, facing as it does, from their next reading on. */
-  recenterOperator(): void {
-    this.operator?.recenter()
-  }
-
-  /** Draws the Quest's operator as the newest reading has them, or takes the figure away for `null`. */
-  showOperator(operator: QuestOperator | null): void {
-    if (operator === null && this.operator === null) return
-    if (this.operator === null) {
-      this.operator = new OperatorFigure(() => this.render())
-      // The figure faces -z; turned a quarter, it faces +x, as the robot does.
-      this.operator.rotation.y = -Math.PI / 2
-      this.operator.scale.setScalar(OPERATOR_SCALE)
-      this.scene.add(this.operator)
-    }
-    if (this.stand === null) return
-    this.operator.position.copy(this.stand)
-    this.operator.update(operator)
-    if (this.operator.visible && !this.operatorFramed) {
-      // Framed again, once, the first time there is someone to draw: around the robot and where its operator stands.
-      this.operatorFramed = true
-      this.framed = false
-      this.frameRobot()
-    }
-    this.render()
   }
 
   /**
@@ -589,8 +548,7 @@ export class Scene {
   }
 
   /**
-   * Looks at the whole robot from behind it, above and to its left, so its left arm is on the left of the screen; and
-   * at where its operator stands too, while one is drawn.
+   * Looks at the whole robot from behind it, above and to its left, so its left arm is on the left of the screen.
    */
   private frameRobot(): void {
     if (this.robot === null || this.framed) return
@@ -598,14 +556,6 @@ export class Scene {
     if (box.isEmpty()) return
     // Until the meshes arrive the box is the links' frames alone, too small to frame by.
     if (box.getSize(new THREE.Vector3()).length() < 0.3) return
-    const robotCenter = box.getCenter(new THREE.Vector3())
-    // The robot's left is URDF +y, three.js -z.
-    const stand = new THREE.Vector3(robotCenter.x, box.min.y, box.min.z - OPERATOR_STANDOFF_M)
-    this.stand = stand
-    if (this.operatorFramed) {
-      const room = (corner: THREE.Vector3) => corner.clone().multiplyScalar(OPERATOR_SCALE).add(stand)
-      box.union(new THREE.Box3(room(OPERATOR_ROOM_MIN_M), room(OPERATOR_ROOM_MAX_M)))
-    }
     this.framed = true
     if (this.kept !== null) {
       this.look(this.kept)

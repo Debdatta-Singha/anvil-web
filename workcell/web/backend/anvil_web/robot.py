@@ -20,6 +20,7 @@ from typing import Any
 
 import anvil
 import anvil.apps
+import anvil.camera
 import anvil.control
 import anvil.hw
 import anvil.kinematics
@@ -173,6 +174,8 @@ class Robot:
         self.up_since: datetime | None = None
         # The failed checks the robot came up despite, with strict start off.
         self.started_despite: list[str] = []
+        # What the readiness check warned of a whole CAN interface as the robot came up on it.
+        self.started_with: list[str] = []
         # The guards every controller holds the arms with, as the preferences were when last applied; `None` while
         # down.
         self.guards: Guards | None = None
@@ -246,9 +249,7 @@ class Robot:
             robot_config = workcell.robot
             sim = self.sim
             hw, report = _open_hw(workcell=workcell, sim=sim)
-            started_despite = (
-                [] if report is None else [f"{finding.subject}: {finding.detail}" for finding in report.missing()]
-            )
+            started_despite, started_with = ([], []) if report is None else _said_once_up(report=report)
             aliased = [] if sim else hw.aliased
             # The interface each arm is on, read off the motors before the runtime takes the hw: one bus per arm.
             links = list(
@@ -285,7 +286,7 @@ class Robot:
                 {} if sim else {name: network.ifindex(interface=name) for _, name in links},
             )
             self.homed, self.error, self.up_since = False, None, datetime.now(tz=UTC)
-            self.started_despite, self.readiness = started_despite, report
+            self.started_despite, self.started_with, self.readiness = started_despite, started_with, report
             self._faults_reported = set()
             self.collision_stop, self.collision_preferences = collision_stop, preferences
             self.policy, self.driving = None, Driving.TELEOP
@@ -768,11 +769,15 @@ class Robot:
             phase=self.phase,
             homed=self.homed,
             sim=self.sim,
+            hardware_unsupported=anvil.hw.host_unsupported(),
+            cameras_unsupported=anvil.camera.host_unsupported(),
+            hands_unsupported=anvil.hw.RealHand.host_unsupported(),
             estoppable=self._estoppable(),
             up_since=self.up_since,
             controllers=self.controllers,
             error=self.error,
             started_despite=self.started_despite,
+            started_with=self.started_with,
             position_limits=None if self.guards is None else self.guards.position_limits,
             collision_avoidance=None if self.collision_stop is None else self.collision_preferences.collision_avoidance,
             keep_out=self.keep_out_gaps,
@@ -884,6 +889,25 @@ class Robot:
             workcell.save(path=config.WORKCELL_PATH)
         self._hub.event(kind="settings", message=f"the {controller} controller's tuning was saved into the workcell")
         return workcell
+
+    def save_calibration(self, controller: str) -> anvil.workcell.WorkcellConfig:
+        """Saves into the saved workcell's arm descriptions what `controller` runs that is the robot's own, each chain
+        joint's gravity correction and `ee_pose`'s rest posture, and none of its gains, speeds or gripper settings."""
+        handle = self._handle(controller=controller)
+        with self.saving_workcell():
+            workcell = anvil.workcell.WorkcellConfig.from_json(
+                wire=json.dumps(_calibrated(saved=load_workcell(), handle=handle)), strict=True
+            )
+            workcell.save(path=config.WORKCELL_PATH)
+        self._hub.event(
+            kind="settings", message=f"the {controller} controller's calibration was saved into the workcell"
+        )
+        return workcell
+
+    def calibration_saved(self, controller: str) -> bool:
+        """Whether the saved workcell holds the calibration `controller` runs: nothing for `save_calibration` to do."""
+        as_saved = json.loads(load_workcell().to_json())
+        return _calibrated(saved=load_workcell(), handle=self._handle(controller=controller)) == as_saved
 
     def reset_settings(self, controller: str) -> Json:
         """Retunes `controller` back to what it reported when the robot came up, answering what it runs then."""
@@ -1509,7 +1533,8 @@ class Robot:
         self.controllers, self._settings_at_up, self.aliased, self.links = [], {}, [], []
         self.ifindexes = {}
         self.homed, self.error, self.up_since = False, None, None
-        self.started_despite, self.readiness, self.guards, self.collision_stop = [], None, None, None
+        self.started_despite, self.started_with = [], []
+        self.readiness, self.guards, self.collision_stop = None, None, None
         self.protection, self._motor_watch = MotorProtection(), None
         config.UP_MARKER_PATH.unlink(missing_ok=True)
         self.policy = None
@@ -1736,6 +1761,19 @@ def still_warning[Key](warning: set[Key], nearness: dict[Key, Nearness]) -> tupl
     return staying | set(entered), entered
 
 
+def _said_once_up(report: anvil.hw.Report) -> tuple[list[str], list[str]]:
+    """What of `report` is worth saying once the robot is up on it: each part that did not answer, which it came up
+    despite, and each warning of a whole CAN interface, a motor answering that the workcell drives nothing with among
+    them, which it came up with. A joint's own warnings stay in the report."""
+    despite = [f"{finding.subject}: {finding.detail}" for finding in report.missing()]
+    warned = [
+        f"{finding.subject}: {finding.detail}"
+        for finding in report.findings
+        if finding.severity == "warn" and finding.interface is not None and finding.joint is None
+    ]
+    return despite, warned
+
+
 def _not_ready(report: anvil.hw.Report) -> str:
     """Why a readiness check holds Activate up: where strict start alone does, that it does, which parts did not answer
     and how to come up without them; otherwise the report's verdict."""
@@ -1806,6 +1844,21 @@ def _with_guards(settings: Json, guards: Guards) -> Json:
             limits["position"] = guards.position_limits
         arm_guards["gain_slew_ns"] = round(guards.gain_slew_s * 1e9)
     return settings
+
+
+def _calibrated(saved: anvil.workcell.WorkcellConfig, handle: anvil.control.ControllerHandle) -> Json:
+    """`saved`, as its wire, with the calibration `handle`'s controller runs written over its arms' own: each chain
+    joint's gravity correction and `ee_pose`'s IK, as the SDK writes what a controller runs into a robot. `saved` is
+    left holding everything the controller runs."""
+    wire = json.loads(saved.to_json())
+    saved.robot = handle.tuned_robot(robot=saved.robot)
+    tuned = json.loads(saved.to_json())
+    for saved_arm, tuned_arm in zip(wire["robot"]["arms"], tuned["robot"]["arms"], strict=True):
+        kept, described = saved_arm["description"], tuned_arm["description"]
+        for kept_joint, joint in zip(kept["joints"], described["joints"], strict=True):
+            kept_joint["gravity"] = joint["gravity"]
+        kept["tuning"]["ee_pose"]["ik"] = described["tuning"]["ee_pose"]["ik"]
+    return wire
 
 
 def held_controllers(robot_config: anvil.workcell.RobotConfig) -> list[str]:

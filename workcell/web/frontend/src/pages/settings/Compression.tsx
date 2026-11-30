@@ -11,7 +11,7 @@ import { useLoaded } from '../robot-info/data'
 
 const loadPreferences = () => call(client.GET('/api/v1/preferences'))
 
-/** Whether every finished episode is compressed while the robot is idle, or only one asked for from Inspect. */
+/** Whether every finished episode is compressed while the robot is idle, or only one someone presses Compress on. */
 export function Compression() {
   const preferences = useLoaded(loadPreferences)
   const action = useAction()
@@ -34,12 +34,14 @@ export function Compression() {
             <CardLabel>Auto-compress</CardLabel>
             <span className="text-[17px] font-semibold">
               {auto
-                ? 'On: every episode is compressed while the robot is idle'
-                : 'Off: compress episodes one at a time'}
+                ? 'On: every finished episode is compressed by itself'
+                : 'Off: an episode is compressed only when you press Compress on it'}
             </span>
             <p className="max-w-150 text-sm leading-5 text-muted">
-              Shrinks each episode&rsquo;s video to a fraction of its size while the robot is idle, as any video file is
-              compressed. It looks the same; the original frames are not kept.
+              Compressing saves an episode&rsquo;s camera frames as H.264 video, a small part of their size. It is for
+              good: the picture loses a little detail, and the original frames are not kept. On, each finished episode
+              is compressed while the robot is idle, oldest first. Off, nothing is compressed until you press Compress
+              on an episode, under Data or Inspect.
             </p>
             <div className="mt-1">
               <SetUp what="ffmpeg" />

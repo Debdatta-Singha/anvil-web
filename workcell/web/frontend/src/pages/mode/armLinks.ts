@@ -1,5 +1,5 @@
 import type { Schemas } from '@/api/client'
-import type { ArmWire, WorkcellWire } from '@/api/workcell'
+import { drivenGripperOf, type ArmWire, type WorkcellWire } from '@/api/workcell'
 
 type HardwareReport = Schemas['HardwareReport']
 /** What put an arm on its link. An interface's name is no more than a `guess` to whoever cabled the arms, so it is one
@@ -128,4 +128,16 @@ export function assignAndInfer(
     arms[0]!,
     left[0]!
   )
+}
+
+/**
+ * How many motors of the arm a surveyed interface's motors make did not answer, counted against `arm`, the workcell's
+ * arm on that interface, where there is one: a motor the workcell's arm does not have, the gripper's under an external
+ * gripper, is not one it is short of.
+ */
+export function missingMotors(port: Schemas['SurveyedInterface'], arm: ArmWire | undefined): number {
+  const missing = port.identified?.candidates[0]?.missing ?? []
+  if (arm === undefined) return missing.length
+  const own = [...arm.description.joints.map((joint) => joint.motor), drivenGripperOf(arm)?.joint.motor]
+  return missing.filter((motor) => own.includes(motor)).length
 }

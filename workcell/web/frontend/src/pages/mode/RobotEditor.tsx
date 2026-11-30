@@ -12,6 +12,7 @@ import { useRobotRun } from '@/components/robotRunContext'
 import { Button } from '@/components/ui/Button'
 
 import { ArmMap } from './ArmMap'
+import { CanReading } from './CanReading'
 import { armLinks, assignAndInfer, confirmGuesses, placedArms, savedEdits, type Edits } from './armLinks'
 import { ControlOptions, RobotOptions, SourceOptions } from './ModePicker'
 import { ProofOfLife } from './ProofOfLife'
@@ -45,14 +46,16 @@ export interface Chosen {
 /** What a host lays out around the editor: what to say first, the editor itself, the same wherever it shows, and its
  * save as the host words it. */
 export interface EditorParts {
-  lead: string
+  /** What to say first; while the survey runs, that the CAN interfaces are being read. */
+  lead: ReactNode
   /** Where it runs, the robot and its gripper, what it should look like, its arms as the hardware answers for them, and
    * how it is driven; greyed and not to be touched while the robot is active, saying why. */
   body: ReactNode
   save: {
     /** The choice is the saved workcell, ports and all. */
     unchanged: boolean
-    checking: boolean
+    /** The CAN interfaces are being read, by the survey or the check of the arms chosen, which holds the save. */
+    reading: boolean
     /** The fit check failed, so saving is saving anyway. */
     failed: boolean
     /** A motor of an arm did not answer the fit check. */
@@ -117,9 +120,8 @@ export function RobotEditor({
   const survey = useCallback(() => {
     if (robotDown && !surveying && probe === undefined) read()
   }, [robotDown, surveying, probe, read])
-  /** Reads the ports again, for an arm plugged in or powered since. */
+  /** Reads the ports again, for an arm plugged in or powered since; what the last survey found stays up meanwhile. */
   function reread() {
-    setProbe(undefined)
     setProbeError(null)
     read()
   }
@@ -134,7 +136,7 @@ export function RobotEditor({
       ),
       save: {
         unchanged: false,
-        checking: true,
+        reading: false,
         failed: false,
         silent: false,
         unconfirmed: false,
@@ -298,20 +300,18 @@ function Choice({
   )
   const chosenMode = choice.robots.find((candidate) => candidate.robot === choice.chosenRobot)
 
-  const lead =
-    !robotDown || reading
-      ? ''
-      : currentSim
-        ? mode
-          ? 'This is the robot and control saved for the sim. Change it if it looks wrong.'
-          : 'Pick the robot to stand in the sim and how you will drive it.'
-        : detected
-          ? 'We read the CAN interfaces and pre-selected what we found. Change anything that looks wrong.'
-          : detectedSim
-            ? 'Nothing answers on the CAN interfaces, so the sim is pre-selected. Pick the robot to stand in it and how you will drive it.'
-            : mode
-              ? 'Nothing on the CAN interfaces made a robot we ship, so this is the robot and control saved on the robot’s computer. Change it if it looks wrong.'
-              : 'Nothing on the CAN interfaces made a robot we ship. Pick the one you have and how you will drive it.'
+  const whatIsChosen = currentSim
+    ? mode
+      ? 'This is the robot and control saved for the sim. Change it if it looks wrong.'
+      : 'Pick the robot to stand in the sim and how you will drive it.'
+    : detected
+      ? 'We read the CAN interfaces and pre-selected what we found. Change anything that looks wrong.'
+      : detectedSim
+        ? 'Nothing answers on the CAN interfaces, so the sim is pre-selected. Pick the robot to stand in it and how you will drive it.'
+        : mode
+          ? 'Nothing on the CAN interfaces made a robot we ship, so this is the robot and control saved on the robot’s computer. Change it if it looks wrong.'
+          : 'Nothing on the CAN interfaces made a robot we ship. Pick the one you have and how you will drive it.'
+  const lead = !robotDown ? '' : reading ? <CanReading /> : whatIsChosen
 
   const chosen: Chosen | null =
     preset && presets
@@ -332,12 +332,6 @@ function Choice({
       {!robotDown && <Locked />}
       <ErrorNote error={probeError} />
       <ErrorNote error={loadError} />
-      {reading && (
-        <p className="flex items-center gap-2 text-sm text-muted" role="status">
-          <Spinner className="size-4" />
-          Reading the CAN interfaces…
-        </p>
-      )}
       {presets === null && loadError === null && (
         <p className="flex items-center gap-2 text-muted">
           <Spinner className="size-4" />
@@ -347,10 +341,12 @@ function Choice({
       {presets !== null && (
         <div inert={!robotDown} className={cn('flex flex-col gap-5', !robotDown && 'opacity-50')}>
           <SourceOptions choice={choice} detectedSim={detectedSim} />
-          {/* Out of reach while the survey runs, which may change them; where the robot runs stays a choice. */}
-          <div inert={reading} className={cn('flex flex-col gap-5', reading && 'opacity-50')}>
+          {/* Out of reach while the survey runs, which may change them; where the robot runs stays a choice. The arm
+              map greys itself, but for the line that says what it waits on. */}
+          <div inert={reading} className={cn('flex flex-col gap-5', reading && '[&>*:not([data-reading])]:opacity-50')}>
             <RobotOptions choice={choice} detected={detected?.robot} />
             {chosen && <YourBuild chosen={chosen} robot={robot} apply={saveChoice} onConverted={onConverted} />}
+            <ControlOptions choice={choice} />
             {mapped && hardware && (
               <ArmMap
                 wire={preset.wire}
@@ -358,6 +354,7 @@ function Choice({
                 hardware={hardware}
                 lives={lives}
                 checking={choice.checking}
+                reading={reading}
                 said={saidOf(preset)}
                 lit={lit}
                 onLit={setLit}
@@ -367,7 +364,6 @@ function Choice({
               />
             )}
             <ProofOfLife choice={choice} robotDown={robotDown} guideLink={guideLink} perArm={!mapped} />
-            <ControlOptions choice={choice} />
             <ErrorNote error={apply.error} />
           </div>
         </div>
@@ -380,7 +376,7 @@ function Choice({
     body,
     save: {
       unchanged,
-      checking,
+      reading: reading || checking,
       failed,
       silent,
       unconfirmed,
@@ -418,19 +414,17 @@ function Locked() {
 }
 
 /** The editor's save, worded alike in the command center's dialog and in Settings. */
-export function SaveButton({ save, className }: { save: EditorParts['save']; className?: string }) {
+export function SaveButton({ save }: { save: EditorParts['save'] }) {
   return (
-    <Button variant="dark" size="md" className={className} disabled={save.blocked || save.unchanged} onClick={save.run}>
+    <Button variant="dark" size="md" disabled={save.blocked || save.unchanged} onClick={save.run}>
       {save.pending && <Spinner />}
       {save.unconfirmed
         ? 'Confirm the arms to save'
         : save.unchanged
           ? 'Saved'
-          : save.checking
-            ? 'Checking…'
-            : save.failed || save.silent
-              ? 'Save anyway'
-              : 'Save'}
+          : save.failed || save.silent
+            ? 'Save anyway'
+            : 'Save'}
     </Button>
   )
 }

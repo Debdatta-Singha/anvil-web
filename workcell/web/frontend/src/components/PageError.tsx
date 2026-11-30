@@ -1,17 +1,22 @@
 import { RotateCw, TriangleAlert } from 'lucide-react'
-import { Component, type ReactNode } from 'react'
+import { Component, type ErrorInfo, type ReactNode } from 'react'
 
+import { reportError } from '@/api/errors'
 import { Button } from '@/components/ui/Button'
 
 /**
  * What the page shows when it breaks while drawing, in place of a blank screen: that something went wrong, what, and a
- * reload, which draws it again from what the box says now.
+ * reload, which draws it again from what the box says now. What it caught is reported.
  */
 export class PageError extends Component<{ children: ReactNode }, { error: unknown }> {
   state = { error: null as unknown }
 
   static getDerivedStateFromError(error: unknown) {
     return { error }
+  }
+
+  componentDidCatch(error: unknown, info: ErrorInfo) {
+    reportError(error, 'react', info.componentStack ?? null)
   }
 
   render() {

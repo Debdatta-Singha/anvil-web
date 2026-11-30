@@ -28,11 +28,13 @@ from packaging.version import InvalidVersion, Version
 
 from . import service
 from .models import ApiError, BetaRelease, RemoteSupport, SoftwareStatus
-from .service import PYTHON, SDK, UV_RECEIPT, WEB, how_to_update, installed
+from .service import PYTHON, SDK, SDK_VERSION, UV_TOOL, WEB, WEB_VERSION, how_to_update
 
 PYPI_JSON = "https://pypi.org/pypi/{package}/json"
 UPDATE_UNIT = "anvil-update"
 SUPPORT_UNIT = "anvil-remote-support.service"
+# What the installed web app requires, read once: an update takes its metadata away while this process still runs.
+WEB_REQUIREMENTS = importlib.metadata.requires(WEB) or []
 # How often PyPI is asked for the newest releases, and how long one ask may take.
 CHECK_INTERVAL_S = 900
 CHECK_TIMEOUT_S = 10
@@ -66,7 +68,7 @@ def _released(package: str) -> list[str]:
 
 def _sdk_range() -> str:
     """The `anvil-robotics` releases the installed web app runs on, as its metadata says: `>=2.0.1,<3`."""
-    for line in importlib.metadata.requires(WEB) or []:
+    for line in WEB_REQUIREMENTS:
         requirement = Requirement(line)
         if requirement.name == SDK and requirement.marker is None:
             return str(requirement.specifier)
@@ -75,8 +77,8 @@ def _sdk_range() -> str:
 
 def _newer(latest: str | None, sdk_latest: str | None) -> bool:
     """Whether either release is newer than the one installed."""
-    return (latest is not None and Version(latest) > Version(installed(WEB))) or (
-        sdk_latest is not None and Version(sdk_latest) > Version(installed(SDK))
+    return (latest is not None and Version(latest) > Version(WEB_VERSION)) or (
+        sdk_latest is not None and Version(sdk_latest) > Version(SDK_VERSION)
     )
 
 
@@ -121,7 +123,7 @@ class Software:
         answered: bool | None = None
         while not self._stop.is_set():
             # A machine on a beta stays on the betas, which carry it to the next final release either way.
-            prereleases = Version(installed(WEB)).is_prerelease
+            prereleases = Version(WEB_VERSION).is_prerelease
             try:
                 self._latest = (
                     newest(versions=_released(package=WEB), prereleases=prereleases),
@@ -148,16 +150,15 @@ class Software:
 
     def status(self) -> SoftwareStatus:
         latest, sdk_latest = self._latest
-        web = installed(WEB)
         return SoftwareStatus(
-            installed=web,
-            sdk=installed(SDK),
+            installed=WEB_VERSION,
+            sdk=SDK_VERSION,
             latest=latest,
             sdk_latest=sdk_latest,
             update_available=_newer(latest=latest, sdk_latest=sdk_latest),
-            betas=Version(web).is_prerelease,
+            betas=Version(WEB_VERSION).is_prerelease,
             updating=self.updating(),
-            command=None if UV_RECEIPT.is_file() else how_to_update(),
+            command=None if UV_TOOL else how_to_update(),
             needs_password=service.running_as_service(),
             log=self._log[-LOG_LINES:] if self._log else service.journal(unit=UPDATE_UNIT, lines=LOG_LINES),
         )
@@ -166,7 +167,7 @@ class Software:
         """Starts the update, to the newest beta where `betas`: as a unit of its own through sudo where the web app is a
         service, which restarts it into the new release; otherwise `uv tool install` here, and then this process again,
         on the new release."""
-        if not UV_RECEIPT.is_file():
+        if not UV_TOOL:
             raise ApiError(status_code=409, code="not_a_tool", message=f"not installed with uv tool: {how_to_update()}")
         uv = service.uv()
         if uv is None:
@@ -194,13 +195,9 @@ class Software:
             return
         self._log = []
         self._upgrading.set()
-        # Read now: a failed install can leave no metadata to read it from.
-        previous = installed(WEB)
-        threading.Thread(
-            target=self._upgrade_and_restart, args=(uv, previous, betas), name="update", daemon=True
-        ).start()
+        threading.Thread(target=self._upgrade_and_restart, args=(uv, betas), name="update", daemon=True).start()
 
-    def _upgrade_and_restart(self, uv: str, previous: str, betas: bool) -> None:
+    def _upgrade_and_restart(self, uv: str, betas: bool) -> None:
         process = subprocess.Popen(  # noqa: S603
             [uv, *service.tool_install(version=None, betas=betas)],
             stdout=subprocess.PIPE,
@@ -213,10 +210,13 @@ class Software:
             # uv takes the old environment away before it builds the new one, so one that fails past resolving leaves
             # none: this release goes back in.
             restored = subprocess.run(  # noqa: S603
-                [uv, *service.tool_install(version=previous, betas=False)], capture_output=True, text=True, check=False
+                [uv, *service.tool_install(version=WEB_VERSION, betas=False)],
+                capture_output=True,
+                text=True,
+                check=False,
             )
             self._log.extend(line.rstrip() for line in (restored.stdout + restored.stderr).splitlines())
-            back = f"uv tool install --force --python {PYTHON} {WEB}=={previous}"
+            back = f"uv tool install --force --python {PYTHON} {WEB}=={WEB_VERSION}"
             outcome = "this release is back" if restored.returncode == 0 else f"putting it back failed; `{back}` does"
             self._log.append(f"uv tool install {WEB} failed with {process.returncode}; {outcome}")
             self._upgrading.clear()

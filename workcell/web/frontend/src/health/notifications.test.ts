@@ -6,8 +6,8 @@ import { CLEAR_HOLD_MS, clearNotice, sync, useNotices, type Notice } from './not
 // The store outside React: `useSyncExternalStore`'s snapshot is the module's own list.
 vi.mock('react', () => ({ useSyncExternalStore: (_: unknown, snapshot: () => Notice[]) => snapshot() }))
 
-const cameraOut: Problem = { key: 'test:cameras:wrist', tone: 'bad', text: 'wrist: no video' }
-const motorFault: Problem = { key: 'test:motors:7', tone: 'bad', text: 'Left J8: Unreachable', urgent: true }
+const cameraOut: Problem = { key: 'test:cameras:wrist', tone: 'warn', text: 'wrist: no video', surface: 'notice' }
+const motorFault: Problem = { key: 'test:motors:7', tone: 'bad', text: 'Left J8: No reply', surface: 'banner' }
 const useNotice = (key: string) => useNotices().find((one) => one.key === key)
 
 describe('the notices', () => {
@@ -25,21 +25,23 @@ describe('the notices', () => {
     expect(useNotice(cameraOut.key)?.clearedAt).not.toBeNull()
   })
 
-  it('pop up only what stops the robot', () => {
+  it('pop a notice up, and keep what a banner already says as history, neither popped up nor counted unread', () => {
     sync([
       { category: 'cameras', problem: cameraOut },
       { category: 'motors', problem: motorFault },
     ])
-    expect([useNotice(cameraOut.key)?.toasting, useNotice(motorFault.key)?.toasting]).toEqual([false, true])
+    const [camera, motor] = [useNotice(cameraOut.key), useNotice(motorFault.key)]
+    expect([camera?.toasting, camera?.read]).toEqual([true, false])
+    expect([motor?.toasting, motor?.read]).toEqual([false, true])
   })
 
   it('leave one the operator cleared cleared while it lasts, and raise it again once it came back', () => {
-    sync([{ category: 'motors', problem: motorFault }])
-    clearNotice(motorFault.key)
-    sync([{ category: 'motors', problem: motorFault }])
-    expect(useNotice(motorFault.key)).toBeUndefined()
+    sync([{ category: 'cameras', problem: cameraOut }])
+    clearNotice(cameraOut.key)
+    sync([{ category: 'cameras', problem: cameraOut }])
+    expect(useNotice(cameraOut.key)).toBeUndefined()
     sync([])
-    sync([{ category: 'motors', problem: motorFault }])
-    expect(useNotice(motorFault.key)?.toasting).toBe(true)
+    sync([{ category: 'cameras', problem: cameraOut }])
+    expect(useNotice(cameraOut.key)?.toasting).toBe(true)
   })
 })

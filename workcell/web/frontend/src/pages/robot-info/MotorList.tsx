@@ -105,6 +105,7 @@ export function MotorDialog({
   state,
   health,
   saved,
+  down,
   sim,
   onClose,
 }: {
@@ -112,6 +113,8 @@ export function MotorDialog({
   state: StateData | undefined
   health: Health
   saved: WorkcellWire | null | undefined
+  /** Whether the robot is down, which leaves the CAN interface free to ask the drive on. */
+  down: boolean
   sim: boolean
   onClose: () => void
 }) {
@@ -119,10 +122,12 @@ export function MotorDialog({
     <Dialog open={motor !== undefined} onOpenChange={(open) => !open && onClose()}>
       {motor !== undefined && (
         <MotorInfo
+          key={`${motor.arm}/${motor.joint}`}
           arm={motor.arm}
           joint={motor.joint}
           title={`${armLabel(saved, motor.arm)} · ${jointLabel(motor.joint)}`}
           live={<Reading motor={motor} state={state} health={health} saved={saved} sim={sim} />}
+          down={down}
           sim={sim}
         />
       )}

@@ -1,22 +1,20 @@
 import { History, ScanSearch, Square } from 'lucide-react'
 import { Suspense, lazy, useMemo, type ReactNode } from 'react'
 
-import { useExperimental } from '@/api/experimental'
 import { call, client, type RobotStatus } from '@/api/client'
+import { useExperimental } from '@/api/experimental'
 import { useCollisions } from '@/api/collisions'
 import { severityLabel } from '@/api/findings'
 import { canStateLabel, healthOf, isLive, type UrdfJoint } from '@/api/motors'
-import { faultOf } from '@/api/robot'
 import { robotName, type CameraConfig, type WorkcellWire } from '@/api/workcell'
 import { ErrorNote } from '@/components/ErrorNote'
 import { Loading } from '@/components/Loading'
-import { ExperimentalBadge } from '@/components/ui/ExperimentalBadge'
 import { Button } from '@/components/ui/Button'
 import { Spinner } from '@/components/ui/Spinner'
 import { useHealth } from '@/health/context'
 import { cn } from '@/lib/utils'
 
-import { jointLabel, problemsOf, type Glance } from '../control/glance'
+import type { Glance } from '../control/glance'
 import type { FrustumCamera } from './cameraFrustums'
 import { CollisionsCard } from './Collisions'
 import { armLabel, useArmLabels, useHardware, useLoaded } from './data'
@@ -33,8 +31,8 @@ const RobotScene = lazy(() => import('./RobotScene'))
 const loadTcpLinks = () => call(client.GET('/api/v1/workcell/urdf/tcp_links'))
 
 /**
- * The robot view: the URDF posed live with how to use it under it, and beside it what is wrong, if anything, the motors,
- * and on the hardware what is plugged in. A motor tapped, in the list or the view, opens its details; `selected` is the one open.
+ * The robot view: the URDF posed live with how to use it under it, and beside it the motors, and on the hardware what is
+ * plugged in. A motor at fault is red in the view and in the list, and nowhere else here. A motor tapped, in the list or the view, opens its details; `selected` is the one open.
  */
 export function RobotView({
   glance,
@@ -67,10 +65,9 @@ export function RobotView({
     [replayed, motors, glance.health]
   )
   const shown = selected ?? faulted?.actuator ?? null
-  const variant = saved?.robot.arms[0]?.description
   const experimental = useExperimental()
+  const variant = saved?.robot.arms[0]?.description
   const reach = preferences?.view_reach_envelope ?? false
-  const operator = experimental.operator_avatar && glance.mode?.control === 'quest'
   // Each off until the preferences are read.
   const tint = preferences?.view_tint ?? 'off'
   const clampFlash = preferences?.view_clamp_flash === true
@@ -101,11 +98,6 @@ export function RobotView({
           </span>
           <div className="absolute top-2.5 right-2.5 z-10 flex flex-col items-end gap-2">
             <ViewLayers preferences={preferences} cameras={frustumCameras(saved)} sim={robot?.sim === true} />
-            {operator && (
-              <span className="flex items-center gap-1.5 rounded-sm bg-card/85 px-2 py-1 text-xs text-muted">
-                Operator, drawn while the headset is worn <ExperimentalBadge />
-              </span>
-            )}
           </div>
           {replay.clip && (
             <Button
@@ -138,7 +130,6 @@ export function RobotView({
                 selected={shown}
                 onSelect={onSelect}
                 keepOut={keepOut.keepOut}
-                operator={operator}
                 reach={reach}
                 cameras={frustums}
                 collisions={replay.frame ? undefined : robot?.collisions}
@@ -162,11 +153,11 @@ export function RobotView({
         state={state}
         health={selected === null ? 'off' : (health.get(selected) ?? 'off')}
         saved={saved}
+        down={robot?.phase === 'down'}
         sim={robot?.sim === true}
         onClose={() => onSelect(null)}
       />
       <div className="flex w-full shrink-0 flex-col gap-3 md:w-72">
-        <Trouble glance={glance} />
         <MotorList
           glance={glance}
           state={state}
@@ -200,42 +191,6 @@ export function RobotView({
   )
 }
 
-/** What stops the robot or needs attention, in one line, red; nothing while all is well. */
-function Trouble({ glance }: { glance: Glance }) {
-  const { robot, health, saved } = glance
-  const bad = [...health.values()].filter((value) => value === 'fault' || value === 'unreachable').length
-  const fault = faultOf(robot)
-  const problems = problemsOf(glance)
-
-  let title: string
-  let line: string
-  // The banner over every tab already says an e-stop or a fault.
-  if (robot === undefined || robot.phase === 'estopped' || fault !== null) return null
-  if (bad > 0) {
-    title = `${bad} ${bad === 1 ? 'motor needs' : 'motors need'} attention`
-    line = robot.faults
-      .map((joint) => `${armLabel(saved, joint.arm)} ${jointLabel(joint.joint)}: ${joint.status}`)
-      .join(', ')
-  } else if (problems > 0) {
-    title = `${problems} ${problems === 1 ? 'problem needs' : 'problems need'} attention`
-    line = 'The error log says what and what to do.'
-  } else {
-    return null
-  }
-
-  return (
-    <div data-testid="health" className="flex items-center gap-3 rounded-md bg-bad-bg p-3.5">
-      <span className="size-3.5 shrink-0 animate-pulse rounded-full bg-bad" />
-      <span className="flex min-w-0 flex-col gap-0.5">
-        <span className="font-semibold">{title}</span>
-        <span className="line-clamp-3 text-[13px] text-ink-2" title={line}>
-          {line}
-        </span>
-      </span>
-    </div>
-  )
-}
-
 function Dot({ tone }: { tone: 'ok' | 'bad' | 'none' | 'off' }) {
   return (
     <span
@@ -265,7 +220,8 @@ function Row({ tone, port, children }: { tone: 'ok' | 'bad' | 'none' | 'off'; po
 // CAN controller states in which the link still carries frames.
 const LINK_OK = new Set(['ERROR-ACTIVE', 'ERROR-WARNING'])
 
-/** What is plugged in on the hardware: each arm's link while the robot is up, and the probe of every bus while down. */
+/** What is plugged in on the hardware: each arm's link while the robot is up, red only for a link that carries no
+ * frames, and the probe of every bus while down. A motor's fault is its own, said in the list above. */
 function Connections({
   robot,
   hardware,
@@ -276,8 +232,6 @@ function Connections({
   saved: WorkcellWire | null | undefined
 }) {
   const report = hardware.report
-  const faultsByArm = new Map<string, number>()
-  for (const joint of robot?.faults ?? []) faultsByArm.set(joint.arm, (faultsByArm.get(joint.arm) ?? 0) + 1)
 
   return (
     <div className="flex w-full shrink-0 flex-col gap-1 rounded-md border border-line px-3.5 py-3">
@@ -298,13 +252,11 @@ function Connections({
         )}
       </span>
       {report?.links?.map((link) => {
-        const faults = faultsByArm.get(link.arm ?? '') ?? 0
         const linkBad = link.state !== null && !LINK_OK.has(link.state)
         return (
-          <Row key={link.interface} tone={faults > 0 || linkBad ? 'bad' : 'ok'} port={link.interface}>
-            <span className={cn(faults > 0 ? 'font-semibold text-bad-ink' : 'font-medium')}>
+          <Row key={link.interface} tone={linkBad ? 'bad' : 'ok'} port={link.interface}>
+            <span className="font-medium">
               {link.arm ? armLabel(saved, link.arm) : 'No arm'}
-              {faults > 0 && ` · ${faults} ${faults === 1 ? 'fault' : 'faults'}`}
               {link.state !== null && <span className="text-muted"> · {canStateLabel(link.state)}</span>}
             </span>
           </Row>

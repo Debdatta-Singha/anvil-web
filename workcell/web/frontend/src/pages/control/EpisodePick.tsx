@@ -114,7 +114,7 @@ export function EpisodePick({
 }
 
 /** A checkbox that also shows a pick in part, which a plain input can only be told through its DOM node. */
-function PickBox({
+export function PickBox({
   checked,
   partly,
   onChange,

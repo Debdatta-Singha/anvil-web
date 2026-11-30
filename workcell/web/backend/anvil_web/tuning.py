@@ -1,13 +1,18 @@
 """Tuning profiles: named tunings of a controller, switched to with a click or a headset button, each the pair of an
-arm preset and a gripper preset, saved from what the controller runs and shared by every profile that names them. Kept
-in the preferences and judged against the workcell's arms: an arm preset holds gains per kind of arm, a variant in a
-role, and a gripper preset one gripper's settings, so either fits a robot made of the arms it was saved on, however many
-and whichever way round. Where arms of a kind, or arms carrying a gripper, are tuned apart, each arm past the first
-holds its own, by name, over the preset's."""
+arm preset and a gripper preset, shared by every profile that names them. Kept in the preferences and judged against
+the workcell's arms: an arm preset holds gains per kind of arm, a variant in a role, and a gripper preset one gripper's
+settings, so either fits a robot made of the arms it was saved on, however many and whichever way round. Where arms of
+a kind, or arms carrying a gripper, are tuned apart, each arm past the first holds its own, by name, over the preset's.
 
+Every robot ships with three profiles of each controller, Low, Medium and High: its arms' shipped tuning, softer, as it
+is and stiffer. They are profiles like any other, renamed, changed and deleted the same way, and the preferences keep
+only what someone did to them, so one nobody touched follows the shipped tuning from release to release."""
+
+import functools
 import json
+import zlib
 from collections.abc import Callable
-from typing import Any
+from typing import Any, NamedTuple
 
 import anvil.control
 import anvil.workcell
@@ -39,21 +44,224 @@ def _kind_label(kind: tuple[str, str]) -> str:
     return f"{role} {variant}"
 
 
-def load() -> TuningStore:
-    return config.load_preferences().tuning
+# The numbers of the shipped profiles and presets start here, far above any `next_id` reaches, and within a headset
+# binding's 32 bits.
+SHIPPED_ID = 4_000_000_000
+SHIPPED_ID_SPAN = 290_000_000
 
 
-def edit[T](change: Callable[[TuningStore], T]) -> tuple[TuningStore, T]:
-    """Makes `change` to the store as saved now, read and saved as one change to the preferences, so of two edits at
-    once each keeps the other's; a refusal `change` raises saves nothing. The store saved, and what `change` gave."""
+class Level(NamedTuple):
+    """One shipped profile: its name, and what it scales of the shipped tuning: every chain joint's kp by `gain`, its kd
+    left as it is; the grip assist's max torque by `squeeze` and its stiffness by `stiffness`, its opening scale and
+    shut torque left as they are."""
+
+    name: str
+    gain: float
+    squeeze: float
+    stiffness: float
+
+
+SHIPPED_LEVELS = (
+    Level(name="Low", gain=0.5, squeeze=0.5, stiffness=0.5),
+    Level(name="Medium", gain=1.0, squeeze=1.0, stiffness=1.0),
+    Level(name="High", gain=1.5, squeeze=1.5, stiffness=2.0),
+)
+ROLES = (str(anvil.workcell.Role.FOLLOWER), str(anvil.workcell.Role.LEADER))
+
+
+def is_shipped(item_id: int) -> bool:
+    """Whether `item_id` numbers one of the profiles or presets every robot ships with, changed since or not."""
+    return item_id >= SHIPPED_ID
+
+
+def _shipped_id(kind: str, of: str, level: str) -> int:
+    """The number of the shipped `kind` for `of`, a controller or a gripper, at `level`: the same in every release."""
+    return SHIPPED_ID + zlib.crc32(f"{kind}:{of}:{level}".encode()) % SHIPPED_ID_SPAN
+
+
+def _sections(description: anvil.workcell.ArmDescription) -> dict[str, anvil.workcell.ControllerTuning]:
+    """Each controller's section of an arm's tuning, by the controller's name."""
+    tuned = description.tuning
+    return {
+        "joint": tuned.joint,
+        "joint_trajectory": tuned.joint_trajectory,
+        "ee_pose": tuned.ee_pose,
+        "leader_follower": tuned.leader_follower,
+    }
+
+
+def _scaled(value: float, scale: float) -> float:
+    """`value` times `scale`, to three significant figures, as a gain is typed; `value` itself at a scale of 1."""
+    return value if scale == 1 else float(f"{value * scale:.3g}")
+
+
+@functools.cache
+def _shipped_presets() -> tuple[list[ArmPreset], list[GripperPreset]]:
+    """The arm presets every robot ships with, three of each controller holding every shipped arm in either role, and
+    the gripper presets, three of each gripper a shipped arm carries."""
+    descriptions = (
+        anvil.workcell.ArmDescription.OPENARM_V1,
+        anvil.workcell.ArmDescription.OPENARM_V2,
+        anvil.workcell.ArmDescription.OPENYAM_V1,
+        anvil.workcell.ArmDescription.OPENYAM_V2,
+        anvil.workcell.ArmDescription.YAM_V1,
+    )
+    arm_presets: list[ArmPreset] = []
+    for controller in _sections(description=descriptions[0]):
+        for level in SHIPPED_LEVELS:
+            arms: list[ArmKindGains] = []
+            for description in descriptions:
+                section = _sections(description=description)[controller]
+                max_dps = section.max_dps or [None] * len(section.joints)
+                joints = [
+                    Gains(
+                        kp=_scaled(value=joint.kp, scale=level.gain),
+                        kd=joint.kd,
+                        max_dps=joint_max_dps,
+                    )
+                    for joint, joint_max_dps in zip(section.joints, max_dps, strict=True)
+                ]
+                arms += [
+                    ArmKindGains(variant=description.variant, role=role, joints=joints, tcp_max_mps=section.tcp_max_mps)
+                    for role in ROLES
+                ]
+            arm_presets.append(
+                ArmPreset(
+                    id=_shipped_id(kind="arms", of=controller, level=level.name),
+                    name=level.name,
+                    controller=controller,
+                    arms=arms,
+                )
+            )
+    gripper_presets: dict[int, GripperPreset] = {}
+    for description in descriptions:
+        gripper = description.gripper
+        if isinstance(gripper, anvil.workcell.ExternalGripper):
+            continue
+        model = f"{gripper.family}/v{gripper.version}"
+        for level in SHIPPED_LEVELS:
+            assist = {
+                "max_torque_nm": _scaled(value=gripper.grip_assist.max_torque_nm, scale=level.squeeze),
+                "stiffness_nm_per_m": _scaled(value=gripper.grip_assist.stiffness_nm_per_m, scale=level.stiffness),
+                "opening_scale": gripper.grip_assist.opening_scale,
+                "shut_torque_nm": gripper.grip_assist.shut_torque_nm,
+            }
+            preset_id = _shipped_id(kind="gripper", of=model, level=level.name)
+            gripper_presets.setdefault(
+                preset_id,
+                GripperPreset(
+                    id=preset_id, name=level.name, gripper=model, kp=gripper.kp, kd=gripper.kd, assist=assist
+                ),
+            )
+    return arm_presets, list(gripper_presets.values())
+
+
+def shipped(workcell: anvil.workcell.WorkcellConfig | None) -> TuningStore:
+    """The profiles and presets every robot ships with, as nobody has changed them: each controller's Low, Medium and
+    High, made of the shipped arm preset of that name and the shipped gripper preset of that name for the gripper
+    `workcell`'s first arm carries, none with no workcell or for a gripper no shipped arm carries."""
+    arm_presets, gripper_presets = _shipped_presets()
+    carried = None if workcell is None or not workcell.robot.arms else gripper_of(workcell.robot.arms[0])
+    grips = {(preset.gripper, preset.name): preset.id for preset in gripper_presets}
+    profiles = [
+        TuningProfile(
+            id=_shipped_id(kind="profile", of=arms.controller, level=arms.name),
+            name=arms.name,
+            controller=arms.controller,
+            arm_preset=arms.id,
+            gripper_preset=grips.get((carried, arms.name)),
+        )
+        for arms in arm_presets
+    ]
+    return TuningStore(
+        profiles=profiles,
+        arm_presets=[preset.model_copy(deep=True) for preset in arm_presets],
+        gripper_presets=[preset.model_copy(deep=True) for preset in gripper_presets],
+    )
+
+
+def _with_shipped(saved: TuningStore, workcell: anvil.workcell.WorkcellConfig | None) -> TuningStore:
+    """`saved`, as the preferences hold it, with the shipped profiles and presets ahead of its own: each as shipped,
+    or as `saved` holds it changed, but those it holds deleted."""
+    stock = shipped(workcell=workcell)
+
+    def merged[T: (TuningProfile, ArmPreset, GripperPreset)](own: list[T], shipped_ones: list[T]) -> list[T]:
+        changed = {one.id: one for one in own if is_shipped(one.id)}
+        kept = [changed.get(one.id, one) for one in shipped_ones if one.id not in saved.shipped_deleted]
+        return kept + [one for one in own if not is_shipped(one.id)]
+
+    return saved.model_copy(
+        update={
+            "profiles": merged(saved.profiles, stock.profiles),
+            "arm_presets": merged(saved.arm_presets, stock.arm_presets),
+            "gripper_presets": merged(saved.gripper_presets, stock.gripper_presets),
+        },
+        deep=True,
+    )
+
+
+def _without_shipped(store: TuningStore, workcell: anvil.workcell.WorkcellConfig | None) -> TuningStore:
+    """`store`, read with the shipped profiles and presets, as the preferences keep it: without each one still as
+    shipped, and holding the number of each one gone from it."""
+    stock = shipped(workcell=workcell)
+
+    def own[T: (TuningProfile, ArmPreset, GripperPreset)](held: list[T], shipped_ones: list[T]) -> list[T]:
+        as_shipped = {one.id: one for one in shipped_ones}
+        return [one for one in held if as_shipped.get(one.id) != one]
+
+    held = {one.id for one in [*store.profiles, *store.arm_presets, *store.gripper_presets]}
+    stocked = [one.id for one in [*stock.profiles, *stock.arm_presets, *stock.gripper_presets]]
+    return store.model_copy(
+        update={
+            "profiles": own(store.profiles, stock.profiles),
+            "arm_presets": own(store.arm_presets, stock.arm_presets),
+            "gripper_presets": own(store.gripper_presets, stock.gripper_presets),
+            "shipped_deleted": sorted(one for one in stocked if one not in held),
+        }
+    )
+
+
+def load(workcell: anvil.workcell.WorkcellConfig | None) -> TuningStore:
+    """Every profile and preset: the shipped ones for `workcell`'s robot, then the operator's own."""
+    return _with_shipped(saved=config.load_preferences().tuning, workcell=workcell)
+
+
+def edit[T](
+    change: Callable[[TuningStore], T], workcell: anvil.workcell.WorkcellConfig | None
+) -> tuple[TuningStore, T]:
+    """Makes `change` to the store as `load` reads it now, read and saved as one change to the preferences, so of two
+    edits at once each keeps the other's; a refusal `change` raises saves nothing. The store saved, as `load` reads it,
+    and what `change` gave."""
     returned: list[T] = []
+    stores: list[TuningStore] = []
 
     def changed(preferences: config.Preferences) -> config.Preferences:
-        store = preferences.tuning.model_copy(deep=True)
+        store = _with_shipped(saved=preferences.tuning, workcell=workcell)
         returned.append(change(store))
+        stores.append(store)
+        return preferences.model_copy(update={"tuning": _without_shipped(store=store, workcell=workcell)})
+
+    config.update_preferences(change=changed)
+    return stores[-1], returned[0]
+
+
+def restore_shipped() -> None:
+    """Puts every shipped profile and preset back as shipped: those changed and those deleted. The operator's own are
+    left as they are."""
+
+    def restored(preferences: config.Preferences) -> config.Preferences:
+        saved = preferences.tuning
+        store = saved.model_copy(
+            update={
+                "profiles": [one for one in saved.profiles if not is_shipped(one.id)],
+                "arm_presets": [one for one in saved.arm_presets if not is_shipped(one.id)],
+                "gripper_presets": [one for one in saved.gripper_presets if not is_shipped(one.id)],
+                "shipped_deleted": [],
+            }
+        )
         return preferences.model_copy(update={"tuning": store})
 
-    return config.update_preferences(change=changed).tuning, returned[0]
+    config.update_preferences(change=restored)
 
 
 def profile(store: TuningStore, profile_id: int) -> TuningProfile:
@@ -154,29 +362,45 @@ def profile_view(
         **profile.model_dump(),
         unfit=None if workcell is None else unfit(preset=arms, workcell=workcell, controllers=controllers),
         active=store.active.get(profile.controller) == profile.id,
+        shipped=is_shipped(profile.id),
     )
 
 
 def arm_preset_view(
     store: TuningStore, preset: ArmPreset, workcell: anvil.workcell.WorkcellConfig | None, controllers: list[str]
 ) -> ArmPresetView:
-    """`preset` judged against `workcell`'s robot, which holds `controllers`, with the profiles made with it."""
+    """`preset` judged against `workcell`'s robot, which holds `controllers`, with the profiles made with it and the
+    gains it holds for each of the robot's arms."""
     return ArmPresetView(
         **preset.model_dump(),
         unfit=None if workcell is None else unfit(preset=preset, workcell=workcell, controllers=controllers),
         profiles=[profile.id for profile in with_arm_preset(store=store, preset_id=preset.id)],
+        on_arms=None if workcell is None else [gains_for(preset=preset, arm=arm) for arm in workcell.robot.arms],
+        shipped=is_shipped(preset.id),
     )
 
 
 def gripper_preset_view(
     store: TuningStore, preset: GripperPreset, workcell: anvil.workcell.WorkcellConfig | None
 ) -> GripperPresetView:
-    """`preset` judged against `workcell`'s arms, with the profiles made with it."""
+    """`preset` judged against `workcell`'s arms, with the profiles made with it and the settings it holds for each of
+    the arms that carry its gripper."""
     return GripperPresetView(
         **preset.model_dump(),
         fits=None if workcell is None else gripper_fits(preset=preset, workcell=workcell),
         profiles=[profile.id for profile in with_gripper_preset(store=store, preset_id=preset.id)],
+        on_arms=None if workcell is None else [settings_for(preset=preset, arm=arm) for arm in workcell.robot.arms],
+        shipped=is_shipped(preset.id),
     )
+
+
+def settings_for(preset: GripperPreset, arm: anvil.workcell.ArmConfig) -> GripperSettings | None:
+    """The settings `preset` holds for `arm`'s gripper: its own, by name, else the preset's; `None` for an arm that
+    carries another gripper."""
+    if gripper_of(arm) != preset.gripper:
+        return None
+    own = preset.arms.get(arm.name, preset)
+    return GripperSettings(kp=own.kp, kd=own.kd, assist=dict(own.assist))
 
 
 def applied(
@@ -205,10 +429,10 @@ def applied(
         if arm_gains.tcp_max_mps is not None:
             arm_tuning["speed"]["tcp_max_mps"] = arm_gains.tcp_max_mps
         gripper = arm_tuning["gripper"]
-        if grip is not None and gripper is not None and gripper_of(arm) == grip.gripper:
-            own = grip.arms.get(arm.name, grip)
+        own = None if grip is None else settings_for(preset=grip, arm=arm)
+        if own is not None and gripper is not None:
             gripper["kp"], gripper["kd"] = own.kp, own.kd
-            gripper["assist"] = dict(own.assist)
+            gripper["assist"] = own.assist
     return settings
 
 
@@ -334,13 +558,13 @@ def unused(made_with: list[TuningProfile], what: str) -> None:
 
 def remember_active(controller: str, profile_id: int) -> None:
     """Keeps `profile_id` as the profile `controller` is on, which the next robot up starts it on."""
-    edit(change=lambda store: store.active.update({controller: profile_id}))
+    edit(change=lambda store: store.active.update({controller: profile_id}), workcell=None)
 
 
 def forget_active(controller: str) -> None:
-    """A retune by hand leaves `controller` on no profile, so the next robot up starts it on the workcell's tuning."""
-    if controller in load().active:
-        edit(change=lambda store: store.active.pop(controller, None))
+    """Leaves `controller` on no profile, so the next robot up starts it on the workcell's tuning."""
+    if controller in load(workcell=None).active:
+        edit(change=lambda store: store.active.pop(controller, None), workcell=None)
 
 
 def apply_kept(
@@ -349,7 +573,7 @@ def apply_kept(
     """Retunes each controller of `handles` to the profile it was last switched to, as the robot comes up on
     `workcell`. One that was deleted, no longer fits or the controller refuses is forgotten, the controller left on the
     workcell's tuning, so a stale profile never keeps the robot down."""
-    store = load()
+    store = load(workcell=workcell)
     forgotten: dict[str, int] = {}
     for controller, profile_id in store.active.items():
         handle = handles.get(controller)
@@ -369,7 +593,7 @@ def apply_kept(
                 del saved.active[controller]
 
     if forgotten:
-        edit(change=forget)
+        edit(change=forget, workcell=workcell)
 
 
 def _kept_gone(

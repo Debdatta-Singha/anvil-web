@@ -2,6 +2,7 @@ import { RefreshCw } from 'lucide-react'
 
 import { call, client, type RobotStatus } from '@/api/client'
 import { POSE_TEXT, useGloves, type GloveSide, type GlovesStatus } from '@/api/gloves'
+import { useHostLimits } from '@/api/robot'
 import { ErrorNote } from '@/components/ErrorNote'
 import { Button } from '@/components/ui/Button'
 import { Card, CardLabel } from '@/components/ui/Card'
@@ -155,6 +156,7 @@ function Calibration({ status, pending, run }: CardProps) {
 
 function Hands({ status, robot, pending, run }: CardProps & { robot: RobotStatus | undefined }) {
   const up = robot !== undefined && robot.phase !== 'down' && robot.phase !== 'failed'
+  const noHands = useHostLimits().hands
   const differing = status.hands.filter((hand) => hand.mount === 'differs')
   return (
     <Card className="gap-3">
@@ -163,14 +165,16 @@ function Hands({ status, robot, pending, run }: CardProps & { robot: RobotStatus
         <Button
           size="sm"
           variant="ghost"
-          disabled={pending}
+          disabled={pending || noHands !== null}
           onClick={() => run('scan', () => call(client.POST('/api/v1/gloves/scan')))}
         >
           <RefreshCw />
           {status.scanned ? 'Rescan' : 'Scan'}
         </Button>
       </div>
-      {!status.scanned ? (
+      {noHands !== null ? (
+        <p className="text-sm text-warn">{noHands}</p>
+      ) : !status.scanned ? (
         <p className="text-sm text-muted">Scan the CAN interfaces for the hands; it asks them without moving them.</p>
       ) : status.hands.length === 0 ? (
         <p className="text-sm text-muted">No RealHand answered on any CAN interface. Is each one powered?</p>

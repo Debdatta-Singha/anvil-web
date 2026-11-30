@@ -1,7 +1,8 @@
 # Run on real arms
 
 Take a script that works in the sim, as the [quickstart](../tutorials/quickstart.md) does, to the arms on your bench:
-check the bench, bring the drives up, and take them down again without dropping an arm.
+check the bench, bring the drives up, and take them down again without dropping an arm. Real arms need a Linux machine;
+[`anvil.hw.host_unsupported()`][anvil.hw.host_unsupported] says why when this one cannot drive them.
 
 ```python
 --8<-- "hardware/run_on_arms.py"
@@ -31,15 +32,15 @@ Print [`render()`][anvil.hw.Report.render]: one line per finding, each `pass`, `
 when [`Report.ok`][anvil.hw.Report.ok] is true:
 
 - **fail**: the bench is not this workcell: a drive is another motor model than the description says, or not on
-  Anvil firmware, a motor answers where the arm has none, an arm's drives say it is the other side. The line says
-  what was found, where, and what to do.
+  Anvil firmware, or an arm's drives say it is the other side. The line says what was found, where, and what to do.
 - **missing**: a drive, bus or camera did not answer. By default that holds the run up too. To run without it, check
   with `strict=False` and enable with `hw.enable(require_enabled=False)`; the arm comes up without that part. A drive
   that did not enable is not driven, as each snapshot's [`driven`][anvil.control.Snapshot.driven] says, and a trajectory
   of the rest plays without it. An arm none of whose drives answered is a **fail** either way: there is no arm to bring
   up. A gripper's drive is never required: one that did not answer is a **warn**, and the arm comes up without its
   gripper.
-- **warn**: worth reading, and does not hold the run up.
+- **warn**: worth reading, and does not hold the run up. A motor that answers where the arm has none is one: the arm
+  comes up as the workcell declares it, and that motor is left undriven.
 
 It does not matter what the CAN links are called. [`buses`][anvil.hw.buses] finds each arm on the link its drives
 answer on, by the identity record each drive carries.

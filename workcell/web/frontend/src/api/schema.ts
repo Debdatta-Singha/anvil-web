@@ -69,7 +69,8 @@ export interface paths {
      * Put Robot Sim
      * @description Chooses what Activate brings the robot up on, the sim or the drives on the CAN links, kept for the next start.
      *     Only while the robot is down: up, it stays on what it came up on. Open cameras follow at once, and choosing the
-     *     drives closes the sim's world, which is set up again as Activate or a camera next wants it.
+     *     drives closes the sim's world, which is set up again as Activate or a camera next wants it. The drives are refused
+     *     on a host that cannot drive them, as `hardware_unsupported` in `GET /robot` says.
      */
     put: operations['put_robot_sim_api_v1_robot_sim_put']
     post?: never
@@ -390,8 +391,9 @@ export interface paths {
     /**
      * Patch Settings
      * @description A JSON merge-patch over the controller's settings, taken at once, its gains ramping there over the `gain_slew_s`
-     *     preference. The controller is then on no tuning profile. Refused for an arm's `guards.limits.position` or
-     *     `guards.gain_slew_ns` other than the `position_limits` and `gain_slew_s` preferences set: they alone change them.
+     *     preference. The controller stays on its tuning profile, which the patch is a change to that nothing keeps: the next
+     *     robot up starts on the profile as saved. Refused for an arm's `guards.limits.position` or `guards.gain_slew_ns`
+     *     other than the `position_limits` and `gain_slew_s` preferences set: they alone change them.
      */
     patch: operations['patch_settings_api_v1_controllers__controller__settings_patch']
     trace?: never
@@ -413,6 +415,49 @@ export interface paths {
      *     and its other IK parameters are not kept.
      */
     post: operations['post_settings_save_api_v1_controllers__controller__settings_save_post']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/controllers/{controller}/settings/calibration': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * Get Settings Calibration
+     * @description Whether the saved workcell holds the calibration `controller` runs, each chain joint's gravity correction and
+     *     `ee_pose`'s rest posture: `POST .../save-calibration` saves it.
+     */
+    get: operations['get_settings_calibration_api_v1_controllers__controller__settings_calibration_get']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/controllers/{controller}/settings/save-calibration': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    /**
+     * Post Settings Save Calibration
+     * @description Saves into the saved workcell what `controller` runs that is the robot's own and no profile's: each chain
+     *     joint's gravity correction, onto the arm, and `ee_pose`'s rest posture, into its section's IK. Its gains, speeds
+     *     and gripper settings are left as the workcell has them.
+     */
+    post: operations['post_settings_save_calibration_api_v1_controllers__controller__settings_save_calibration_post']
     delete?: never
     options?: never
     head?: never
@@ -512,6 +557,28 @@ export interface paths {
     patch?: never
     trace?: never
   }
+  '/api/v1/tuning/shipped/restore': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    /**
+     * Post Tuning Shipped Restore
+     * @description Puts the profiles and presets every robot ships with back as shipped, those changed and those deleted, and
+     *     answers every profile and preset there then is. The operator's own are left alone, and a controller on a profile
+     *     put back is applied it again.
+     */
+    post: operations['post_tuning_shipped_restore_api_v1_tuning_shipped_restore_post']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
   '/api/v1/tuning/arm-presets': {
     parameters: {
       query?: never
@@ -523,8 +590,8 @@ export interface paths {
     put?: never
     /**
      * Post Arm Preset
-     * @description Saves a preset of the arm gains and speeds the controller runs now, answering it. Refused while the robot is
-     *     down.
+     * @description Saves a preset of the arm gains and speeds `body` gives, else of those the controller runs now, answering it.
+     *     With none given it is refused while the robot is down.
      */
     post: operations['post_arm_preset_api_v1_tuning_arm_presets_post']
     delete?: never
@@ -552,7 +619,7 @@ export interface paths {
     head?: never
     /**
      * Patch Arm Preset
-     * @description Renames or recaptures the arm preset as `body` says, answering it as changed.
+     * @description Renames the arm preset, and gives it new gains and speeds, as `body` says, answering it as changed.
      */
     patch: operations['patch_arm_preset_api_v1_tuning_arm_presets__preset_id__patch']
     trace?: never
@@ -568,8 +635,8 @@ export interface paths {
     put?: never
     /**
      * Post Gripper Preset
-     * @description Saves a preset of the gripper settings the controller runs now, answering it. Refused while the robot is
-     *     down.
+     * @description Saves a preset of the gripper settings `body` gives, else of those the controller runs now, answering it. With
+     *     none given it is refused while the robot is down.
      */
     post: operations['post_gripper_preset_api_v1_tuning_gripper_presets_post']
     delete?: never
@@ -597,7 +664,7 @@ export interface paths {
     head?: never
     /**
      * Patch Gripper Preset
-     * @description Renames or recaptures the gripper preset as `body` says, answering it as changed.
+     * @description Renames the gripper preset, and gives it new settings, as `body` says, answering it as changed.
      */
     patch: operations['patch_gripper_preset_api_v1_tuning_gripper_presets__preset_id__patch']
     trace?: never
@@ -1838,7 +1905,7 @@ export interface paths {
     }
     /**
      * Get Recording Channels
-     * @description Every channel declared, the drivers' own among them.
+     * @description Every channel declared, the drivers' own among them, each with whether an export to LeRobot reads it.
      */
     get: operations['get_recording_channels_api_v1_recording_channels_get']
     /**
@@ -1990,6 +2057,29 @@ export interface paths {
     get: operations['get_episodes_api_v1_episodes_get']
     put?: never
     post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/episodes/move': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    /**
+     * Post Episodes Move
+     * @description Moves each of `body.episodes`, `<session>/<index>`, into the session `body.session`, made when there is none, as
+     *     its next episodes, each with its layout. What an episode says about itself keeps the session and task it was
+     *     recorded under. A compression of one is stopped first, its file left as it was. Refused for the episode being
+     *     recorded and one being exported.
+     */
+    post: operations['post_episodes_move_api_v1_episodes_move_post']
     delete?: never
     options?: never
     head?: never
@@ -2231,11 +2321,34 @@ export interface paths {
     /**
      * Post Lerobot Datasets
      * @description Exports every episode of each of `body.sessions` and each of `body.episodes` into a new LeRobot dataset on the
-     *     box, encoding their video: minutes of CPU. An episode cut off by a crash is left out, as the `lerobot` event the
-     *     export starts with says. Refused unless the robot is idle, and canceled, nothing kept, once it is not. A `lerobot`
-     *     event says when it is done, or why it was not.
+     *     box, named, framed and encoded as `body` says, its columns `body.features`, encoding their video: minutes of CPU.
+     *     An episode cut off by a crash is left out, as the `lerobot` event the export starts with says. Refused unless the
+     *     robot is idle, and canceled, nothing kept, once it is not. A `lerobot` event says when it is done, with the frames
+     *     it left out, or why it was not.
      */
     post: operations['post_lerobot_datasets_api_v1_lerobot_datasets_post']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/lerobot/choices': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    /**
+     * Post Lerobot Choices
+     * @description What the episodes picked offer an export to make its features of, read from their summaries in moments: the
+     *     cameras and the channels every one of them holds, the numbers in each channel, the features an export of them has
+     *     when it is given none, and why one with `body.features` is refused, where it is.
+     */
+    post: operations['post_lerobot_choices_api_v1_lerobot_choices_post']
     delete?: never
     options?: never
     head?: never
@@ -2837,6 +2950,27 @@ export interface paths {
     patch?: never
     trace?: never
   }
+  '/api/v1/telemetry/errors': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    /**
+     * Post Telemetry Error
+     * @description Records an error the page caught in its own code, sent on with the backend's own: nothing with telemetry
+     *     switched off.
+     */
+    post: operations['post_telemetry_error_api_v1_telemetry_errors_post']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
   '/api/v1/system/network': {
     parameters: {
       query?: never
@@ -3043,17 +3177,22 @@ export interface components {
     }
     /**
      * ArmPresetCreate
-     * @description `POST /tuning/arm-presets`: a preset saved from the arm gains and speeds `controller` runs now.
+     * @description `POST /tuning/arm-presets`: a preset of `controller`'s arm gains and speeds, those in `tuning`, an entry per arm
+     *     of the workcell's robot in its order, `null` for an arm the controller does not drive; left out, those the
+     *     controller runs now, which needs the robot up.
      */
     ArmPresetCreate: {
       name: components['schemas']['Name']
       /** Controller */
       controller: string
+      /** Tuning */
+      tuning?: (components['schemas']['TunedArm'] | null)[] | null
     }
     /**
      * ArmPresetPatch
-     * @description `PATCH /tuning/arm-presets/{id}`: a new name, and `capture` takes the arm gains and speeds its controller runs
-     *     now. Every profile made with it that its controller is on is applied again once edited.
+     * @description `PATCH /tuning/arm-presets/{id}`: a new name, and new gains and speeds: those in `tuning`, as `POST` takes them,
+     *     or with `capture` those its controller runs now. Every profile made with it that its controller is on is applied
+     *     again once edited.
      */
     ArmPresetPatch: {
       name?: components['schemas']['Name'] | null
@@ -3062,11 +3201,15 @@ export interface components {
        * @default false
        */
       capture: boolean
+      /** Tuning */
+      tuning?: (components['schemas']['TunedArm'] | null)[] | null
     }
     /**
      * ArmPresetView
      * @description One arm preset as `GET /tuning/profiles` lists it: why it cannot be applied to the workcell's robot, `null` when
-     *     it can, and the profiles made with it, by number.
+     *     it can, the profiles made with it, by number, the gains it holds for each arm of the workcell's robot, in the
+     *     robot's order, `null` for an arm it holds none for and throughout with no workcell to judge it against, and whether
+     *     it is one every robot ships with.
      */
     ArmPresetView: {
       /** Id */
@@ -3081,6 +3224,10 @@ export interface components {
       unfit: string | null
       /** Profiles */
       profiles: number[]
+      /** On Arms */
+      on_arms: (components['schemas']['ArmKindGains'] | null)[] | null
+      /** Shipped */
+      shipped: boolean
     }
     /** Format: base64 */
     Base64: string
@@ -3206,6 +3353,15 @@ export interface components {
       lines: string[]
       /** Actuators */
       actuators: components['schemas']['BurnInActuator'][]
+    }
+    /**
+     * CalibrationSaved
+     * @description `GET /controllers/{controller}/settings/calibration`: whether the saved workcell holds the calibration the
+     *     controller runs.
+     */
+    CalibrationSaved: {
+      /** Saved */
+      saved: boolean
     }
     /**
      * CameraControl
@@ -3495,8 +3651,11 @@ export interface components {
     }
     /**
      * DatasetExportStart
-     * @description `POST /lerobot/datasets`: every episode of each of `sessions` and each of `episodes`, `<session>/<index>`, into
-     *     one new LeRobot dataset, its videos encoded with `codec`.
+     * @description `POST /lerobot/datasets`: the episodes picked into one new LeRobot dataset named `name`, `None` for its first
+     *     session's name and the time, its videos encoded with `codec`, its frames those of `anchor_camera`, `None` for the
+     *     first camera by name, `fallback_task` the task of an episode recorded without one, `None` for `unspecified`, and
+     *     its columns `features`, in order, `None` for the joints and every camera the episodes recorded, the `features` of
+     *     `POST /lerobot/choices`.
      */
     DatasetExportStart: {
       /**
@@ -3509,8 +3668,30 @@ export interface components {
        * @default []
        */
       episodes: string[]
+      /** Name */
+      name?: string | null
       /** @default h264 */
       codec: components['schemas']['VideoCodec']
+      /** Anchor Camera */
+      anchor_camera?: string | null
+      /** Fallback Task */
+      fallback_task?: string | null
+      /** Features */
+      features?: components['schemas']['ExportFeature'][] | null
+    }
+    /**
+     * DeclaredChannel
+     * @description `GET /recording/channels`: a channel declared, and whether an export to LeRobot reads its fields, which it does
+     *     of the encodings `anvil.recorder.EXPORTED_ENCODINGS` names.
+     */
+    DeclaredChannel: {
+      /** Topic */
+      topic: string
+      /** Message Encoding */
+      message_encoding: string
+      schema?: components['schemas']['ChannelSchema'] | null
+      /** Exported */
+      exported: boolean
     }
     /**
      * DetectedArm
@@ -3790,6 +3971,17 @@ export interface components {
       note?: string | null
     }
     /**
+     * EpisodesMove
+     * @description `POST /episodes/move`: each of `episodes`, `<session>/<index>`, into the session `session`, which is made when
+     *     there is none.
+     */
+    EpisodesMove: {
+      /** Episodes */
+      episodes: string[]
+      /** Session */
+      session: string
+    }
+    /**
      * ErrorBody
      * @description Every error the API replies with. `findings` is the readiness report's, for a robot that would not come up.
      */
@@ -3861,6 +4053,7 @@ export interface components {
       | 'too_large'
       | 'can_card_lost'
       | 'driver_doesnt_fit'
+      | 'no_hardware'
       | 'no_mode'
       | 'no_sequence'
       | 'not_an_episode'
@@ -3905,6 +4098,61 @@ export interface components {
       at: string
     }
     /**
+     * ExportChannel
+     * @description One channel every episode picked holds, as `anvil.recorder.ExportChannel` states it: its topic, how its messages
+     *     are encoded, whether a program of the customer's logged it rather than the recorder writing it, each number in it
+     *     a feature can take, by its path, and why an export reads none of them, where it cannot, as for a channel that is
+     *     neither JSON nor protobuf.
+     */
+    ExportChannel: {
+      /** Topic */
+      topic: string
+      /** Message Encoding */
+      message_encoding: string
+      /** Logged */
+      logged: boolean
+      /** Fields */
+      fields: string[]
+      /** Refused */
+      refused: string | null
+    }
+    /**
+     * ExportChoices
+     * @description What the episodes picked offer an export, as `anvil.recorder.ExportChoices` states it: the features an export
+     *     of them has when it is given none, the cameras every one of them recorded, and every other channel they all
+     *     hold; and why the SDK refuses an export of them with the features asked about, `None` where it does not.
+     */
+    ExportChoices: {
+      /** Features */
+      features: components['schemas']['ExportFeature'][]
+      /** Cameras */
+      cameras: string[]
+      /** Channels */
+      channels: components['schemas']['ExportChannel'][]
+      /** Refused */
+      refused: string | null
+    }
+    /**
+     * ExportChoicesAsk
+     * @description `POST /lerobot/choices`: the episodes picked, and the `features` an export of them would be given, `None` for
+     *     the ones it has when it is given none.
+     */
+    ExportChoicesAsk: {
+      /**
+       * Sessions
+       * @default []
+       */
+      sessions: string[]
+      /**
+       * Episodes
+       * @default []
+       */
+      episodes: string[]
+      /** Features */
+      features?: components['schemas']['ExportFeature'][] | null
+    }
+    ExportFeature: components['schemas']['VectorFeature'] | components['schemas']['VideoFeature']
+    /**
      * FaultReplay
      * @description `GET /robot/fault-replay`: the loop's last seconds before the robot's latest fault, oldest first, sampled at the
      *     rate the page plays them back at; `at` is when the fault was seen, on the backend's wall clock, and `why` what
@@ -3920,6 +4168,25 @@ export interface components {
       why: string
       /** Frames */
       frames: components['schemas']['ReplayFrame'][]
+    }
+    /**
+     * FieldsSource
+     * @description A source of a `VectorFeature`, as `anvil.recorder.Fields` states one: the numbers at `paths` of the latest
+     *     message on `topic`, a channel recorded as JSON or protobuf, a frame left out as stale once that message is older
+     *     than `max_age_ns`, `None` for the SDK's own measure of it.
+     */
+    FieldsSource: {
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      kind: 'fields'
+      /** Topic */
+      topic: string
+      /** Paths */
+      paths: string[]
+      /** Max Age Ns */
+      max_age_ns?: number | null
     }
     /**
      * Finding
@@ -4179,8 +4446,9 @@ export interface components {
     }
     /**
      * GripperPresetCreate
-     * @description `POST /tuning/gripper-presets`: a preset saved from the settings `controller` runs `gripper` (`family/vN`)
-     *     with now, the first arm's gripper when none is named.
+     * @description `POST /tuning/gripper-presets`: a preset of `gripper`'s settings (`family/vN`), the first arm's gripper when
+     *     none is named: those in `tuning`, as `POST /tuning/arm-presets` takes it; left out, those `controller` runs now,
+     *     which needs the robot up.
      */
     GripperPresetCreate: {
       name: components['schemas']['Name']
@@ -4188,22 +4456,28 @@ export interface components {
       controller: string
       /** Gripper */
       gripper?: string | null
+      /** Tuning */
+      tuning?: (components['schemas']['TunedArm'] | null)[] | null
     }
     /**
      * GripperPresetPatch
-     * @description `PATCH /tuning/gripper-presets/{id}`: a new name, and `capture_from` names the controller whose gripper settings
-     *     the preset takes as it runs them now. Every profile made with it that its controller is on is applied again once
-     *     edited.
+     * @description `PATCH /tuning/gripper-presets/{id}`: a new name, and new settings: those in `tuning`, as `POST
+     *     /tuning/arm-presets` takes it, or those the controller `capture_from` names runs now. Every profile made with it
+     *     that its controller is on is applied again once edited.
      */
     GripperPresetPatch: {
       name?: components['schemas']['Name'] | null
       /** Capture From */
       capture_from?: string | null
+      /** Tuning */
+      tuning?: (components['schemas']['TunedArm'] | null)[] | null
     }
     /**
      * GripperPresetView
      * @description One gripper preset as `GET /tuning/profiles` lists it: whether an arm of the workcell carries its gripper,
-     *     `null` with no workcell to judge it against, and the profiles made with it, by number.
+     *     `null` with no workcell to judge it against, the profiles made with it, by number, the settings it holds for each
+     *     arm of the workcell's robot, in the robot's order, `null` for an arm carrying another gripper and throughout with
+     *     no workcell, and whether it is one every robot ships with.
      */
     GripperPresetView: {
       /** Kp */
@@ -4231,6 +4505,10 @@ export interface components {
       fits: boolean | null
       /** Profiles */
       profiles: number[]
+      /** On Arms */
+      on_arms: (components['schemas']['GripperSettings'] | null)[] | null
+      /** Shipped */
+      shipped: boolean
     }
     /**
      * GripperSettings
@@ -4438,6 +4716,18 @@ export interface components {
       relative_to_t_ns?: number | null
     }
     /**
+     * JointsSource
+     * @description A source of a `VectorFeature`, as `anvil.recorder.Joints` states one: every actuator's position as the tick
+     *     measured it, or as the same tick commanded it.
+     */
+    JointsSource: {
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      kind: 'commanded_joints' | 'measured_joints'
+    }
+    /**
      * KeepOutGap
      * @description How near the robot stands to one keep-out box: the box, by name, its nearest link, and the gap, meters, zero
      *     where the robot is inside it.
@@ -4548,8 +4838,9 @@ export interface components {
     }
     /**
      * LiveStatus
-     * @description The live view to Foxglove: the port it serves on, `None` while it does not, which is while the preferences'
-     *     `foxglove_live` is off or the robot is down; and why its last start failed, until it is turned off or starts.
+     * @description The live view to Foxglove: the port it serves on, the preferences' `foxglove_live_port`, `None` while it does
+     *     not, which is while the preferences' `foxglove_live` is off or the robot is down; and why its last start failed,
+     *     until it is turned off, moved to another port or starts.
      */
     LiveStatus: {
       /** Port */
@@ -4840,6 +5131,25 @@ export interface components {
       action: components['schemas']['ProtectionAction']
     }
     /**
+     * PageCrash
+     * @description `POST /telemetry/errors`: an error the page caught in its own code, as `mechanism` caught it, on the page at
+     *     `path` in the browser `user_agent` names; `component_stack` the components it was drawing, where React says.
+     */
+    PageCrash: {
+      exception: components['schemas']['PageException']
+      /**
+       * Mechanism
+       * @enum {string}
+       */
+      mechanism: 'react' | 'onerror' | 'onunhandledrejection'
+      /** Path */
+      path: string
+      /** User Agent */
+      user_agent: string
+      /** Component Stack */
+      component_stack?: string | null
+    }
+    /**
      * PageEvent
      * @description `POST /telemetry/events`: something only the page knows happened, named as Amplitude names events, with what it
      *     carries, in the session the page keeps: the start of this browser's run of events, milliseconds since the Unix
@@ -4857,6 +5167,30 @@ export interface components {
       }
       /** Session Id */
       session_id: number
+    }
+    /**
+     * PageException
+     * @description An error the page's JavaScript threw: its type by name, what it says, and its stack, outermost first.
+     */
+    PageException: {
+      /** Type */
+      type: string
+      /** Value */
+      value: string
+      /** Frames */
+      frames: components['schemas']['PageFrame'][]
+    }
+    /**
+     * PageFrame
+     * @description One frame of a stack the page's JavaScript was thrown through: the script's URL, the function, its line.
+     */
+    PageFrame: {
+      /** File */
+      file: string
+      /** Function */
+      function: string
+      /** Line */
+      line: number
     }
     /**
      * Phase
@@ -4972,9 +5306,8 @@ export interface components {
     PoseFrame: 'world' | 'gripper'
     /**
      * Preferences
-     * @description What the operator last chose: the teleop driver the command center offers first, with its options, and who
-     *     drives once the robot is up, teleop, the policy or both, and whether a policy deployed runs with DAgger, where
-     *     episodes are
+     * @description What the operator last chose: the teleop driver the command center offers first, with its options, and who drives
+     *     once the robot is up, teleop, the policy or both, and whether a policy deployed runs with DAgger, where episodes are
      *     recorded, LeRobot datasets exported and projects made, the pinned session, which a recording that names none goes
      *     into, the setup guide's progress, the Quest's configuration and the keyboard's, their bindings among them, the
      *     leaders' force feedback, the temperatures short of a drive's cutoff and the shares of a motor's torque at which the
@@ -4983,16 +5316,16 @@ export interface components {
      *     happens as the arms close on themselves and on each keep-out box, and how near the arms are let come to themselves
      *     before they are held, how long a retuned gain takes to get where it was sent, the tuning profiles, the annotations
      *     an operator pins, whether every finished episode is compressed while the robot is idle, whether the robot is served
-     *     live to Foxglove while it is up, whether Activate brings the robot up in the sim rather than on the drives, which
-     *     only `PUT /robot/sim` changes, and the scene the sim stands it in, the port the web app serves on, which only `PUT
-     *     /system/port` changes, which experimental features the page shows, each on its own: the Quest's operator in the
-     *     robot's 3D view, collision avoidance, exporting episodes to LeRobot datasets on the box, and driving RealHands from
-     *     UDCap gloves, with each glove's calibration by its name, and whether the 3D view draws where each gripper can reach,
-     *     what it tints each link by, whether it draws the pose the arms are told to go to, a flash on each joint a guard or a
-     *     limit clamps, each gripper's trail and which cameras' views with their live images, which coordinate frames the 3D
-     *     views draw, and whether Inspect draws an episode's arms in 3D; whether the cameras' images are shown only on the
-     *     box's own screen, which only that screen changes; what the header's health counts the frames lost over and the
-     *     share lost past which it warns; and the share of an episode's data lost past which the episode is marked lossy.
+     *     live to Foxglove while it is up, and the port it is served on, whether Activate brings the robot up in the sim
+     *     rather than on the drives, which only `PUT /robot/sim` changes, and the scene the sim stands it in, the port the web
+     *     app serves on, which only `PUT /system/port` changes, which experimental features the page shows, each on its own:
+     *     collision avoidance, and driving RealHands from UDCap gloves, with each glove's calibration by its name, and whether
+     *     the 3D view draws where each gripper can reach, what it tints each link by, whether it draws the pose the arms are
+     *     told to go to, a flash on each joint a guard or a limit clamps, each gripper's trail and which cameras' views with
+     *     their live images, which coordinate frames the 3D views draw, and whether Inspect draws an episode's arms in 3D;
+     *     whether the cameras' images are shown only on the box's own screen, which only that screen changes; what the
+     *     header's health counts the frames lost over and the share lost past which it warns; the share of an episode's data
+     *     lost past which the episode is marked lossy; and the features the last export to LeRobot was given.
      */
     Preferences: {
       /** Driver */
@@ -5038,6 +5371,8 @@ export interface components {
        * Format: path
        */
       projects_root?: string
+      /** Lerobot Features */
+      lerobot_features?: components['schemas']['ExportFeature'][] | null
       /** Pinned Session */
       pinned_session?: string | null
       /**
@@ -5114,7 +5449,8 @@ export interface components {
        *       "arm_presets": [],
        *       "gripper_presets": [],
        *       "next_id": 1,
-       *       "active": {}
+       *       "active": {},
+       *       "shipped_deleted": []
        *     }
        */
       tuning: components['schemas']['TuningStore']
@@ -5136,20 +5472,15 @@ export interface components {
        */
       foxglove_live: boolean
       /**
-       * Operator Avatar
-       * @default false
+       * Foxglove Live Port
+       * @default 8765
        */
-      operator_avatar: boolean
+      foxglove_live_port: number
       /**
        * Collision Avoidance
        * @default false
        */
       collision_avoidance: boolean
-      /**
-       * Lerobot Export
-       * @default false
-       */
-      lerobot_export: boolean
       /**
        * Udcap Gloves
        * @default false
@@ -5431,8 +5762,9 @@ export interface components {
     /**
      * RecordingChannel
      * @description `PUT /recording/channels`: a channel of a client's own, a sensor's say, as `anvil.recorder.Channel` states it:
-     *     its topic, e.g. `/wrist/force`, how its messages are encoded, `json`, `protobuf`, `cdr`, `ros1`, `flatbuffer`,
-     *     `cbor` or `msgpack`, and the schema they follow, required for all but JSON, CBOR and msgpack.
+     *     its topic, e.g. `/wrist/force`, how its messages are encoded, and the schema they follow, required for all but
+     *     JSON, CBOR and msgpack. Preferred encodings: `json` and `protobuf`, the two an export to LeRobot reads fields of.
+     *     Also recorded, and drawn by Foxglove, but never exported: `cdr`, `ros1`, `flatbuffer`, `cbor` and `msgpack`.
      */
     RecordingChannel: {
       /** Topic */
@@ -5598,7 +5930,9 @@ export interface components {
      * @description The robot as `GET /robot` reports it. The loop's numbers are `None` while there is no loop to read. `faults`
      *     is every drive reporting a fault right now: the robot stays `up` through one, and the page says what to do.
      *     `estoppable` is whether `POST /robot/estop` has something moving the arms to stop. `started_despite` is each part
-     *     that did not answer when the robot came up with strict start off, which it would otherwise have refused on.
+     *     that did not answer when the robot came up with strict start off, which it would otherwise have refused on, and
+     *     `started_with` each warning the readiness check gave of a whole CAN interface as it came up, a motor answering that
+     *     the workcell drives nothing with among them.
      *     `position_limits` is whether the controllers hold the arms to their travel, and `collision_avoidance` whether the
      *     collision rules act on the arms, each `None` while the robot is down.
      *     `keep_out` is how near the arms stand to each of the workcell's keep-out boxes, as the collision stop last
@@ -5609,8 +5943,12 @@ export interface components {
      *     is none. An actuator whose drive has not answered since the robot came up, or has gone silent, has no measured
      *     position: its `q_rad` entry is `None`, and so is its arm's `tcp`, or for a gripper's drive only the `tcp`'s
      *     `grip_m`. `sim` is whether the robot is in the sim: up,
-     *     what it came up on; down, what Activate brings it up on, as `PUT /robot/sim` chose. `protection` is what motor
-     *     protection makes of the motors' temperatures and torques, nothing over any level while the robot is down.
+     *     what it came up on; down, what Activate brings it up on, as `PUT /robot/sim` chose. `hardware_unsupported` is why
+     *     this host cannot drive the hardware, as `anvil.hw.host_unsupported` says, `None` where it can; while it is set,
+     *     `sim` is always true. `cameras_unsupported` is why no UVC camera opens or lists on this host, as
+     *     `anvil.camera.host_unsupported` says, `None` where one can, and `hands_unsupported` why no RealHand opens or scans,
+     *     as `anvil.hw.RealHand.host_unsupported` says. `protection` is what motor protection makes of the motors'
+     *     temperatures and torques, nothing over any level while the robot is down.
      *     `policy` is who has the arms and what the policy has sent, `None` until the policy is first handed them since the
      *     robot came up. `t_ns` is the hw interface's stamp on the tick the loop's numbers, `tcp` and `q_rad` were read at, as
      *     a `state` message from `WS /stream` is stamped: `CLOCK_MONOTONIC` on real drives, simulated time in the sim.
@@ -5625,6 +5963,12 @@ export interface components {
       homed: boolean
       /** Sim */
       sim: boolean
+      /** Hardware Unsupported */
+      hardware_unsupported?: string | null
+      /** Cameras Unsupported */
+      cameras_unsupported?: string | null
+      /** Hands Unsupported */
+      hands_unsupported?: string | null
       /**
        * Estoppable
        * @default false
@@ -5672,6 +6016,11 @@ export interface components {
        * @default []
        */
       started_despite: string[]
+      /**
+       * Started With
+       * @default []
+       */
+      started_with: string[]
       /** Position Limits */
       position_limits?: boolean | null
       /** Collision Avoidance */
@@ -5998,6 +6347,52 @@ export interface components {
       relative_to_t_ns?: number | null
     }
     /**
+     * TunedArm
+     * @description One arm's tuning as a preset takes it, the parts of a controller's `tuning` entry a preset holds: each chain
+     *     joint's gains, the speeds, and the gripper's settings, `null` for an arm whose gripper no controller tunes.
+     */
+    TunedArm: {
+      /** Joints */
+      joints: components['schemas']['TunedJoint'][]
+      speed: components['schemas']['TunedSpeed']
+      gripper: components['schemas']['TunedGripper'] | null
+    }
+    /**
+     * TunedGripper
+     * @description A gripper's gains and grip assist, as a preset takes them.
+     */
+    TunedGripper: {
+      /** Kp */
+      kp: number
+      /** Kd */
+      kd: number
+      /** Assist */
+      assist: {
+        [key: string]: number
+      }
+    }
+    /**
+     * TunedJoint
+     * @description One chain joint's gains, as a preset takes them.
+     */
+    TunedJoint: {
+      /** Kp */
+      kp: number
+      /** Kd */
+      kd: number
+    }
+    /**
+     * TunedSpeed
+     * @description How fast an arm's targets move, as a preset takes it: each chain joint's, degrees per second, and the tool
+     *     frame's, meters per second; `null` for one the controller states none of.
+     */
+    TunedSpeed: {
+      /** Max Dps */
+      max_dps: number[] | null
+      /** Tcp Max Mps */
+      tcp_max_mps: number | null
+    }
+    /**
      * TuningProfile
      * @description A named tuning of one controller, switched to as one: the arm preset it runs the arms on, and the gripper preset
      *     it runs the grippers on, `None` leaving the grippers as they run.
@@ -6044,7 +6439,8 @@ export interface components {
     /**
      * TuningProfileView
      * @description One profile as `GET /tuning/profiles` lists it: why its arm preset cannot be applied to the workcell's robot,
-     *     `null` when it can, and whether its controller is on it, which the next robot up starts the controller on.
+     *     `null` when it can, whether its controller is on it, which the next robot up starts the controller on, and whether
+     *     it is one every robot ships with, changed since or not.
      */
     TuningProfileView: {
       /** Id */
@@ -6061,6 +6457,8 @@ export interface components {
       unfit: string | null
       /** Active */
       active: boolean
+      /** Shipped */
+      shipped: boolean
     }
     /**
      * TuningProfiles
@@ -6082,7 +6480,9 @@ export interface components {
      * TuningStore
      * @description Every tuning profile and the arm and gripper presets they are made of, numbered from `next_id` so a number never
      *     means two things, and the profile each controller was last switched to, by controller, which the next robot up
-     *     starts on.
+     *     starts on. Of the profiles and presets every robot ships with, `anvil_web.tuning` adds them as it reads this, and
+     *     the file holds only those someone changed, under the shipped one's number, and in `shipped_deleted` the numbers of
+     *     those someone deleted.
      */
     TuningStore: {
       /**
@@ -6112,6 +6512,11 @@ export interface components {
       active: {
         [key: string]: number
       }
+      /**
+       * Shipped Deleted
+       * @default []
+       */
+      shipped_deleted: number[]
     }
     /**
      * Unwatched
@@ -6160,6 +6565,22 @@ export interface components {
       travel_rad: number[] | null
     }
     /**
+     * VectorFeature
+     * @description A feature of a LeRobot dataset holding numbers, as `anvil.recorder.VectorFeature` states one: its name in the
+     *     dataset, e.g. `observation.state`, and what fills a row, one source after another.
+     */
+    VectorFeature: {
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      kind: 'vector'
+      /** Key */
+      key: string
+      /** Sources */
+      sources: (components['schemas']['JointsSource'] | components['schemas']['FieldsSource'])[]
+    }
+    /**
      * VideoCodec
      * @description Codec a dataset's videos are encoded with.
      * @enum {string}
@@ -6176,6 +6597,22 @@ export interface components {
       name: string
       /** Aliases */
       aliases: string[]
+    }
+    /**
+     * VideoFeature
+     * @description A feature of a LeRobot dataset holding one camera's frames as video, as `anvil.recorder.VideoFeature` states
+     *     one: its name in the dataset, e.g. `observation.images.wrist`, and the camera.
+     */
+    VideoFeature: {
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      kind: 'video'
+      /** Key */
+      key: string
+      /** Camera */
+      camera: string
     }
     /**
      * ViewFrames
@@ -7452,6 +7889,13 @@ export interface components {
        */
       engage_above: number
       /**
+       * @description An arm no hand drives, its clutch open or latched, floats under the hand on gravity
+       *     compensation alone rather than holding where it was let go of. Off in a configuration saved
+       *     before it existed.
+       * @default false
+       */
+      float_released: boolean
+      /**
        * Format: double
        * @description Commanded width with it fully pulled, meters; how hard the jaws then squeeze is the
        *     gripper description's.
@@ -8099,6 +8543,13 @@ export interface components {
        * @description Clutch closes above this on the side trigger.
        */
       engage_above: number
+      /**
+       * @description An arm no hand drives, its clutch open or latched, floats under the hand on gravity
+       *     compensation alone rather than holding where it was let go of. Off in a configuration saved
+       *     before it existed.
+       * @default false
+       */
+      float_released: boolean
       /**
        * Format: double
        * @description Commanded width with it fully pulled, meters; how hard the jaws then squeeze is the
@@ -9222,6 +9673,86 @@ export interface operations {
       }
     }
   }
+  get_settings_calibration_api_v1_controllers__controller__settings_calibration_get: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        controller: string
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['CalibrationSaved']
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+    }
+  }
+  post_settings_save_calibration_api_v1_controllers__controller__settings_save_calibration_post: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        controller: string
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['WorkcellConfigWire']
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+    }
+  }
   post_settings_reset_api_v1_controllers__controller__settings_reset_post: {
     parameters: {
       query?: never
@@ -9446,6 +9977,44 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['TuningProfileView']
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+    }
+  }
+  post_tuning_shipped_restore_api_v1_tuning_shipped_restore_post: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['TuningProfiles']
         }
       }
       /** @description Refused: `code` says why, `message` what to do */
@@ -12839,7 +13408,7 @@ export interface operations {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['RecordingChannel'][]
+          'application/json': components['schemas']['DeclaredChannel'][]
         }
       }
       /** @description Refused: `code` says why, `message` what to do */
@@ -13207,6 +13776,48 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['Episode'][]
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+    }
+  }
+  post_episodes_move_api_v1_episodes_move_post: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['EpisodesMove']
+      }
+    }
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['SessionInfo']
         }
       }
       /** @description Refused: `code` says why, `message` what to do */
@@ -13823,6 +14434,48 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['Dataset']
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+    }
+  }
+  post_lerobot_choices_api_v1_lerobot_choices_post: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ExportChoicesAsk']
+      }
+    }
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ExportChoices']
         }
       }
       /** @description Refused: `code` says why, `message` what to do */
@@ -15209,6 +15862,46 @@ export interface operations {
     requestBody: {
       content: {
         'application/json': components['schemas']['PageEvent']
+      }
+    }
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+    }
+  }
+  post_telemetry_error_api_v1_telemetry_errors_post: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['PageCrash']
       }
     }
     responses: {

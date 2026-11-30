@@ -1,9 +1,10 @@
-import type { Schemas } from '@/api/client'
-import { statusLabel } from '@/api/motors'
+import { errorText, type Schemas } from '@/api/client'
+import { statusAdvice, statusLabel } from '@/api/motors'
 import { PHASE_LABELS } from '@/api/phases'
+import { ACTIONS, stops } from '@/api/protection'
 import { episodeLabel } from '@/api/teleop'
 import type { CameraConfig } from '@/api/workcell'
-import { camerasOf, episodeNow, jointShort, loopSlow, questProblemOf, type Glance } from '@/pages/control/glance'
+import { camerasOf, episodeNow, jointLabel, loopSlow, type Glance } from '@/pages/control/glance'
 import { armLabel } from '@/pages/robot-info/data'
 import { sentence } from '@/lib/utils'
 
@@ -13,18 +14,25 @@ export type DetailsId = CategoryId | 'leaders'
 export type HealthTone = 'good' | 'warn' | 'bad' | 'neutral'
 
 /**
+ * The one place a problem is said aloud, so that nothing is shouted from several at once. A `banner` across the command
+ * center is for what stopped the robot or leaves it undrivable; a `notice` pops up once and then waits in the bell, for
+ * what needs a look while the robot works; a `card` problem only colors its tile and waits in the tile's details, for
+ * what can go on for a whole session, a camera short of its rate or a headset asleep.
+ */
+export type Surface = 'banner' | 'notice' | 'card'
+
+/**
  * One thing off-nominal, as long as it lasts. `key` names its subject, never its wording, so a camera retried or a
- * check reworded is the same problem still; `text` says it in a line, and `detail`, where there is one, in the
- * backend's own words, which only its details show.
+ * check reworded is the same problem still; `text` says it in a line, and `detail`, where there is one, what to do
+ * about it or the backend's own words.
  */
 export interface Problem {
   key: string
-  /** `bad` where the robot stopped, or its hardware is at risk; `warn` for the rest, which leaves the robot working. */
+  /** `bad` where the robot stopped, its hardware is at risk or a part of the workcell is out; `warn` for the rest. */
   tone: 'warn' | 'bad'
   text: string
   detail?: string
-  /** It stops the robot, or the arms under it: a notification pops up as it comes, where the rest wait to be looked at. */
-  urgent?: boolean
+  surface: Surface
 }
 
 /** One tile of system health: what it says at a glance, and every problem behind its color. */
@@ -41,9 +49,10 @@ export interface HealthInput {
   glance: Glance
   /** Frames the arms' CAN links dropped since the robot came up; `null` without kernel counters, as in the sim. */
   canDrops: number | null
-  /** Whether the CAN links, or the cameras, dropped frames in the last few seconds. */
+  /** Whether the CAN links dropped frames in the last few seconds. */
   canDropsRising: boolean
-  cameraDropsRising: boolean
+  /** The cameras that dropped frames in the last few seconds, by name. */
+  camerasDropping: string[]
   /** Whether the page lost the box it was connected to. */
   disconnected: boolean
   /** The share of frames lost over the window past which the CAN and the cameras are called lossy, percent, as the
@@ -102,6 +111,13 @@ function live(glance: Glance): boolean {
   return phase === 'up' || phase === 'homing' || phase === 'burning_in'
 }
 
+// What each action that stops the arms did, as its banner says it.
+const PROTECTED: Record<string, string> = {
+  hold: 'The arms were frozen where they were, as by the e-stop.',
+  park: 'The arms were taken from what drove them and went back to their park pose.',
+  disable: 'The arms went back to their park pose and the robot was deactivated.',
+}
+
 function control({ glance, disconnected }: HealthInput): Category {
   const { robot } = glance
   const problems: Problem[] = []
@@ -110,19 +126,49 @@ function control({ glance, disconnected }: HealthInput): Category {
       key: 'control:disconnected',
       tone: 'bad',
       text: 'Lost the connection to the robot’s computer',
-      urgent: true,
+      detail: 'Nothing on this page is live until it is back: the page keeps trying.',
+      surface: 'banner',
     })
   }
-  if (robot?.phase === 'failed' || robot?.phase === 'estopped') {
+  if (robot?.phase === 'estopped') {
     problems.push({
       key: 'control:fault',
       tone: 'bad',
-      text: robot.phase === 'estopped' ? 'E-stopped' : 'The robot stopped on a fault',
-      detail: robot.error ?? undefined,
-      urgent: true,
+      text: 'E-stop: the arms are frozen where they were, torque on',
+      detail: 'Release hands the robot back holding there; then Return to home pose or Deactivate as usual.',
+      surface: 'banner',
+    })
+  } else if (robot?.phase === 'failed') {
+    problems.push({
+      key: 'control:fault',
+      tone: 'bad',
+      text: 'The robot stopped on a fault: the drives hold their last command',
+      detail: sentence(robot.error ?? 'the robot failed; Deactivate, then Activate again to recover'),
+      surface: 'banner',
     })
   }
-  const unwatched = robot?.protection?.unwatched ?? []
+  const protection = robot?.protection
+  const action = protection?.action ?? null
+  if (action !== null) {
+    const stopped = stops(action)
+    problems.push({
+      key: 'control:protection',
+      tone: stopped ? 'bad' : 'warn',
+      text: `Motor protection, ${ACTIONS.find((offered) => offered.value === action)?.label.toLowerCase()}: ${
+        protection?.why ?? 'a motor is over one of its levels'
+      }`,
+      detail: stopped
+        ? `${PROTECTED[action]} Nothing new can drive the arms until the motor is back under the level; the levels are under Settings › Safety.`
+        : 'Take the load off it or let it rest: past its limit a drive lets go of its joint.',
+      surface: stopped ? 'banner' : 'notice',
+    })
+  }
+  // A motor that does not answer cannot be watched either: that is its fault, said once as the motors' own. Judged off
+  // the robot's own faults, which come with its protection, so the two never disagree for a moment.
+  const faulted = new Set((robot?.faults ?? []).map((fault) => fault.actuator))
+  const unwatched = (protection?.unwatched ?? []).filter(
+    (motor) => motor.why !== 'silent' && !faulted.has(motor.actuator)
+  )
   if (unwatched.length > 0) {
     problems.push({
       key: 'control:protection-unwatched',
@@ -131,8 +177,8 @@ function control({ glance, disconnected }: HealthInput): Category {
         unwatched.length === 1
           ? 'Motor protection is not watching a motor'
           : `Motor protection is not watching ${unwatched.length} motors`,
-      detail: robot?.protection?.unwatched_why ?? undefined,
-      urgent: true,
+      detail: `No level protects ${protection?.unwatched_why ?? 'them'}. Until then nothing stops one overheating: its drive lets go of the joint at its limit and the arm drops.`,
+      surface: 'notice',
     })
   }
   if (robot?.position_limits === false) {
@@ -141,6 +187,7 @@ function control({ glance, disconnected }: HealthInput): Category {
       tone: 'warn',
       text: 'Joint limits are off',
       detail: 'Nothing stops a command driving a joint past its travel.',
+      surface: 'notice',
     })
   }
   const despite = robot?.started_despite ?? []
@@ -150,6 +197,17 @@ function control({ glance, disconnected }: HealthInput): Category {
       tone: 'warn',
       text: despite.length === 1 ? 'Started despite a failed check' : `Started despite ${despite.length} failed checks`,
       detail: despite.join(' · '),
+      surface: 'notice',
+    })
+  }
+  const warned = robot?.started_with ?? []
+  if (warned.length > 0) {
+    problems.push({
+      key: 'control:warned',
+      tone: 'warn',
+      text: warned.length === 1 ? 'Started with a warning' : `Started with ${warned.length} warnings`,
+      detail: warned.join(' · '),
+      surface: 'notice',
     })
   }
   const value = robot === undefined ? '—' : PHASE_LABELS[robot.phase]
@@ -180,7 +238,14 @@ function lossy(
   const { shares } = glance
   if (shares === undefined || lostPct === undefined || pct === null || pct === undefined) return []
   if (pct >= 100 - lostPct) return []
-  return [{ key, tone, text: `Only ${pct.toFixed(1)}% of ${what} got through ${WINDOW_TEXT[shares.window]}` }]
+  return [
+    {
+      key,
+      tone,
+      text: `Only ${pct.toFixed(1)}% of ${what} got through ${WINDOW_TEXT[shares.window]}`,
+      surface: 'card',
+    },
+  ]
 }
 
 function can(input: HealthInput): Category {
@@ -190,7 +255,15 @@ function can(input: HealthInput): Category {
   const links = sim ? [] : (glance.hardware.report?.links ?? [])
   // In the backend's words, which say the card, the sign and the reboot that brings it back.
   const cardLost: Problem[] = glance.canCard?.lost
-    ? [{ key: 'can:card', tone: 'bad', text: 'The CAN card is off the bus', detail: glance.canCard.lost, urgent: true }]
+    ? [
+        {
+          key: 'can:card',
+          tone: 'bad',
+          text: 'The CAN card is off the bus',
+          detail: glance.canCard.lost,
+          surface: 'banner',
+        },
+      ]
     : []
   const lost = [
     ...cardLost,
@@ -222,7 +295,7 @@ function can(input: HealthInput): Category {
       const plug = 'Plug it back in, then Deactivate and Activate.'
       problems.push(
         together(
-          { key, tone: 'bad', urgent: true },
+          { key, tone: 'bad', surface: 'banner' },
           where,
           (one) => `${one}: CAN interface unplugged`,
           (count) => `${interfaces(count)} unplugged`,
@@ -232,7 +305,7 @@ function can(input: HealthInput): Category {
     } else if (kind === 'replugged') {
       problems.push(
         together(
-          { key, tone: 'bad', urgent: true },
+          { key, tone: 'bad', surface: 'banner' },
           where,
           (one) => `${one}: CAN interface replugged`,
           (count) => `${interfaces(count)} replugged`,
@@ -242,7 +315,7 @@ function can(input: HealthInput): Category {
     } else if (LINK_BAD.has(kind)) {
       problems.push(
         together(
-          { key, tone: 'bad', urgent: true },
+          { key, tone: 'bad', surface: 'banner' },
           where,
           (one) => `${one}: CAN interface ${kind}`,
           (count) => `${count} CAN interfaces ${kind}`
@@ -251,7 +324,7 @@ function can(input: HealthInput): Category {
     } else {
       problems.push(
         together(
-          { key, tone: 'warn' },
+          { key, tone: 'warn', surface: 'card' },
           where,
           (one) => `${one}: CAN interface erroring`,
           (count) => `${count} CAN interfaces erroring`
@@ -265,6 +338,7 @@ function can(input: HealthInput): Category {
       key: 'can:slow',
       tone: 'bad',
       text: `The control loop runs at ${Math.round(robot.achieved_hz ?? 0)} Hz of its ${robot.rate_hz} Hz`,
+      surface: 'card',
     })
   }
   if (canDropsRising && !sim) {
@@ -272,6 +346,7 @@ function can(input: HealthInput): Category {
       key: 'can:drops',
       tone: 'warn',
       text: `CAN frames are being dropped: ${canDrops ?? 0} since Activate`,
+      surface: 'card',
     })
   }
   // The worst link's state where one is off, else the drops since Activate.
@@ -291,6 +366,10 @@ function can(input: HealthInput): Category {
   }
 }
 
+// What to do about drives that stopped replying, as their banner says it of one or of several.
+const NO_REPLY_ADVICE =
+  'The robot stays active and the other motors carry on; a reply coming back clears it. Otherwise Deactivate, check the power and the cable to the joint, and Activate again.'
+
 function motors({ glance }: HealthInput): Category {
   const { state, saved } = glance
   if (state === undefined || glance.motors.length === 0) {
@@ -304,17 +383,18 @@ function motors({ glance }: HealthInput): Category {
           .filter((link) => link.present === false || link.replugged === true || LINK_BAD.has(link.state ?? ''))
           .map((link) => link.arm)
   )
-  const faulted: { arm: string; name: string; status: string }[] = []
+  const faulted: { arm: string; name: string; status: string; advice: string }[] = []
   const hot: { arm: string; name: string; temp_c: number }[] = []
   for (const motor of glance.motors) {
-    const name = `${armLabel(saved, motor.arm)} ${jointShort(motor.joint)}`
+    const name = `${armLabel(saved, motor.arm)} ${jointLabel(motor.joint)}`
     const health = glance.health.get(motor.actuator)
     const status = state.status_names[motor.actuator]
     // Up, every drive is enabled; one with its torque off lost power, or never enabled, under an arm that should hold.
     const torqueOff = health === 'disabled' && glance.robot?.phase !== 'stopping'
     if (health === 'unreachable' && cut.has(motor.arm)) continue
     if (health === 'fault' || health === 'unreachable' || torqueOff) {
-      faulted.push({ arm: motor.arm, name, status: statusLabel(status) })
+      const advice = health === 'unreachable' ? NO_REPLY_ADVICE : statusAdvice(status, health)
+      faulted.push({ arm: motor.arm, name, status: statusLabel(status), advice })
       continue
     }
     const temp_c = Math.max(state.temp_mos_c[motor.actuator] ?? 0, state.temp_rotor_c[motor.actuator] ?? 0)
@@ -333,17 +413,18 @@ function motors({ glance }: HealthInput): Category {
   }
   const problems: Problem[] = grouped(faulted, (motor) => motor.status).map(([status, alike]) =>
     together(
-      { key: `motors:${status}`, tone: 'bad', urgent: true },
+      { key: `motors:${status}`, tone: 'bad', surface: 'banner' },
       alike.map((motor) => motor.name),
       (one) => `${one}: ${status}`,
-      () => `${whom(alike)}: ${status}`
+      () => `${whom(alike)}: ${status}`,
+      `${alike.length === 1 ? '' : `${named(alike.map((motor) => motor.name))}. `}${alike[0]!.advice}`
     )
   )
   if (hot.length > 0) {
     const hottest_c = Math.round(Math.max(...hot.map((motor) => motor.temp_c)))
     problems.push(
       together(
-        { key: 'motors:hot', tone: 'bad' },
+        { key: 'motors:hot', tone: 'bad', surface: 'notice' },
         hot.map((motor) => motor.name),
         (one) => `${one} is hot: ${hottest_c} °C`,
         () => `${whom(hot)} are hot, up to ${hottest_c} °C`
@@ -359,8 +440,25 @@ function motors({ glance }: HealthInput): Category {
   return { id: 'motors', label: 'Motors', value, tone: worst(problems, 'good'), problems }
 }
 
-/** The Quest's tile, for a workcell the headset drives; `null` for one leader arms, a remote program or the keyboard
- * drive. */
+// What the Quest's card says, in a word or two, of each headset check that failed, by the check's name as the SDK
+// reports it; one not named here reads `Not ready`, and its details say the rest.
+const QUEST_SHORT: Record<string, string> = {
+  'Quest USB connected': 'Unplugged',
+  'ADB connected': 'Not authorized',
+  'Quest device type': 'Not a Quest',
+  'Teleop app installed': 'App missing',
+  'Quest awake': 'Asleep',
+  'Teleop app launched': 'App closed',
+  'Teleop app focused': 'App closed',
+}
+
+/**
+ * The Quest's tile, for a workcell the headset drives; `null` for one leader arms, a remote program or the keyboard
+ * drive. Everything about the headset is said here and nowhere else: its value names what is off in a word or two, and
+ * its details say the rest. The headset is judged as soon as it drives, attached or not: unlike the drives, it answers
+ * with the robot down. Amber for what a hand on the headset mends at once, asleep or unplugged; red for what takes
+ * longer, a battery run low or a driver that stopped.
+ */
 function quest({ glance }: HealthInput): Category | null {
   const { driver, mode } = glance
   // With nothing attached, or a replay or float in the driver's place for now, the mode says whether the headset
@@ -368,57 +466,122 @@ function quest({ glance }: HealthInput): Category | null {
   const standIn = driver === null || driver.kind === 'episode_replay' || driver.kind === 'float'
   const headsetDrives = standIn ? mode?.control === 'quest' : driver.kind === 'quest'
   if (!headsetDrives) return null
-  // Waiting on the headset is nothing wrong with the robot: said calmly, and in full where teleop waits on it. A driver
-  // that stopped has let go of the arms under the operator, and is a fault.
-  const problem = questProblemOf(driver)
-  const problems: Problem[] =
-    problem === null
-      ? []
-      : problem.stopped
-        ? [{ key: 'quest:stopped', tone: 'bad', text: 'Quest teleop stopped', detail: problem.text, urgent: true }]
-        : [{ key: 'quest:not-ready', tone: 'warn', text: 'Quest not ready', detail: problem.text }]
-  if (driver?.kind !== 'quest') {
-    return { id: 'quest', label: 'Quest', value: live(glance) ? 'Not attached' : '—', tone: 'neutral', problems }
+  // Floating, the arms are let go of while the headset is still watched: said over what the headset says, which can wait.
+  if (driver?.kind === 'float') {
+    const problem: Problem = {
+      key: 'quest:float',
+      tone: 'warn',
+      text: 'The arms float, so the Quest does not drive them',
+      surface: 'card',
+    }
+    return { id: 'quest', label: 'Quest', value: 'Floating', tone: 'warn', problems: [problem] }
   }
-  const status = driver.status
-  const warned = status.headset.filter((check) => check.outcome === 'warned')
+  const attached = driver?.kind === 'quest' ? driver.status : null
+  const watched = glance.headset
+  const checks = attached?.headset ?? watched?.status?.checks ?? []
+  // Each thing off with the word or two the card says it in; the worst of them names the card.
+  const said: { short: string; problem: Problem }[] = []
+  const failing = checks.find((check) => check.outcome === 'failed')
+  if (attached !== null && attached.error !== null) {
+    said.push({
+      short: 'Stopped',
+      problem: {
+        key: 'quest:stopped',
+        tone: 'bad',
+        text: 'Quest teleop stopped: the arms hold where they were',
+        detail: `To drive again, Deactivate, then Activate again. ${sentence(attached.error)}`,
+        surface: 'card',
+      },
+    })
+  } else if (attached === null && watched?.status === undefined && watched?.error) {
+    said.push({
+      short: 'Not checked',
+      problem: {
+        key: 'quest:unchecked',
+        tone: 'warn',
+        text: 'Quest not checked: the headset could not be read',
+        detail: errorText(watched.error),
+        surface: 'card',
+      },
+    })
+  } else if (attached?.connected !== true && failing !== undefined) {
+    const short = QUEST_SHORT[failing.name] ?? 'Not ready'
+    said.push({
+      short,
+      problem: {
+        key: 'quest:not-ready',
+        tone: 'warn',
+        text: `Quest ${short.toLowerCase()}: teleop starts once the headset is ready`,
+        detail: `${failing.name}: ${failing.message}`,
+        surface: 'card',
+      },
+    })
+  }
+  // A battery takes an hour to charge, where the rest is mended with a hand on the headset.
+  const low = checks.filter((check) => check.outcome === 'warned' && check.stage === 'Batteries')
+  if (low.length > 0) {
+    said.push({
+      short: 'Battery low',
+      problem: {
+        key: 'quest:battery',
+        tone: 'bad',
+        text: 'Quest battery low',
+        detail: low.map((check) => `${check.name}: ${check.message}`).join(' · '),
+        surface: 'card',
+      },
+    })
+  }
+  const warned = checks.filter((check) => check.outcome === 'warned' && check.stage !== 'Batteries')
   if (warned.length > 0) {
-    problems.push(
-      together(
-        { key: 'quest:checks', tone: 'warn' },
+    said.push({
+      short: warned[0]!.name,
+      problem: together(
+        { key: 'quest:checks', tone: 'warn', surface: 'card' },
         warned.map((check) => check.name),
         (one) => `Quest: ${one}`,
         (count) => `Quest: ${count} checks to look at`,
         warned.map((check) => check.message).join(' · ')
-      )
-    )
+      ),
+    })
   }
-  const installing = status.headset.some((check) => check.outcome === 'in_progress')
-  const value =
-    problem !== null
-      ? problem.stopped
-        ? 'Stopped'
-        : 'Not ready'
-      : status.connected
-        ? 'Tracking'
-        : status.ready
-          ? 'No poses'
-          : installing
-            ? 'Updating'
-            : 'Checking…'
-  return { id: 'quest', label: 'Quest', value, tone: worst(problems, status.connected ? 'good' : 'neutral'), problems }
+  const lost = [
+    ...(attached?.left_tracked === false ? ['left'] : []),
+    ...(attached?.right_tracked === false ? ['right'] : []),
+  ]
+  if (attached?.connected === true && lost.length > 0) {
+    said.push({
+      short: lost.length === 2 ? 'Controllers lost' : 'Controller lost',
+      problem: {
+        key: 'quest:untracked',
+        tone: 'warn',
+        text: lost.length === 2 ? 'Both controllers are not tracked' : `The ${lost[0]} controller is not tracked`,
+        detail: 'Hold it where the headset can see it.',
+        surface: 'card',
+      },
+    })
+  }
+  said.sort((a, b) => Number(b.problem.tone === 'bad') - Number(a.problem.tone === 'bad'))
+  const problems = said.map((one) => one.problem)
+  const installing = checks.some((check) => check.outcome === 'in_progress')
+  const ready = attached?.ready ?? watched?.status?.ready ?? false
+  // Ready with no driver attached is all there is to be before Activate; with one, it is waiting on the first pose.
+  const waiting = installing ? 'Updating' : checks.length > 0 ? 'Checking…' : '—'
+  const unconnected = ready ? (attached === null ? 'Ready' : 'No poses') : waiting
+  const value = said[0]?.short ?? (attached?.connected === true ? 'Tracking' : unconnected)
+  const tone = worst(problems, attached?.connected === true ? 'good' : 'neutral')
+  return { id: 'quest', label: 'Quest', value, tone, problems }
 }
 
 function cameras(input: HealthInput): Category {
-  const { glance, cameraDropsRising } = input
+  const { glance, camerasDropping } = input
   const wanted = (glance.saved?.cameras ?? []) as CameraConfig[]
   if (wanted.length === 0) return { id: 'cameras', label: 'Cameras', value: '—', tone: 'neutral', problems: [] }
   // The cameras open with the robot down as well as up, whenever a page shows them, so they are judged either way.
   const open = glance.cameras
   // Closed while no page watches them and no episode records them, which is nothing wrong: watching one opens them.
   if (open.length === 0) return { id: 'cameras', label: 'Cameras', value: 'Closed', tone: 'neutral', problems: [] }
-  // A camera out or slow leaves the robot working: said in amber. The backend retries one that is out, which closes and
-  // opens it, so it is one problem whichever way it is out.
+  // A camera out records nothing, said in red; one short of its rate or dropping frames still records, said in amber.
+  // The backend retries one that is out, which closes and opens it, so it is one problem whichever way it is out.
   const out: { name: string; error: string }[] = []
   const slow: { name: string; text: string }[] = []
   for (const camera of wanted) {
@@ -434,7 +597,7 @@ function cameras(input: HealthInput): Category {
   if (out.length > 0) {
     problems.push(
       together(
-        { key: 'cameras:out', tone: 'warn' },
+        { key: 'cameras:out', tone: 'bad', surface: 'notice' },
         out.map((camera) => camera.name),
         (one) => `${one}: no video`,
         (count) => `${cameraCount(count)}: no video`,
@@ -445,7 +608,7 @@ function cameras(input: HealthInput): Category {
   if (slow.length > 0) {
     problems.push(
       together(
-        { key: 'cameras:slow', tone: 'warn' },
+        { key: 'cameras:slow', tone: 'warn', surface: 'card' },
         slow.map((camera) => camera.name),
         (one) => `${one}: ${slow[0]!.text}`,
         (count) => `${cameraCount(count)} running slow`,
@@ -453,8 +616,19 @@ function cameras(input: HealthInput): Category {
       )
     )
   }
-  if (cameraDropsRising) {
-    problems.push({ key: 'cameras:drops', tone: 'warn', text: 'A camera is dropping frames' })
+  // One short of its rate is dropping them too, and said already.
+  const dropping = camerasDropping.filter(
+    (name) => ![...out, ...slow].some((camera) => camera.name === name) && wanted.some((camera) => camera.name === name)
+  )
+  if (dropping.length > 0) {
+    problems.push(
+      together(
+        { key: 'cameras:drops', tone: 'warn', surface: 'card' },
+        dropping,
+        (one) => `${one} is dropping frames`,
+        (count) => `${cameraCount(count)} are dropping frames`
+      )
+    )
   }
   problems.push(...lossy(input, 'cameras:lossy', 'warn', glance.shares?.frames_good_pct, "a camera's frames"))
   return {
@@ -470,7 +644,15 @@ function episode({ glance }: HealthInput): Category {
   const { episode: now } = episodeNow(glance)
   const failed = glance.recording?.error
   const problems: Problem[] = failed
-    ? [{ key: 'episode:failed', tone: 'bad', text: 'The episode did not record', detail: sentence(failed) }]
+    ? [
+        {
+          key: 'episode:failed',
+          tone: 'bad',
+          text: 'The episode did not record',
+          detail: sentence(failed),
+          surface: 'notice',
+        },
+      ]
     : []
   return {
     id: 'episode',
@@ -485,4 +667,19 @@ function episode({ glance }: HealthInput): Category {
 export function categoriesOf(input: HealthInput): Category[] {
   const questTile = quest(input)
   return [control(input), can(input), motors(input), ...(questTile ? [questTile] : []), cameras(input), episode(input)]
+}
+
+/** A problem with the category it belongs to, whose details explain it. */
+export interface Raised {
+  category: CategoryId
+  problem: Problem
+}
+
+/** Every problem said on `surface`, worst first: the categories in their order, each one's problems in its own. */
+export function raisedOn(categories: Category[], surface: Surface): Raised[] {
+  return categories.flatMap((category) =>
+    category.problems
+      .filter((problem) => problem.surface === surface)
+      .map((problem) => ({ category: category.id, problem }))
+  )
 }

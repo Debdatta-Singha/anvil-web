@@ -8,6 +8,12 @@ import type { Mode, WorkcellWire } from '@/api/workcell'
 import type { useHardware } from '../robot-info/data'
 
 /** What the header and both tabs read, read once by the Control Center. */
+/** A watch of the headset: what it last said, `undefined` before the first read, and why the last read failed. */
+export interface Headset {
+  status: Schemas['HeadsetStatus'] | undefined
+  error: unknown
+}
+
 export interface Glance {
   robot: RobotStatus | undefined
   /** The loop's latest while it is live, or its last before a fault; `undefined` otherwise. */
@@ -30,6 +36,9 @@ export interface Glance {
   /** Whether the robot is in the sim: up, what it came up on; down, what Activate brings it up on; `undefined` before
    * it is read. */
   sim: boolean | undefined
+  /** The headset as watched for a workcell it drives before the Quest driver is attached, Activate or not; `null` while
+   * the driver is attached, which reads it itself, or the headset does not drive. */
+  headset: Headset | null
 }
 
 /** A run of Activate or Restart: the step under way, and the one that failed with why. */

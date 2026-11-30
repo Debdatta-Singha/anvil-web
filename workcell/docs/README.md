@@ -10,7 +10,8 @@ pulls in, and the reference, generated from the package's docstrings at build ti
 | check it | `./check.sh`: builds strictly, then runs every example against the sim |
 
 `ANVIL_DOCS_URL` sets the address the site will be served from; it is the local server's unless set. The links in
-`llms.txt` are made relative after the build, so it reads the same whichever address the box is reached at.
+`llms.txt` are made relative after the build, so it reads the same whichever address the box is reached at. Each
+anvil-web release also publishes the site at https://developer.anvil.bot/sdk/.
 
 The site wears the web app's look: `pages/assets/anvil.css` maps its tokens onto Material's, and inside the web app
 `pages/assets/embed.js` drops the header's title, which the page's own bar already says.

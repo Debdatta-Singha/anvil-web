@@ -2,6 +2,7 @@ import { useState } from 'react'
 
 import type { RobotStatus } from '@/api/client'
 import type { Mode, WorkcellWire } from '@/api/workcell'
+import { CanReading } from '@/pages/mode/CanReading'
 import { RobotEditor } from '@/pages/mode/RobotEditor'
 
 import { NextButton, StepLayout } from './StepLayout'
@@ -43,19 +44,23 @@ export function YourSystem({
           lead={lead || undefined}
           onBack={onBack}
           actions={
-            <NextButton
-              label={
-                save.unconfirmed
-                  ? 'Confirm the arms to continue'
-                  : save.unchanged
-                    ? 'Continue'
-                    : save.failed || save.silent
-                      ? 'Save anyway and continue'
-                      : 'Save and continue'
-              }
-              disabled={save.blocked}
-              onClick={save.run}
-            />
+            <>
+              {/* First in the row and pushing the buttons right, where they stand without it. */}
+              {save.reading && <CanReading className="order-first mr-auto" />}
+              <NextButton
+                label={
+                  save.unconfirmed
+                    ? 'Confirm the arms to continue'
+                    : save.unchanged
+                      ? 'Continue'
+                      : save.failed || save.silent
+                        ? 'Save anyway and continue'
+                        : 'Save and continue'
+                }
+                disabled={save.blocked}
+                onClick={save.run}
+              />
+            </>
           }
         >
           {body}

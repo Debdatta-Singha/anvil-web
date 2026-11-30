@@ -12,13 +12,16 @@ import threading
 from collections.abc import Callable
 from types import TracebackType
 
+import anvil
 from anvil._telemetry import exceptions_of, report
+from pydantic import ValidationError
 
 from . import config, logs
 from .models import ApiError
 
-# What is not a bug: a refusal, `anvil`'s or the backend's own, and a panic, which `anvil` raises as a RuntimeError.
-REFUSALS = (ValueError, RuntimeError, ApiError)
+# What is not a bug: a refusal, `anvil`'s, the backend's own or a model's, and a panic, which `anvil` reported itself.
+# A plain ValueError or RuntimeError is neither: `anvil`'s derive from those, but a bug raises them too.
+REFUSALS = (anvil.Error, ApiError, ValidationError)
 # How systemd says the service stopped where the process said why itself, or had nothing to say: a clean stop, and an
 # exit, which an exception the process died of was reported before. Any other result, a signal, a core dump, the
 # watchdog, the out-of-memory killer, a timeout, is reported after it.

@@ -18,17 +18,31 @@ any MCAP reader reads it back. This runs in the sim as it is; on a bench, read y
    says, and `t_ns`, when the reading was taken, from `time.monotonic_ns()` on the machine recording. The episode
    places it there on its timeline, beside the ticks and the frames of that moment, however late it is logged.
 
+## Preferred encodings
+
+JSON and protobuf are the two a [`DatasetExport`][anvil.recorder.DatasetExport] reads, so a channel in either can go
+into a LeRobot dataset: [choose what a dataset holds](choose-dataset-features.md) says how. Log in one of them unless
+something else has to read the channel as it is.
+
 | your messages | `message_encoding` | the schema's `encoding` | the schema's `data` |
 |---|---|---|---|
 | JSON | `json` | `jsonschema`, or no schema | the JSON Schema's text |
 | protobuf | `protobuf` | `protobuf` | the message's `.proto` and every file it imports, as a serialized `FileDescriptorSet` |
+
+A protobuf schema is named by the message's full name, package included, `DoubleValue.DESCRIPTOR.full_name` above. In
+Foxglove, a Plot panel takes a field by its path, `/wrist/force.f_n`.
+
+## Also recorded
+
+These record, and Foxglove draws them, as the preferred ones do, but an export to LeRobot reads none of their fields:
+one whose features name such a channel is refused.
+
+| your messages | `message_encoding` | the schema's `encoding` | the schema's `data` |
+|---|---|---|---|
 | ROS 2 | `cdr` | `ros2msg`, `ros2idl` or `omgidl` | the definition's text |
 | ROS 1 | `ros1` | `ros1msg` | the definition's text |
 | FlatBuffers | `flatbuffer` | `flatbuffer` | the binary schema |
 | CBOR, MessagePack | `cbor`, `msgpack` | no schema | |
-
-A protobuf schema is named by the message's full name, package included, `DoubleValue.DESCRIPTOR.full_name` above. In
-Foxglove, a Plot panel takes a field by its path, `/wrist/force.f_n`.
 
 The web app records the same from a program of yours over HTTP, from the box or another machine: its Data page, under
 Log your own data, says how.

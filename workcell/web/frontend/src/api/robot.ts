@@ -15,6 +15,17 @@ export function useRobot(): RobotStatus | undefined {
   return connected ? latest?.data : undefined
 }
 
+/** Why this host cannot drive the hardware, open a UVC camera or drive a RealHand, in the backend's words: `null` where
+ * it can, and before the stream first says. Off Linux all three are set, and the controls that need one say so. */
+export function useHostLimits(): { hardware: string | null; cameras: string | null; hands: string | null } {
+  const robot = useRobot()
+  return {
+    hardware: robot?.hardware_unsupported ?? null,
+    cameras: robot?.cameras_unsupported ?? null,
+    hands: robot?.hands_unsupported ?? null,
+  }
+}
+
 export { PHASE_LABELS } from './phases'
 
 /** The robot's fault, the backend's own words with how to recover, `null` while it has none. */

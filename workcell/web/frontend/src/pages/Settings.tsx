@@ -7,11 +7,10 @@ import {
   Boxes,
   Camera,
   Crosshair,
+  Database,
   Download,
-  FileArchive,
   Flame,
   FlaskConical,
-  FolderOpen,
   Gamepad2,
   Grab,
   Hand,
@@ -21,11 +20,8 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Power,
-  Radio,
   ShieldAlert,
   SlidersHorizontal,
-  Tag,
-  Users,
   type LucideIcon,
 } from 'lucide-react'
 import { useState } from 'react'
@@ -44,16 +40,14 @@ import { ControlHeader } from './control/ControlHeader'
 
 import { useLoaded } from './robot-info/data'
 import { Experimental } from './settings/Experimental'
-import { Annotations } from './settings/Annotations'
 import { BurnIn } from './settings/BurnIn'
 import { Cameras } from './settings/Cameras'
+import { Data } from './settings/Data'
+import { DATA_PARTS } from './settings/dataParts'
 import { Checks } from './settings/Checks'
-import { Compression } from './settings/Compression'
-import { Dagger } from './settings/Dagger'
 import { Gloves } from './settings/Gloves'
-import { Folders } from './settings/Folders'
-import { Foxglove } from './settings/Foxglove'
 import { ForceFeedback } from './settings/ForceFeedback'
+import { Float } from './settings/Float'
 import { HealthWindow } from './settings/HealthWindow'
 import { Keyboard } from './settings/Keyboard'
 import { ConfigureWorkcell } from './settings/ConfigureWorkcell'
@@ -102,13 +96,7 @@ const GROUPS: { label: string; sections: Section[] }[] = [
   },
   {
     label: 'Data',
-    sections: [
-      { id: 'annotations', label: 'Annotations', icon: Tag },
-      { id: 'dagger', label: 'DAgger', icon: Users },
-      { id: 'compression', label: 'Compression', icon: FileArchive },
-      { id: 'folders', label: 'Folders', icon: FolderOpen },
-      { id: 'foxglove', label: 'Foxglove', icon: Radio },
-    ],
+    sections: [{ id: 'data', label: 'Data', icon: Database }],
   },
   {
     label: 'Motion & safety',
@@ -174,7 +162,10 @@ export default function Settings() {
   const shown = (sections: Section[]) =>
     sections.filter((candidate) => candidate.experimental === undefined || experimental[candidate.experimental])
   const asked = params.get('tab')
-  const section = shown(SECTIONS).some((candidate) => candidate.id === asked) ? asked! : FIRST
+  // A part of Data asked for by name, as each was a section once, opens Data at it.
+  const dataPart = DATA_PARTS.some((part) => part.id === asked) ? asked : null
+  const wanted = dataPart === null ? asked : 'data'
+  const section = shown(SECTIONS).some((candidate) => candidate.id === wanted) ? wanted! : FIRST
 
   const fold = (next: boolean) => {
     setCollapsed(next)
@@ -273,13 +264,11 @@ export default function Settings() {
           <Tabs.Content value="workcell">
             <ConfigureWorkcell />
           </Tabs.Content>
-          <Tabs.Content value="annotations">
-            <Annotations />
+          <Tabs.Content value="data">
+            <Data at={dataPart} />
           </Tabs.Content>
-          <Tabs.Content value="dagger">
-            <Dagger />
-          </Tabs.Content>
-          <Tabs.Content value="tuning">
+          <Tabs.Content value="tuning" className="flex flex-col gap-4">
+            <Float />
             <Tuning robot={robot} saved={saved.value} onSaved={saved.reload} />
           </Tabs.Content>
           <Tabs.Content value="startup">
@@ -309,9 +298,6 @@ export default function Settings() {
           <Tabs.Content value="software">
             <Software />
           </Tabs.Content>
-          <Tabs.Content value="folders">
-            <Folders />
-          </Tabs.Content>
           <Tabs.Content value="keyboard">
             <Keyboard />
           </Tabs.Content>
@@ -320,12 +306,6 @@ export default function Settings() {
           </Tabs.Content>
           <Tabs.Content value="cameras">
             <Cameras saved={saved.value} onSaved={saved.reload} />
-          </Tabs.Content>
-          <Tabs.Content value="compression">
-            <Compression />
-          </Tabs.Content>
-          <Tabs.Content value="foxglove">
-            <Foxglove />
           </Tabs.Content>
           <Tabs.Content value="health">
             <HealthWindow />

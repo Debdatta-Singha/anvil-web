@@ -13,7 +13,7 @@ const loadPresets = () => call(client.GET('/api/v1/annotation-presets'))
 // How long a pinned annotation's button shows it was pinned.
 const PINNED_MS = 1500
 
-/** The annotations defined under Settings › Annotations, a button each that pins it to now in the episode being
+/** The annotations defined under Settings › Data, a button each that pins it to now in the episode being
  *  recorded, as a Quest button set to Pin annotation does; nothing while none is defined. */
 export function PinAnnotations({ recording, action }: { recording: boolean; action: ReturnType<typeof useAction> }) {
   const presets = useLoaded(loadPresets)

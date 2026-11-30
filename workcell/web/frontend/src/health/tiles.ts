@@ -6,22 +6,27 @@ import { camerasOf, type Glance } from '@/pages/control/glance'
 
 import type { Category, CategoryId, DetailsId, HealthTone } from './categories'
 
-/** The tiles an operator chooses among, as the header's picker lists them, and which show until they choose. */
-export const TILE_KINDS: { kind: TileKind; label: string; shown: boolean }[] = [
-  { kind: 'motors', label: 'Motors', shown: true },
-  { kind: 'can', label: 'CAN health', shown: true },
-  { kind: 'cameras', label: 'Camera health', shown: true },
-  { kind: 'driver', label: 'Quest, policy or leaders', shown: true },
-  { kind: 'temperature', label: 'Hottest motor', shown: false },
-  { kind: 'episodes', label: 'Episodes in the session', shown: false },
-  { kind: 'session', label: 'Session recording to', shown: false },
-  { kind: 'disk', label: 'Disk space for episodes', shown: false },
-  { kind: 'uptime', label: 'Time active', shown: false },
-  { kind: 'controller', label: 'Active controller', shown: false },
-  { kind: 'timing', label: 'Loop timing', shown: false },
-  { kind: 'clamped', label: 'Joints held at a limit', shown: false },
-  { kind: 'network', label: 'Network', shown: false },
+/**
+ * The tiles an operator chooses among, as the header's picker lists them; none shows until chosen. The health tiles,
+ * the motors, the CAN, the cameras and what drives the workcell, are not among them: each is the one place its problems
+ * are said, so each always shows.
+ */
+export const EXTRA_TILES: { kind: TileKind; label: string }[] = [
+  { kind: 'temperature', label: 'Hottest motor' },
+  { kind: 'episodes', label: 'Episodes in the session' },
+  { kind: 'session', label: 'Session recording to' },
+  { kind: 'disk', label: 'Disk space for episodes' },
+  { kind: 'uptime', label: 'Time active' },
+  { kind: 'controller', label: 'Active controller' },
+  { kind: 'timing', label: 'Loop timing' },
+  { kind: 'clamped', label: 'Joints held at a limit' },
+  { kind: 'network', label: 'Network' },
 ]
+
+/** Whether `kind` is a tile the operator chooses, where a health tile always shows. */
+export function isExtra(kind: TileKind): boolean {
+  return EXTRA_TILES.some((extra) => extra.kind === kind)
+}
 
 export type TileKind =
   | 'motors'
@@ -67,25 +72,23 @@ function cameraOut(glance: Glance): boolean {
 }
 
 /**
- * The Quest's batteries, headset then left and right controller, as the attached Quest driver last read them: amber
- * once the headset's battery checks warn of one running low, a reminder to charge it; `null` until it has read one.
+ * The Quest's batteries, headset then left and right controller, as the attached Quest driver or the page's watch of
+ * the headset last read them; `null` until one has.
  */
-function questBatteries(glance: Glance): Pick<Tile, 'value' | 'tone'> | null {
-  if (glance.driver?.kind !== 'quest') return null
-  const { batteries, headset } = glance.driver.status
+function questBatteries(glance: Glance): string | null {
+  const batteries = glance.driver?.kind === 'quest' ? glance.driver.status.batteries : glance.headset?.status?.batteries
+  if (batteries === null || batteries === undefined) return null
   const read = [batteries.headset_pct, batteries.left_pct, batteries.right_pct]
   if (read.every((pct) => pct === null)) return null
   // The tile is narrow: the label names the order, headset, left, right.
-  const value = read.map((pct) => pct ?? '–').join(' ')
-  const low = headset.some((check) => check.stage === 'Batteries' && check.outcome === 'warned')
-  return { value, tone: low ? 'warn' : 'good' }
+  return read.map((pct) => pct ?? '–').join(' ')
 }
 
 /**
  * The header's tiles, left to right: the motors, the CAN link's health at the loop's rate, the cameras' at the slowest
  * one's rate, each red on a rate too low or on more than its share of frames lost over the window the preferences
- * name, and the Quest with its batteries, or the leader arms, or the remote program, whichever drives the
- * workcell.
+ * name, and the Quest, or the leader arms, or the remote program, whichever drives the workcell. The Quest's says what
+ * is off with the headset in a word or two, and its batteries while nothing is.
  */
 export function tilesOf(glance: Glance, categories: Category[], extras: TileExtras = {}): Tile[] {
   const of = (id: CategoryId) => categories.find((category) => category.id === id)
@@ -129,19 +132,15 @@ export function tilesOf(glance: Glance, categories: Category[], extras: TileExtr
     },
   ]
   if (quest) {
-    const batteries = questBatteries(glance)
-    tiles.push(
-      batteries === null
-        ? { id: 'quest', kind: 'driver', label: 'Quest', value: quest.value, tone: quest.tone, opens: 'quest' }
-        : {
-            id: 'quest',
-            kind: 'driver',
-            label: 'Quest · H L R',
-            value: batteries.value,
-            tone: batteries.tone === 'warn' && quest.tone === 'good' ? 'warn' : quest.tone,
-            opens: 'quest',
-          }
-    )
+    const batteries = quest.problems.length === 0 ? questBatteries(glance) : null
+    tiles.push({
+      id: 'quest',
+      kind: 'driver',
+      label: batteries === null ? 'Quest' : 'Quest · H L R',
+      value: batteries ?? quest.value,
+      tone: quest.tone,
+      opens: 'quest',
+    })
   } else if (glance.mode?.control === null) {
     const remote = robot?.policy ?? null
     tiles.push({
@@ -154,12 +153,13 @@ export function tilesOf(glance: Glance, categories: Category[], extras: TileExtr
     })
   } else if (glance.mode?.control === 'leader_follower') {
     const following = glance.driver?.kind === 'leader_follower'
+    const floating = glance.driver?.kind === 'float'
     tiles.push({
       id: 'leaders',
       kind: 'driver',
       label: 'Leaders',
-      value: following ? 'Connected' : live ? 'Not attached' : '—',
-      tone: following ? 'good' : 'neutral',
+      value: following ? 'Connected' : floating ? 'Floating' : live ? 'Not attached' : '—',
+      tone: following ? 'good' : floating ? 'warn' : 'neutral',
       opens: 'leaders',
     })
   }

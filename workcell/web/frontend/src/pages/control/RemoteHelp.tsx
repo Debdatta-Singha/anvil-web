@@ -1,3 +1,5 @@
+import { Link } from 'react-router'
+
 import type { Schemas } from '@/api/client'
 import { REMOTE_CONTROLLERS, type RemoteController } from '@/api/workcell'
 
@@ -69,8 +71,21 @@ export function PolicyStatus({ status }: { status: Schemas['PolicyState'] | null
 }
 
 /** What a policy is, said wherever how to send its commands is. */
-export const SENDING =
-  'Your program, a policy say, sends commands to the web app over HTTP, from the robot’s computer or another.'
+export const SENDING = 'Your model sends commands to the web app over HTTP, from the robot’s computer or another.'
+
+/** The way to drive the arms with no program written: an LLM agent over the machine's MCP server, which sends a
+ *  policy's commands, said wherever how to send them is. */
+export function AgentNote() {
+  return (
+    <span className="text-sm text-muted">
+      No model yet? An LLM agent, like Claude Code or Codex, can drive the arms with the same commands.{' '}
+      <Link to="/developer" className="underline hover:text-ink">
+        Set one up in Developer
+      </Link>
+      .
+    </span>
+  )
+}
 
 /** Where `controller`'s commands go, their shape, and a Python program that sends them. */
 export function RemoteInstructions({ controller }: { controller: RemoteController }) {

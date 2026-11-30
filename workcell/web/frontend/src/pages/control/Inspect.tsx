@@ -15,6 +15,7 @@ import { cn } from '@/lib/utils'
 
 import { armLabel } from '../robot-info/data'
 import { Annotations } from './Annotations'
+import { episodeKey } from './archive'
 import { CompressEpisode } from './CompressEpisode'
 import { DeleteEpisode } from './DeleteEpisode'
 import { OutcomeBanner } from './EpisodeOutcome'
@@ -229,7 +230,7 @@ export function Inspect({
         <ExportLeRobot
           sessions={sessions.sessions ?? []}
           episodes={savedEpisodes(sessions.episodes, recording)}
-          chosen={episode.session}
+          initial={[episodeKey(episode)]}
         />
         <a
           href={episodeMcapPath(episode.session, episode.index)}

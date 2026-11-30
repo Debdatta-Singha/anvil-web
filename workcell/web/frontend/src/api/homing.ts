@@ -51,14 +51,3 @@ export function removeRow(index: number): Promise<Homing> {
 export function restoreHoming(): Promise<Homing> {
   return call(client.POST('/api/v1/workcell/homing/restore'))
 }
-
-/** Every arm floating under the hand: the robot, deactivated, brought up with the float driver attached. */
-export async function startFloat(): Promise<void> {
-  await call(client.POST('/api/v1/robot'))
-  await call(client.PUT('/api/v1/driver', { body: { name: 'float', options: {} } }))
-}
-
-/** The arms held where they stand, under their tunings again. */
-export function stopFloat(): Promise<unknown> {
-  return call(client.DELETE('/api/v1/driver'))
-}

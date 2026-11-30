@@ -17,9 +17,10 @@ import {
 import { Dialog, DialogContent, DialogTrigger } from '@/components/ui/Dialog'
 import { Select } from '@/components/ui/Select'
 import { Switch } from '@/components/ui/Switch'
+import { useHostLimits } from '@/api/robot'
 import { sceneCopy, sceneOrder, STAND } from '@/api/scenes'
 import { cn } from '@/lib/utils'
-import { RemoteInstructions, SENDING } from '@/pages/control/RemoteHelp'
+import { AgentNote, RemoteInstructions, SENDING } from '@/pages/control/RemoteHelp'
 
 import { levels, pickRobot, type RobotChange } from './robotChoice'
 import type { ModeChoice } from './useModeChoice'
@@ -32,35 +33,50 @@ function optionClass(selected: boolean) {
 }
 
 /** Whether Activate brings the robot up in the sim, in which scene, or on the hardware: `detectedSim` the sim where no
- * motor answered, the hardware where one did, `null` with no survey read. */
+ * motor answered, the hardware where one did, `null` with no survey read. The hardware is out of reach on a host that
+ * cannot drive it, saying why in place of what it is. */
 export function SourceOptions({ choice, detectedSim = null }: { choice: ModeChoice; detectedSim?: boolean | null }) {
   const { sim, setSim } = choice
+  const noHardware = useHostLimits().hardware
   return (
     <section className="flex flex-col gap-2">
       <h3 className="text-sm font-semibold text-muted">Runs on</h3>
       <div className="grid grid-cols-2 gap-2.5">
-        {SOURCES.map((option) => (
-          <div key={option.label} className={cn(optionClass(option.sim === sim), 'relative')}>
-            <button
-              type="button"
-              aria-pressed={option.sim === sim}
-              aria-label={option.label}
-              className="absolute inset-0 cursor-pointer rounded-md disabled:cursor-not-allowed"
-              onClick={() => setSim(option.sim)}
-            />
-            <span className="pointer-events-none flex items-center gap-2 text-[17px] font-semibold">
-              {option.label}
-              {option.sim === detectedSim && (
-                <span
-                  className="size-1.5 rounded-full bg-accent"
-                  title={option.sim ? 'Nothing answers on CAN' : 'Motors answer on CAN'}
-                />
-              )}
-            </span>
-            <span className="pointer-events-none text-[13px] text-muted">{option.description}</span>
-            {option.sim && <SceneSelect choice={choice} />}
-          </div>
-        ))}
+        {SOURCES.map((option) => {
+          const unavailable = option.sim ? null : noHardware
+          return (
+            <div key={option.label} className={cn(optionClass(option.sim === sim), 'relative')}>
+              <button
+                type="button"
+                aria-pressed={option.sim === sim}
+                aria-label={option.label}
+                className="absolute inset-0 cursor-pointer rounded-md disabled:cursor-not-allowed"
+                disabled={unavailable !== null}
+                onClick={() => setSim(option.sim)}
+              />
+              <span
+                className={cn(
+                  'pointer-events-none flex items-center gap-2 text-[17px] font-semibold',
+                  unavailable !== null && 'opacity-40'
+                )}
+              >
+                {option.label}
+                {option.sim === detectedSim && (
+                  <span
+                    className="size-1.5 rounded-full bg-accent"
+                    title={option.sim ? 'Nothing answers on CAN' : 'Motors answer on CAN'}
+                  />
+                )}
+              </span>
+              <span
+                className={cn('pointer-events-none text-[13px]', unavailable === null ? 'text-muted' : 'text-warn')}
+              >
+                {unavailable ?? option.description}
+              </span>
+              {option.sim && <SceneSelect choice={choice} />}
+            </div>
+          )
+        })}
       </div>
     </section>
   )
@@ -356,8 +372,9 @@ function PolicyHelp() {
         </button>
       </DialogTrigger>
       <DialogContent title="Deploying a policy" description={SENDING} className="max-w-160">
+        <AgentNote />
         <section className="flex flex-col gap-2">
-          <h3 className="text-sm font-semibold text-muted">What your program commands</h3>
+          <h3 className="text-sm font-semibold text-muted">What your model commands</h3>
           <div className="grid grid-cols-3 gap-2.5">
             {REMOTE_CONTROLLERS.map((option) => (
               <button
