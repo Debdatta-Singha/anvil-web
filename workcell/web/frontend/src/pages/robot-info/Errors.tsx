@@ -1,4 +1,4 @@
-import { Check, Copy, Square } from 'lucide-react'
+import { Check, Copy, Download, Square } from 'lucide-react'
 import { useCallback, useState, type ReactNode } from 'react'
 
 import { call, client, type Schemas } from '@/api/client'
@@ -262,15 +262,23 @@ function HwFault({ fault }: { fault: string }) {
   )
 }
 
-/** The way to help: the events and the log copied as text for a message to support. */
+/** The way to help: the events and the log copied as text for a message to support, or the whole diagnostics file. */
 function Help({ text }: { text: string }) {
   const [copied, setCopied] = useState(false)
   return (
     <div className="flex flex-wrap items-center gap-3 rounded-[12px] bg-surface px-4 py-3 text-sm">
-      <span className="min-w-0 flex-1 text-ink-2">Stuck? Copy the log and send it to support.</span>
+      <span className="min-w-0 flex-1 text-ink-2">
+        Stuck? Send support the diagnostics file, or copy the log into a message.
+      </span>
       <Button variant="quiet" size="sm" onClick={() => void copyText(text).then(() => setCopied(true))}>
         {copied ? <Check className="size-4 text-ok" /> : <Copy className="size-4" />}
         {copied ? 'Copied' : 'Copy the log'}
+      </Button>
+      <Button asChild variant="quiet" size="sm">
+        <a href="/api/v1/system/diagnostics" download>
+          <Download className="size-4" />
+          Download diagnostics
+        </a>
       </Button>
     </div>
   )

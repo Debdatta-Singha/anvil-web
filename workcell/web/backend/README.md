@@ -18,7 +18,8 @@ anvil-web serve
 Then open http://localhost:8026, pick a robot, and Activate brings it up in the sim. Settings, Software updates it in
 place; `anvil-web update` does the same from a terminal.
 
-A workcell from Anvil runs this same package, set up for its hardware with `anvil-web setup`.
+A workcell from Anvil runs this same package, set up for its hardware with `anvil-web setup`. `anvil-web undo-setup`
+takes that off again and leaves the package installed; `uv tool uninstall anvil-web` then removes it.
 
 ## This repository
 

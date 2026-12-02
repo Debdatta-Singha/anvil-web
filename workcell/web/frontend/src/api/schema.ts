@@ -89,9 +89,9 @@ export interface paths {
     }
     /**
      * Get Robot Sim Scenes
-     * @description The scenes the sim can stand the robot in, by name, which the preferences' `sim_scene` chooses from for the next
-     *     Activate: the workbench scenes the sim ships, to a workcell whose robot has a stand, the robot's while it is up,
-     *     else the saved one's; a `sim_scene` of `null` stands a robot on its stand.
+     * @description The scenes the sim can stand a robot on `stand` in, by name, which the preferences' `sim_scene` chooses from for
+     *     the next Activate: the workbench scenes the sim ships, to a robot on a stand, and none to one on no stand, whose
+     *     `stand` is left out; a `sim_scene` of `null` stands a robot on its stand.
      */
     get: operations['get_robot_sim_scenes_api_v1_robot_sim_scenes_get']
     put?: never
@@ -1229,10 +1229,11 @@ export interface paths {
      * Post Policy Command
      * @description One command from the policy, for the controller it names, made active when it is not. `ee_pose` and `joint`
      *     carry the arms all the way to the last command's target and hold there, so a client streams small steps at 10 Hz
-     *     or faster for a path; a `joint_trajectory` is sent once. Refused as `teleop_driving` while teleop has the arms, as
-     *     `nothing_driving` while nothing does, after the e-stop's Release say, and as `no_policy` before the policy is first
-     *     handed them. A command with `relative_to_t_ns` moves by deltas from the recent `state` the stream sent with that
-     *     `t_ns`.
+     *     or faster for a path; a `joint_trajectory` is sent once. While teleop has taken the arms over, a command is taken
+     *     and not applied, answered 202, so a policy runs on through the intervention and its first command once the arms
+     *     are handed back drives them. Refused as `nothing_driving` while nothing drives, after the e-stop's Release say, and
+     *     as `no_policy` before the policy is first handed them. A command with `relative_to_t_ns` moves by deltas from the
+     *     recent `state` the stream sent with that `t_ns`.
      */
     post: operations['post_policy_command_api_v1_policy_command_post']
     delete?: never
@@ -1318,14 +1319,17 @@ export interface paths {
     }
     /**
      * Get Quest
-     * @description The headset's checks, while a page watches it or the Quest driver drives with it; reading renews the watch.
+     * @description The headset's checks, while a page watches it or the Quest driver drives with it; reading renews the watch. With
+     *     `prepare`, a watched headset is taken over to drive with, set up, awake and running the teleop app, for as long as
+     *     it is read so every few seconds; without, it is left its own.
      */
     get: operations['get_quest_api_v1_quest_get']
     put?: never
     /**
      * Post Quest
-     * @description Starts provisioning and watching the headset for a page, without the robot or a driver; the watch lapses once
-     *     nobody has read `GET /quest` for a while, or at `DELETE /quest`.
+     * @description Starts watching the headset for a page, without the robot or a driver: plugged in, authorized, the teleop app
+     *     installed, its batteries, and nothing on it taken over unless `prepare` asks, as on `GET /quest`. The watch lapses
+     *     once nobody has read `GET /quest` for a while, or at `DELETE /quest`.
      */
     post: operations['post_quest_api_v1_quest_post']
     /** Delete Quest */
@@ -2751,6 +2755,28 @@ export interface paths {
     patch?: never
     trace?: never
   }
+  '/api/v1/system/diagnostics': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * Get System Diagnostics
+     * @description What Anvil support asks of this machine in one `.tar.gz` to send them: the logs, the anvil journal's last days,
+     *     versions, CAN links, cameras and saved settings. Takes seconds, the box's check among it; `anvil-web diagnostics`
+     *     writes the same.
+     */
+    get: operations['get_system_diagnostics_api_v1_system_diagnostics_get']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
   '/api/v1/system/software': {
     parameters: {
       query?: never
@@ -2940,8 +2966,8 @@ export interface paths {
     put?: never
     /**
      * Post Telemetry Event
-     * @description Records something only the page knows happened, sent on with the backend's own events: nothing with telemetry
-     *     switched off.
+     * @description Records something only the page knows happened, and whether the box's own screen or another machine showed it,
+     *     sent on with the backend's own events: nothing with telemetry switched off.
      */
     post: operations['post_telemetry_event_api_v1_telemetry_events_post']
     delete?: never
@@ -3605,6 +3631,16 @@ export interface components {
       collision_avoidance: boolean
     }
     /**
+     * CommandNotApplied
+     * @description `POST /policy/command`'s answer to a command sent while teleop has the arms: taken and dropped, so a policy runs
+     *     on through an intervention and drives again with its first command once the arms are handed back.
+     */
+    CommandNotApplied: {
+      driving: components['schemas']['Driving']
+      /** Message */
+      message: string
+    }
+    /**
      * ControlKind
      * @description How a camera control is set.
      * @enum {string}
@@ -4048,7 +4084,6 @@ export interface components {
       | 'robot_up'
       | 'running'
       | 'stopping'
-      | 'teleop_driving'
       | 'updating'
       | 'too_large'
       | 'can_card_lost'
@@ -4553,15 +4588,18 @@ export interface components {
     }
     /**
      * HeadsetStatus
-     * @description `GET /quest`: whether a page is watching the headset and the Quest driver driving with it, whether it is
-     *     provisioned and streaming, what each of its checks last reported, in the order provisioning runs them, each
-     *     battery's charge, and what the headset says it is. No checks, batteries or about while neither holds its manager.
+     * @description `GET /quest`: whether a page is watching the headset and the Quest driver driving with it, whether it is taken
+     *     over to drive with, by the driver or for a page that asked, whether every check that asks for has passed, what
+     *     each check last reported, in the order provisioning runs them, each battery's charge, and what the headset says it
+     *     is. No checks, batteries or about while neither holds its manager.
      */
     HeadsetStatus: {
       /** Watched */
       watched: boolean
       /** Driving */
       driving: boolean
+      /** Prepared */
+      prepared: boolean
       /** Ready */
       ready: boolean
       /** Checks */
@@ -5267,11 +5305,11 @@ export interface components {
      * PolicyState
      * @description `GET /policy`: who has the arms, the teleop driver or the policy, and the policy's side since the robot came up:
      *     the client it was last named as, the controller the last command it took named, `None` before the first, how many
-     *     commands it took and how many it refused while teleop drove or a motion had the arms, how long ago the client last
-     *     sent one, either way, `None` before the first, and whether a motion has it paused. `ee_targets` is where the last
-     *     command, an `ee_pose` one, sends each arm, while the policy still drives them there, `None` for an arm it held:
-     *     what a move by a step goes on from, since the arm settles a little short of its target. `None` while there is no
-     *     such command.
+     *     commands it took and how many it did not apply while teleop drove, nothing did or a motion had the arms, how long
+     *     ago the client last sent one, either way, `None` before the first, and whether a motion has it paused. `ee_targets`
+     *     is where the last command, an `ee_pose` one, sends each arm, while the policy still drives them there, `None` for an
+     *     arm it held: what a move by a step goes on from, since the arm settles a little short of its target. `None` while
+     *     there is no such command.
      */
     PolicyState: {
       driving: components['schemas']['Driving']
@@ -6213,6 +6251,15 @@ export interface components {
        */
       betas: boolean
     }
+    /**
+     * Stand
+     * @description What a robot's units stand on, as Anvil's CAD draws it.
+     *
+     *     Its frame is the one the robot's `mounts` are stated in, so a mount is where the stand bolts a unit, and
+     *     `anvil.sim.World` stands the robot in the scene of the stand's name unless told another.
+     * @enum {string}
+     */
+    Stand: 'lift' | 'lift_bracket'
     /**
      * StreamTopic
      * @description One topic of `WS /api/v1/stream`, as `GET /api/v1/stream/topics` lists it.
@@ -8960,7 +9007,9 @@ export interface operations {
   }
   get_robot_sim_scenes_api_v1_robot_sim_scenes_get: {
     parameters: {
-      query?: never
+      query?: {
+        stand?: components['schemas']['Stand'] | null
+      }
       header?: never
       path?: never
       cookie?: never
@@ -11568,6 +11617,15 @@ export interface operations {
       }
     }
     responses: {
+      /** @description Taken while teleop has the arms, and not applied */
+      202: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['CommandNotApplied']
+        }
+      }
       /** @description Successful Response */
       204: {
         headers: {
@@ -11757,7 +11815,9 @@ export interface operations {
   }
   get_quest_api_v1_quest_get: {
     parameters: {
-      query?: never
+      query?: {
+        prepare?: boolean
+      }
       header?: never
       path?: never
       cookie?: never
@@ -11795,7 +11855,9 @@ export interface operations {
   }
   post_quest_api_v1_quest_post: {
     parameters: {
-      query?: never
+      query?: {
+        prepare?: boolean
+      }
       header?: never
       path?: never
       cookie?: never
@@ -15432,6 +15494,44 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['SystemInfo']
+        }
+      }
+      /** @description Refused: `code` says why, `message` what to do */
+      '4XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+      /** @description Failed: `code` says where, `message` what happened */
+      '5XX': {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorBody']
+        }
+      }
+    }
+  }
+  get_system_diagnostics_api_v1_system_diagnostics_get: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description the bundle, a `.tar.gz` */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/gzip': unknown
         }
       }
       /** @description Refused: `code` says why, `message` what to do */

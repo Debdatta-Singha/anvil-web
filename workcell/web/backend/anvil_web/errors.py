@@ -1,9 +1,11 @@
 """The backend's own bugs, reported to Sentry through `anvil._telemetry` beside the SDK's panics: an exception the
 backend or uvicorn logged, a route or a socket that raised among them, one a thread died of and one the process died of,
-each with what the backend was doing; and the process dying outright, which `anvil-web report-exit` reports after it. A
-refusal is not a bug, and a panic is the SDK's to report, which it has, so neither goes."""
+each with what the backend was doing; and the process dying outright, which `anvil-web report-exit` reports after it, or
+the next start where nothing ran after it. A refusal is not a bug, and a panic is the SDK's to report, which it has, so
+neither goes."""
 
 import faulthandler
+import importlib.metadata
 import logging
 import os
 import re
@@ -26,6 +28,11 @@ REFUSALS = (anvil.Error, ApiError, ValidationError)
 # exit, which an exception the process died of was reported before. Any other result, a signal, a core dump, the
 # watchdog, the out-of-memory killer, a timeout, is reported after it.
 SAID_BY_THE_PROCESS = ("success", "exit-code")
+# The line the crash trace starts with, naming the release that wrote it: a dump left for the next start to report may
+# be read by a newer release after an update. faulthandler writes no line starting with it.
+TRACE_HEADER = "# written by "
+# How faulthandler's dump says what killed the process: `Fatal Python error: Segmentation fault`.
+FATAL = "Fatal Python error: "
 # A frame of faulthandler's dump: `  File "/path/to/module.py", line 12 in function`.
 DUMPED_FRAME = re.compile(r'^  File "(?P<file>.+)", line (?P<line>\d+) in (?P<function>.+)$')
 
@@ -35,10 +42,16 @@ type Context = Callable[[], dict[str, dict[str, object]]]
 
 def watch_process() -> None:
     """Reports the exception the process dies of from here on, and has faulthandler dump every thread's stack to
-    `config.CRASH_TRACE_PATH` as a signal kills it, for `anvil-web report-exit` to report."""
+    `config.CRASH_TRACE_PATH` as a signal kills it, for `anvil-web report-exit` to report; first reporting a dump the
+    last run left there, which a backend started by hand has no `report-exit` after it to report."""
     config.CRASH_TRACE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    # Held open for as long as the process runs, which faulthandler writes to from its signal handler.
-    faulthandler.enable(file=config.CRASH_TRACE_PATH.open(mode="w"))
+    _report_left()
+    # Held open for as long as the process runs, which faulthandler writes to from its signal handler, after the header.
+    trace = config.CRASH_TRACE_PATH.open(mode="w")
+    web, sdk = importlib.metadata.version("anvil-web"), importlib.metadata.version("anvil-robotics")
+    trace.write(f"{TRACE_HEADER}anvil-web {web} on anvil-robotics {sdk}\n")
+    trace.flush()
+    faulthandler.enable(file=trace)
     previous = sys.excepthook
 
     def died(kind: type[BaseException], error: BaseException, traceback: TracebackType | None) -> None:
@@ -100,6 +113,34 @@ def exited() -> None:
         message=None,
         thread=None,
         contexts={"exit": {"result": result, "code": code, "status": status, "faulthandler": dump}},
+    )
+    # Said, so the next start does not say it again.
+    config.CRASH_TRACE_PATH.write_text("")
+
+
+def _report_left() -> None:
+    """Reports the dump the last run left in the crash trace, where nothing has since: faulthandler writes past the
+    header only as a signal kills the process, and `report-exit` empties what it reports."""
+    dump = config.CRASH_TRACE_PATH.read_text() if config.CRASH_TRACE_PATH.exists() else ""
+    header, _, stacks = dump.partition("\n") if dump.startswith(TRACE_HEADER) else ("", "", dump)
+    if not stacks.strip():
+        return
+    written_by = header.removeprefix(TRACE_HEADER) or "a release that names none"
+    fatal = next((line for line in stacks.splitlines() if line.startswith(FATAL)), f"{FATAL}unknown")
+    report(
+        exceptions=[
+            {
+                "type": fatal.removeprefix(FATAL),
+                "module": None,
+                "value": f"{written_by} died on a signal, said on the next start",
+                "frames": _dumped_frames(dump=stacks),
+            }
+        ],
+        mechanism="faulthandler",
+        handled=False,
+        message=None,
+        thread=None,
+        contexts={"exit": {"written_by": written_by, "faulthandler": dump}},
     )
 
 

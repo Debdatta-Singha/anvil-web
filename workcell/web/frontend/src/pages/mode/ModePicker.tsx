@@ -18,7 +18,7 @@ import { Dialog, DialogContent, DialogTrigger } from '@/components/ui/Dialog'
 import { Select } from '@/components/ui/Select'
 import { Switch } from '@/components/ui/Switch'
 import { useHostLimits } from '@/api/robot'
-import { sceneCopy, sceneOrder, STAND } from '@/api/scenes'
+import { sceneCopy, STAND } from '@/api/scenes'
 import { cn } from '@/lib/utils'
 import { AgentNote, RemoteInstructions, SENDING } from '@/pages/control/RemoteHelp'
 
@@ -230,7 +230,7 @@ function SceneSelect({ choice }: { choice: ModeChoice }) {
         label="Scene"
         prefix="Scene"
         value={scene ?? STAND}
-        options={[null, ...sceneOrder(scenes)].map((name) => ({ value: name ?? STAND, ...sceneCopy(name, stand) }))}
+        options={[null, ...scenes].map((name) => ({ value: name ?? STAND, ...sceneCopy(name, stand) }))}
         onChange={(next) => {
           setSim(true)
           setScene(next === STAND ? null : next)

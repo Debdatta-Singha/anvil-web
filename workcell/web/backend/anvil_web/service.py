@@ -1,8 +1,8 @@
 """The web app as a systemd service, which `anvil-web setup` makes it on a Linux machine that drives Anvil's arms: the
 machine set up first, with `anvil-robotics setup`, then the service, running `anvil-web serve` from this installation as
-the user who drives the robot, at every boot. And `anvil-web update`, which upgrades the installation and, where it is a
-service, sets the machine and the service up again from the new release, putting the last one back when it does not
-come up.
+the user who drives the robot, at every boot; `anvil-web undo-setup` takes both off again. And `anvil-web update`, which
+upgrades the installation and, where it is a service, sets the machine and the service up again from the new release,
+putting the last one back when it does not come up.
 """
 
 import fcntl
@@ -256,6 +256,35 @@ def setup(user: str, force: bool) -> None:
     if not _answers(port=port):
         sys.exit(f"the web app did not come up on port {port}; journalctl --unit {UNIT} says why")
     print(f"✓ the web app runs as {UNIT}: open http://{os.uname().nodename}:{port}")  # noqa: T201
+
+
+def undo_setup(user: str, force: bool) -> None:
+    """`anvil-web undo-setup`: the service stopped and removed, then `anvil-robotics undo-setup` for `user`.
+
+    Leaves this installation, which `anvil-web serve` still runs, and the saved workcell and preferences.
+    """
+    if sys.platform != "linux":
+        sys.exit("undo-setup takes off what setup did to a Linux machine; on this one, setup changed nothing to undo")
+    _as_root(argv=["undo-setup", "--user", user, *(["--force"] if force else [])])
+    # Stopping the service drops whatever the web app is driving, so it waits for an idle robot unless told otherwise.
+    if (busy := held_links()) and not force:
+        sys.exit(
+            "a robot is up, so the web app cannot stop; nothing was undone. Held CAN interfaces:\n  "
+            + "\n  ".join(busy)
+            + "\nbring the robot down and run this again, or pass --force"
+        )
+    drop_ins = UNIT_FILE.with_name(f"{UNIT}.d")
+    if UNIT_FILE.exists() or drop_ins.exists():
+        print(f"stopping the web app's service and removing {UNIT_FILE}")  # noqa: T201
+        _systemctl("disable", "--now", "--quiet", UNIT)
+        UNIT_FILE.unlink(missing_ok=True)
+        # `systemctl edit`'s drop-ins outlive the unit, and would change the one the next setup writes.
+        shutil.rmtree(drop_ins, ignore_errors=True)
+        _systemctl("daemon-reload")
+    done = subprocess.run([sys.executable, "-m", "anvil", "undo-setup", "--user", user], check=False)  # noqa: S603
+    if done.returncode != 0:
+        sys.exit(done.returncode)
+    print(f"✓ setup undone; {WEB} stays installed: `anvil-web serve` runs it, `uv tool uninstall {WEB}` removes it")  # noqa: T201
 
 
 def update(version: str | None, user: str, uv_path: str, force: bool, betas: bool) -> None:

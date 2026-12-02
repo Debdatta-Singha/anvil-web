@@ -115,6 +115,7 @@ describe('headsetRow', () => {
     const row = headsetRow(
       {
         watched: true,
+        prepared: false,
         driving: false,
         ready: false,
         checks: [

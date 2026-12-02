@@ -48,12 +48,15 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.routing import Match, Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+import anvil_web
+
 from . import (
     agent_mcp,
     archive,
     burn_in,
     camera_stream,
     config,
+    diagnostics,
     errors,
     hardware,
     homing,
@@ -105,6 +108,7 @@ from .models import (
     CameraStatus,
     CollisionBox,
     Collisions,
+    CommandNotApplied,
     ControllerChoice,
     ControllerStatus,
     Dataset,
@@ -282,6 +286,10 @@ def _bytes(media_type: str) -> dict[int | str, dict[str, Any]]:
     return {200: {"content": {media_type: {}}}}
 
 
+# How often the same refusal is recorded at most, and by refusal when it last was and how many came since.
+REFUSAL_REPEAT_S = 60.0
+_REFUSALS: dict[tuple[str, str | None, str], tuple[float, int]] = {}
+_REFUSALS_LOCK = threading.Lock()
 # The `anvil` failures a client can act on, each with the status and code it is answered with.
 _ANSWERED: tuple[tuple[type[anvil.Error], int, str], ...] = (
     (anvil.NotFoundError, 404, "not_found"),
@@ -473,6 +481,7 @@ async def _lifespan(_app: FastAPI) -> AsyncGenerator[None]:
     uvicorn_logger.addFilter(_STARTED)
     _say_stale_page()
     _say_unclean_stop()
+    _track_update()
     _follow_preferences(preferences=config.load_preferences())
     requests = threading.Thread(target=_serve_requests, name="requests", daemon=True)
     requests.start()
@@ -482,6 +491,11 @@ async def _lifespan(_app: FastAPI) -> AsyncGenerator[None]:
     releases.start()
     watchdog.ready(loop=asyncio.get_running_loop())
     async with agent_mcp.serving(mcp=AGENT_MCP):
+        startup_s = round(time.monotonic() - anvil_web.IMPORTED_S, 2)
+        track(
+            event="Web App Started",
+            properties={"startup_s": startup_s, "service": service.running_as_service(), "sim": robot.sim},
+        )
         yield
     logger.info("shutting down with the robot %s", robot.phase)
     await asyncio.to_thread(releases.stop)
@@ -520,6 +534,17 @@ def _say_unclean_stop() -> None:
         message = f"the backend stopped while recording {config.RECORDING_MARKER_PATH.read_text()}, which was cut short"
         hub.event(kind="recording", message=message)
         config.RECORDING_MARKER_PATH.unlink()
+
+
+def _track_update() -> None:
+    """Records how the update the backend before this one started went: whether this one runs other releases."""
+    if not config.UPDATE_MARKER_PATH.exists():
+        return
+    updated_from = json.loads(config.UPDATE_MARKER_PATH.read_text())
+    config.UPDATE_MARKER_PATH.unlink()
+    now = {"web": service.WEB_VERSION, "sdk": service.SDK_VERSION}
+    properties = {"from": updated_from, "to": now, "updated": updated_from != now}
+    track(event="Software Update Finished", properties=properties)
 
 
 class _NotFiniteError(ValueError):
@@ -592,7 +617,28 @@ AGENT_MCP = agent_mcp.server(docs=DOCS, app=app)
 
 @app.exception_handler(ApiError)
 def _api_error(_request: Request, error: ApiError) -> JSONResponse:
+    _track_refused(request=_request, status_code=error.status_code, code=error.body.code)
     return JSONResponse(status_code=error.status_code, content=error.body.model_dump(mode="json", exclude_none=True))
+
+
+def _track_refused(request: Request, status_code: int, code: str) -> None:
+    """Records an action the operator asked for and was refused, by its route and code: where people get stuck. A read
+    is left out, since a page polls one, and the message, which can name a file. The same refusal is recorded once a
+    minute at most, with how many there were since, as a client streaming commands is refused at its own rate."""
+    if request.method in {"GET", "HEAD", "OPTIONS"}:
+        return
+    route = request.scope.get("route")
+    refusal = (request.method, route.path if isinstance(route, Route) else None, code)
+    now_s = time.monotonic()
+    with _REFUSALS_LOCK:
+        recorded_at_s, count = _REFUSALS.get(refusal, (-REFUSAL_REPEAT_S, 0))
+        if now_s - recorded_at_s < REFUSAL_REPEAT_S:
+            _REFUSALS[refusal] = (recorded_at_s, count + 1)
+            return
+        _REFUSALS[refusal] = (now_s, 0)
+    method, route_path, _ = refusal
+    properties = {"method": method, "route": route_path, "status": status_code, "code": code, "count": count + 1}
+    track(event="Request Refused", properties=properties)
 
 
 @app.exception_handler(anvil.Error)
@@ -610,6 +656,7 @@ def _refused(_request: Request, error: Exception) -> JSONResponse:
     )
     message = _validation_text(errors=error.errors(include_url=False)) if isinstance(error, ValidationError) else None
     body = ErrorBody(code=code, message=message or str(error))
+    _track_refused(request=_request, status_code=status_code, code=code)
     return JSONResponse(status_code=status_code, content=body.model_dump(mode="json", exclude_none=True))
 
 
@@ -858,11 +905,11 @@ def put_robot_sim(body: SimChoice) -> RobotStatus:
 
 
 @api.get("/robot/sim/scenes")
-def get_robot_sim_scenes() -> list[str]:
-    """The scenes the sim can stand the robot in, by name, which the preferences' `sim_scene` chooses from for the next
-    Activate: the workbench scenes the sim ships, to a workcell whose robot has a stand, the robot's while it is up,
-    else the saved one's; a `sim_scene` of `null` stands a robot on its stand."""
-    return offered_scenes(robot=(robot.workcell or load_workcell()).robot)
+def get_robot_sim_scenes(stand: anvil.workcell.Stand | None = None) -> list[str]:
+    """The scenes the sim can stand a robot on `stand` in, by name, which the preferences' `sim_scene` chooses from for
+    the next Activate: the workbench scenes the sim ships, to a robot on a stand, and none to one on no stand, whose
+    `stand` is left out; a `sim_scene` of `null` stands a robot on its stand."""
+    return offered_scenes(stand=stand)
 
 
 @api.post("/robot/sim/window", status_code=204)
@@ -1849,18 +1896,26 @@ def post_driver_replay_check(body: episode_replay.Options) -> ReplayCheck:
     )
 
 
-@api.post("/policy/command", status_code=204)
+@api.post(
+    "/policy/command",
+    status_code=204,
+    response_model=None,
+    responses={
+        202: {"model": CommandNotApplied, "description": "Taken while teleop has the arms, and not applied"},
+    },
+)
 def post_policy_command(
     target: Annotated[
         policy.JointTarget | policy.EePoseTarget | policy.TrajectoryTarget, Body(discriminator="controller")
     ],
-) -> None:
+) -> JSONResponse | None:
     """One command from the policy, for the controller it names, made active when it is not. `ee_pose` and `joint`
     carry the arms all the way to the last command's target and hold there, so a client streams small steps at 10 Hz
-    or faster for a path; a `joint_trajectory` is sent once. Refused as `teleop_driving` while teleop has the arms, as
-    `nothing_driving` while nothing does, after the e-stop's Release say, and as `no_policy` before the policy is first
-    handed them. A command with `relative_to_t_ns` moves by deltas from the recent `state` the stream sent with that
-    `t_ns`."""
+    or faster for a path; a `joint_trajectory` is sent once. While teleop has taken the arms over, a command is taken
+    and not applied, answered 202, so a policy runs on through the intervention and its first command once the arms
+    are handed back drives them. Refused as `nothing_driving` while nothing drives, after the e-stop's Release say, and
+    as `no_policy` before the policy is first handed them. A command with `relative_to_t_ns` moves by deltas from the
+    recent `state` the stream sent with that `t_ns`."""
     _refuse_stopped(then='PUT /driving {"by": "policy"} hands the policy the arms again')
     robot_policy = robot.policy
     if robot_policy is None:
@@ -1879,7 +1934,14 @@ def post_policy_command(
             else policy.absolute(target=target, measured_q=measured_q)
         )
     driver = robot.driver_module
-    robot_policy.send(target=target, driver=None if driver is None else driver.NAME)
+    if robot_policy.send(target=target, driver=None if driver is None else driver.NAME):
+        return None
+    message = (
+        f"the {driver.NAME} driver has taken the arms over, so this command was not applied; the first sent once they "
+        'are handed back, with PUT /driving {"by": "policy"} or a headset button, drives them'
+    )
+    not_applied = CommandNotApplied(driving=Driving.TELEOP, message=message)
+    return JSONResponse(status_code=202, content=not_applied.model_dump(mode="json"))
 
 
 @api.put("/policy", status_code=204)
@@ -1946,16 +2008,19 @@ def _refuse_stopped(then: str) -> None:
 
 
 @api.get("/quest")
-def get_quest() -> HeadsetStatus:
-    """The headset's checks, while a page watches it or the Quest driver drives with it; reading renews the watch."""
-    return headset.status()
+def get_quest(prepare: bool = False) -> HeadsetStatus:
+    """The headset's checks, while a page watches it or the Quest driver drives with it; reading renews the watch. With
+    `prepare`, a watched headset is taken over to drive with, set up, awake and running the teleop app, for as long as
+    it is read so every few seconds; without, it is left its own."""
+    return headset.status(prepare=prepare)
 
 
 @api.post("/quest")
-def post_quest() -> HeadsetStatus:
-    """Starts provisioning and watching the headset for a page, without the robot or a driver; the watch lapses once
-    nobody has read `GET /quest` for a while, or at `DELETE /quest`."""
-    return headset.watch()
+def post_quest(prepare: bool = False) -> HeadsetStatus:
+    """Starts watching the headset for a page, without the robot or a driver: plugged in, authorized, the teleop app
+    installed, its batteries, and nothing on it taken over unless `prepare` asks, as on `GET /quest`. The watch lapses
+    once nobody has read `GET /quest` for a while, or at `DELETE /quest`."""
+    return headset.watch(prepare=prepare)
 
 
 @api.delete("/quest", responses=NOTHING_THERE, response_model=None)
@@ -2303,7 +2368,7 @@ def _refuse_unknown_scene(chosen: str | None, current: str | None) -> None:
     """Refuses a scene the sim does not offer the workcell, none while none is saved, but the one saved already, which a
     release that dropped it keeps."""
     workcell = robot.workcell or (load_workcell() if config.WORKCELL_PATH.is_file() else None)
-    offered = [] if workcell is None else offered_scenes(robot=workcell.robot)
+    offered = [] if workcell is None else offered_scenes(stand=workcell.robot.stand)
     if chosen not in {None, current, *offered}:
         message = f"the sim has no scene {chosen!r} for this workcell; it has {', '.join(offered) or 'none'}"
         raise ApiError(status_code=422, code="refused", message=message)
@@ -3191,6 +3256,21 @@ def get_system() -> SystemInfo:
     )
 
 
+@api.get(
+    "/system/diagnostics",
+    response_class=Response,
+    responses={200: {"content": {"application/gzip": {}}, "description": "the bundle, a `.tar.gz`"}},
+)
+def get_system_diagnostics() -> Response:
+    """What Anvil support asks of this machine in one `.tar.gz` to send them: the logs, the anvil journal's last days,
+    versions, CAN links, cameras and saved settings. Takes seconds, the box's check among it; `anvil-web diagnostics`
+    writes the same."""
+    name, data = diagnostics.bundle(recent=recent_logs.lines())
+    return Response(
+        content=data, media_type="application/gzip", headers={"Content-Disposition": f'attachment; filename="{name}"'}
+    )
+
+
 @api.get("/system/software")
 def get_system_software() -> SoftwareStatus:
     """The releases this machine runs, the newest on PyPI, and whether an update is running."""
@@ -3217,6 +3297,8 @@ def post_system_software_update(body: SoftwareUpdate | None = None) -> SoftwareS
         raise ApiError(status_code=409, code="busy", message=message)
     body = body or SoftwareUpdate()
     releases.update(password=body.password, betas=body.betas)
+    config.UPDATE_MARKER_PATH.parent.mkdir(parents=True, exist_ok=True)
+    config.UPDATE_MARKER_PATH.write_text(json.dumps({"web": status.installed, "sdk": status.sdk}))
     to = "the newest beta" if body.betas else status.latest or "the newest"
     logger.info("updating anvil-web %s to %s, and restarting into it", status.installed, to)
     track(
@@ -3329,10 +3411,11 @@ def put_system_remote_support(body: RemoteSupportChange) -> RemoteSupport:
 
 
 @api.post("/telemetry/events", status_code=204)
-def post_telemetry_event(body: PageEvent) -> None:
-    """Records something only the page knows happened, sent on with the backend's own events: nothing with telemetry
-    switched off."""
-    track(event=body.event, properties=body.properties, session_id=body.session_id)
+def post_telemetry_event(body: PageEvent, request: Request) -> None:
+    """Records something only the page knows happened, and whether the box's own screen or another machine showed it,
+    sent on with the backend's own events: nothing with telemetry switched off."""
+    properties = {**body.properties, "on_the_box": _on_the_box(request)}
+    track(event=body.event, properties=properties, session_id=body.session_id)
 
 
 @api.post("/telemetry/errors", status_code=204)
@@ -3353,7 +3436,11 @@ def post_telemetry_error(body: PageCrash) -> None:
         handled=False,
         message=None,
         thread=None,
-        contexts={"page": {"path": body.path, "user_agent": body.user_agent, "component_stack": body.component_stack}},
+        # The browser as a request's header, which Sentry reads the browser and the OS it ran on from.
+        contexts={
+            "page": {"path": body.path, "component_stack": body.component_stack},
+            "request": {"headers": {"User-Agent": body.user_agent}},
+        },
         platform="javascript",
     )
 

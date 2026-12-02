@@ -24,7 +24,7 @@ export function useChecks(
   const hardware = useHardwareRows(run, robot, saved)
   const cameras = useCameraRow(run, saved)
   const quest = mode?.control === 'quest'
-  const watched = useHeadset(quest)
+  const watched = useHeadset(quest, true)
   const headset = quest ? headsetRow(watched.status, watched.error) : null
   const rows = useMemo(() => [...hardware, cameras, ...(headset ? [headset] : [])], [hardware, cameras, headset])
   return { rows, headset: watched.status }

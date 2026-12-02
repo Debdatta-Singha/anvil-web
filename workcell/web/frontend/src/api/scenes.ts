@@ -1,17 +1,15 @@
+import { useEffect, useState } from 'react'
+
+import { call, client, type Schemas } from '@/api/client'
+
 /** The value a menu of scenes gives the robot's stand alone, which the preferences name as no scene, `null`. */
 export const STAND = 'stand'
 
 // What each of the sim's scenes is called and holds, by its name; `null` is the robot's stand alone.
 export const SCENES: Record<string, { label: string; description: string }> = {
   stand: { label: 'Just the stand', description: 'The robot on its stand, the ground around it' },
-  workbench: { label: 'Workbench', description: 'A Devbox 2.0, a gripper finger and two cameras to push and pick' },
-  fruit_bowl: { label: 'Fruit bowl', description: 'Fruit in a bowl and a cutting board, to pick and place' },
-}
-
-/** The scenes with props first, then the rest in the order the sim lists them. */
-export function sceneOrder(scenes: string[]): string[] {
-  const first = ['workbench', 'fruit_bowl'].filter((name) => scenes.includes(name))
-  return [...first, ...scenes.filter((name) => !first.includes(name))]
+  workbench: { label: 'Workbench', description: 'Blocks to put in a tray, among a Devbox 2.0, fingers and cameras' },
+  push_t: { label: 'Push-T', description: 'A T to slide onto its mark with the gripper closed' },
 }
 
 // No scene for a robot standing on no stand: the robot alone, on the ground.
@@ -25,4 +23,21 @@ export function sceneCopy(name: string | null, stand: boolean): { label: string;
   if (known) return known
   const words = (name ?? '').replaceAll('_', ' ')
   return { label: words.charAt(0).toUpperCase() + words.slice(1) }
+}
+
+/** The scenes the sim offers a robot on `stand`, none on no stand; none until read, or where they cannot be. */
+export function useSimScenes(stand: Schemas['Stand'] | null | undefined): string[] {
+  const [scenes, setScenes] = useState<string[]>([])
+  useEffect(() => {
+    let current = true
+    const query = stand ? { stand } : {}
+    call(client.GET('/api/v1/robot/sim/scenes', { params: { query } })).then(
+      (names) => current && setScenes(names),
+      () => current && setScenes([])
+    )
+    return () => {
+      current = false
+    }
+  }, [stand])
+  return scenes
 }

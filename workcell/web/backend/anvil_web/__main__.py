@@ -4,6 +4,8 @@ anvil-web serve                                   # every interface, the port sa
 anvil-web serve --host 127.0.0.1 --port 8001      # this machine only
 anvil-web serve --sim-server 127.0.0.1:7447       # a robot brought up in the sim stands in the server running there
 anvil-web setup                                   # Linux: anvil-robotics setup, then the web app as a service; sudo
+anvil-web undo-setup                              # the service and anvil-robotics setup taken off; this stays installed
+anvil-web setup-gpu                               # Linux: anvil-robotics setup-gpu, for an NVIDIA GPU; sudo, a reboot
 anvil-web update                                  # the newest release; as root where the web app is a service
 anvil-web update --version 2.0.0                  # that one: a rollback, or a pin
 anvil-web report-exit                             # the service's ExecStopPost: reports a stop the backend could not
@@ -19,7 +21,7 @@ from pathlib import Path
 
 import uvicorn
 
-from anvil_web import config, errors, logs, service
+from anvil_web import config, diagnostics, errors, logs, service
 from anvil_web.port import DEFAULT_PORT, saved_port
 from anvil_web.sim import Sim
 
@@ -59,6 +61,18 @@ def main() -> None:
     )
     setup.add_argument("--user", default=user, help="who drives the robot and runs the web app (default: you)")
     setup.add_argument("--force", action="store_true", help="restart the web app even with a robot up")
+    undo_setup = commands.add_parser(
+        "undo-setup",
+        help="take off what setup did: the web app's service, then what `anvil-robotics undo-setup` takes off; leaves "
+        "this installation, which `uv tool uninstall anvil-web` removes, and the saved workcell; asks for sudo",
+    )
+    undo_setup.add_argument("--user", default=user, help="who the machine was set up for (default: you)")
+    undo_setup.add_argument("--force", action="store_true", help="stop the web app even with a robot up")
+    commands.add_parser(
+        "setup-gpu",
+        help="an NVIDIA GPU: `anvil-robotics setup-gpu`, NVIDIA's driver and the stock kernel it needs in place of the "
+        "PREEMPT_RT one; asks for sudo, then a reboot",
+    )
     update = commands.add_parser(
         "update", help="install the newest release with uv tool, and where the web app is a service, restart it into it"
     )
@@ -67,6 +81,14 @@ def main() -> None:
     update.add_argument("--uv", default=None, help="the uv to install with (default: the PATH's, else ~/.local/bin's)")
     update.add_argument("--force", action="store_true", help="restart the web app even with a robot up")
     update.add_argument("--betas", action="store_true", help="a beta too, where one is the newest release")
+    diagnostics_command = commands.add_parser(
+        "diagnostics",
+        help="write what Anvil support asks of this machine, its logs, versions, CAN links, cameras and saved "
+        "settings, to a .tar.gz to send them",
+    )
+    diagnostics_command.add_argument(
+        "--out", type=Path, default=Path.cwd(), help="the folder to write it to (default: this one)"
+    )
     commands.add_parser(
         "report-exit", help="report a stop of the service the backend could not say why of itself, as systemd tells it"
     )
@@ -76,11 +98,19 @@ def main() -> None:
         _serve(host=args.host, port=port, sim_server=args.sim_server)
     elif args.command == "setup":
         service.setup(user=args.user, force=args.force)
+    elif args.command == "undo-setup":
+        service.undo_setup(user=args.user, force=args.force)
+    elif args.command == "setup-gpu":
+        os.execv(sys.executable, [sys.executable, "-m", "anvil", "setup-gpu"])  # noqa: S606
     elif args.command == "update":
         uv = args.uv or service.uv()
         if uv is None:
             parser.exit(status=1, message=f"{service.NO_UV}\n")
         service.update(version=args.version, user=args.user, uv_path=uv, force=args.force, betas=args.betas)
+    elif args.command == "diagnostics":
+        name, data = diagnostics.bundle(recent=None)
+        (args.out / name).write_bytes(data)
+        print(f"✓ {args.out / name}: send it to Anvil support")  # noqa: T201
     elif args.command == "report-exit":
         errors.exited()
     else:

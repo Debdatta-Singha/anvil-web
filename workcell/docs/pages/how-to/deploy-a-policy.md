@@ -44,7 +44,9 @@ one arm's base frame needs that arm's mount turned into its moves.
 A program that cannot import `anvil` drives the arms through the web app: choose Policy, or Policy + teleop to take
 over and correct it, as what drives the arms, and Activate. It then sends each action to `POST /api/v1/policy/command` on
 the box, at the same pace. Each command names its controller, which the web app makes active when it changes. The web
-app shows each controller's command, and `/openapi.json` on the box describes every field.
+app shows each controller's command, and `/openapi.json` on the box describes every field. While teleop has taken the
+arms over, a command is answered 202 and not applied, so the program keeps running through the intervention and drives
+again with its first command once the arms are handed back.
 
 For delta actions, it also subscribes to the `state` topic of `WS /api/v1/stream`. Each `state` message is an
 observation, its `t_ns` the stamp of the tick it was measured on. A command whose `relative_to_t_ns` names a `state`'s

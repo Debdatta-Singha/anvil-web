@@ -51,7 +51,7 @@ while True:  # small steps at 10 Hz or faster: each command carries the arms to 
     try:
         urllib.request.urlopen(request).close()
     except urllib.error.HTTPError as refused:
-        if refused.code != 409:  # 409: teleop, or nothing, has the arms for now
+        if refused.code != 409:  # 409: nothing drives the arms for now
             raise
     time.sleep(0.02)`
 }
@@ -103,8 +103,9 @@ export function RemoteInstructions({ controller }: { controller: RemoteControlle
         {controller === 'joint_trajectory'
           ? 'The arms hold the last waypoint.'
           : 'Stop sending and the arms hold where they are.'}{' '}
-        While teleop has taken over, each command is refused with 409 <code>teleop_driving</code>, and while nothing
-        drives the arms, after the e-stop&apos;s Release say, with 409 <code>nothing_driving</code>.
+        While teleop has taken over, each command is answered 202 and not applied, so the policy runs on and drives
+        again once the arms are handed back. While nothing drives them, after the e-stop&apos;s Release say, each is
+        refused with 409 <code>nothing_driving</code>.
       </span>
       <AbsoluteOrDelta controller={controller} />
     </div>

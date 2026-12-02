@@ -11,7 +11,7 @@ import anvil
 import pytest
 from fastapi.testclient import TestClient
 
-from anvil_web import app, errors, stalls
+from anvil_web import app, config, errors, stalls
 from anvil_web.models import ErrorCode
 
 PACKAGE = Path(app.__file__).parent
@@ -47,7 +47,7 @@ def test_a_bug_is_answered_as_one_and_reported_and_a_refusal_neither(
     answer: tuple[int, dict[str, str]],
     reported: bool,
 ) -> None:
-    def broken(robot: object) -> list[str]:  # noqa: ARG001  as offered_scenes
+    def broken(stand: object) -> list[str]:  # noqa: ARG001  as offered_scenes
         raise raised
 
     reports: list[object] = []
@@ -63,7 +63,7 @@ def test_a_request_that_stalls_is_reported_once_with_where_it_waits_and_the_rest
 ) -> None:
     entered, released = threading.Event(), threading.Event()
 
-    def stuck(robot: object) -> list[str]:  # noqa: ARG001  as offered_scenes
+    def stuck(stand: object) -> list[str]:  # noqa: ARG001  as offered_scenes
         entered.set()
         released.wait()
         return []
@@ -94,6 +94,40 @@ def test_a_request_that_stalls_is_reported_once_with_where_it_waits_and_the_rest
         waiting.join()
     [contexts] = reports
     assert any("in stuck" in stack for stack in contexts["stall"]["threads"].values())
+
+
+def test_a_crash_dump_is_said_on_the_next_start_unless_report_exit_said_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trace = tmp_path / "crash-trace"
+    dump = (
+        "Fatal Python error: Segmentation fault\n\n"
+        "Current thread 0x00007f3a (most recent call first):\n"
+        '  File "/srv/anvil_web/robot.py", line 12 in close\n'
+    )
+    written = f"{errors.TRACE_HEADER}anvil-web 2.0.0 on anvil-robotics 2.0.1\n{dump}"
+    reports: list[tuple[str, str, str]] = []
+
+    def report(**said: list[dict[str, object]]) -> None:
+        [raised] = said["exceptions"]
+        reports.append((str(raised["type"]), str(raised["value"]), str(said["mechanism"])))
+
+    monkeypatch.setattr(config, "CRASH_TRACE_PATH", trace)
+    monkeypatch.setattr(errors, "report", report)
+    monkeypatch.setenv("SERVICE_RESULT", "core-dump")
+    trace.write_text(written)
+    errors._report_left()  # noqa: SLF001  what a start does before faulthandler empties the trace
+    trace.write_text(written)
+    errors.exited()
+    errors._report_left()  # noqa: SLF001
+    assert reports == [
+        (
+            "Segmentation fault",
+            "anvil-web 2.0.0 on anvil-robotics 2.0.1 died on a signal, said on the next start",
+            "faulthandler",
+        ),
+        ("core-dump", "None None", "systemd"),
+    ]
 
 
 def test_an_error_the_page_caught_is_recorded_in_the_shape_the_sdk_reads(client: TestClient) -> None:

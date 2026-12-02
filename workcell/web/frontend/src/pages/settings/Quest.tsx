@@ -18,7 +18,7 @@ export function Quest({ saved }: { saved: WorkcellWire | null | undefined }) {
 
 /** One watch of the headset for both cards. */
 function Headset() {
-  const view = useHeadsetView()
+  const view = useHeadsetView(true)
   return (
     <>
       <Card className="gap-3">

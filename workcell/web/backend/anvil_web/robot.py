@@ -49,7 +49,7 @@ from .models import (
     TcpPose,
     UnwatchedMotor,
 )
-from .policy import Policy
+from .policy import Policy, PolicyEnd
 from .recorder import Recording
 from .stream import Hub
 
@@ -390,7 +390,7 @@ class Robot:
         they are, under `joint`."""
         self._take(allowed=(Phase.UP,), code="no_robot", message=NOT_UP)
         try:
-            self._take_from_policy()
+            self._take_from_policy(ended="hold")
             if self.driver is not None:
                 self._drop_driver()
             runtime = self._running()
@@ -455,7 +455,7 @@ class Robot:
             # Read once, so a hw interface that faulted meanwhile is found here rather than once it is driven.
             self._running().latest()
             detached = None if self.driver_module is None else self.driver_module.NAME
-            self._take_from_policy()
+            self._take_from_policy(ended="estop")
             if self.policy is not None:
                 self.policy.resume()
             if self.driver is not None:
@@ -566,7 +566,7 @@ class Robot:
             if by == self.driving:
                 return
             if by == Driving.TELEOP:
-                self._take_from_policy()
+                self._take_from_policy(ended="teleop")
                 leaders = self.robot_config and self.robot_config.arms_where(role=anvil.workcell.Role.LEADER)
                 if self.driver is not None and leaders:
                     self._start_motion(
@@ -587,7 +587,7 @@ class Robot:
             if self.driver is not None:
                 self.driver.pause()
             if self.policy is None:
-                self.policy = Policy(runtime=self._running())
+                self.policy = Policy(runtime=self._running(), sim=self.sim)
             self.policy.drive()
             self._set_driving(by=by)
         finally:
@@ -635,11 +635,11 @@ class Robot:
         self.driver.reset()
         self.driver.resume()
 
-    def _take_from_policy(self) -> None:
-        """The arms taken from the policy, if it has them, for teleop; called holding the lock, by whatever
-        makes a controller active after."""
+    def _take_from_policy(self, ended: PolicyEnd) -> None:
+        """The arms taken from the policy, if it has them, for teleop, its run having `ended` so, or by the e-stop where
+        that holds the arms; called holding the lock, by whatever makes a controller active after."""
         if self.policy is not None and self.driving == Driving.POLICY:
-            self.policy.give_way()
+            self.policy.give_way(ended="estop" if self.phase == Phase.ESTOPPED else ended)
             self._set_driving(by=Driving.TELEOP)
 
     def down(self, dehome: bool) -> bool:
@@ -962,7 +962,7 @@ class Robot:
         `then_down`, then brought down, which disables the drives. Refused as busy while another transition runs."""
         self._take(allowed=(Phase.UP,), code="no_robot", message="the robot is not up, so nothing drives the arms")
         try:
-            self._take_from_policy()
+            self._take_from_policy(ended="parked")
             if self.driver is not None:
                 self._drop_driver()
             # Frozen where they measure first, so a target the arms were on their way to is dropped before the run.
@@ -1506,7 +1506,7 @@ class Robot:
     def _drop_drivers_before_down(self) -> None:
         """Takes the arms from the policy and detaches the driver a stop goes down after; one that fails to is
         dropped regardless."""
-        self._take_from_policy()
+        self._take_from_policy(ended="down")
         if self.driver is not None:
             try:
                 self._drop_driver()

@@ -1,3 +1,4 @@
+import { Download } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 
 import { call, client, type Schemas } from '@/api/client'
@@ -136,6 +137,26 @@ export function Software() {
         </Card>
       )}
       {settled && <Restart />}
+      {settled && (
+        <Card className="gap-3">
+          <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
+            <div className="flex flex-col gap-1">
+              <CardLabel>Diagnostics</CardLabel>
+              <span className="text-[17px] font-semibold">A file for Anvil support</span>
+              <p className="max-w-150 text-sm leading-5 text-muted">
+                The web app&rsquo;s logs, its versions, the CAN links, the cameras and the saved settings, in one file
+                to send when something goes wrong. Gathering it takes a few seconds.
+              </p>
+            </div>
+            <Button asChild variant="quiet" size="md">
+              <a href="/api/v1/system/diagnostics" download>
+                <Download className="size-4" />
+                Download
+              </a>
+            </Button>
+          </div>
+        </Card>
+      )}
       <PasswordDialog
         open={asking !== null}
         title={asking?.betas ? 'Update to the beta' : 'Update'}

@@ -25,6 +25,7 @@ export function RobotRunProvider({ children }: { children: ReactNode }) {
   const [run, setRun] = useState<Run | null>(null)
   const start = useCallback((kind: Run['kind']) => {
     setRun({ kind, step: null, failed: null })
+    const startedMs = performance.now()
     let failedStep: StepId | null = null
     const onStep = (id: StepId, step: Step) => {
       if (step.state === 'failed') failedStep = id
@@ -40,7 +41,8 @@ export function RobotRunProvider({ children }: { children: ReactNode }) {
     }
     void (kind === 'activate' ? activate(onStep) : restart(onStep)).then((done) => {
       // The run is the page's own sequence: the backend sees each of its calls, never how the whole went.
-      track('Activate Finished', { kind, done, failed_step: failedStep })
+      const durationS = Math.round((performance.now() - startedMs) / 100) / 10
+      track('Activate Finished', { kind, done, failed_step: failedStep, duration_s: durationS })
       setRun((now) => (done || now === null ? null : { ...now, step: null }))
     })
   }, [])

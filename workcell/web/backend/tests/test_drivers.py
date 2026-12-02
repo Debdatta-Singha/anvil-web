@@ -68,6 +68,13 @@ def _haptic_is_a_setting_and_a_pulse_needs_a_headset(client: TestClient) -> None
     assert "1.3.0" in refused.json()["message"]
 
 
+def test_a_page_watching_the_headset_takes_it_over_only_while_it_asks_for_it_prepared(client: TestClient) -> None:
+    # A page left open would otherwise keep the headset awake, the teleop app in front, for as long as it is plugged in.
+    assert not client.post(QUEST).json()["prepared"]
+    assert client.get(QUEST, params={"prepare": True}).json()["prepared"]
+    assert client.delete(QUEST).status_code == 200
+
+
 def test_the_quest_drives_through_ee_pose_and_hands_back_to_joint(client: TestClient) -> None:
     """Attaching waits on no headset and moves nothing; a rehome the headset asks for runs on the robot's own path and
     hands back to ee_pose; detaching hands the arms to joint. The headset's checks run once a page watches it, with
@@ -76,6 +83,7 @@ def test_the_quest_drives_through_ee_pose_and_hands_back_to_joint(client: TestCl
     assert client.get(QUEST).json() == {
         "watched": False,
         "driving": False,
+        "prepared": False,
         "ready": False,
         "checks": [],
         "batteries": None,
@@ -103,7 +111,7 @@ def test_the_quest_drives_through_ee_pose_and_hands_back_to_joint(client: TestCl
     shared = client.get(QUEST).json()
     assert (shared["watched"], shared["driving"]) == (True, True), "the driver drives with the manager the page watches"
     client.delete(QUEST)
-    assert client.get(QUEST).json()["driving"], "the driver still holds it"
+    assert client.get(QUEST).json()["prepared"], "the driver still holds it, taken over to drive with"
     assert client.post(f"{ROBOT}/controller", json={"controller": "joint"}).json()["code"] == "driver_attached"
     deadline_s = time.monotonic() + HOMING_TIMEOUT_S
     while client.get(DRIVER).json()["status"]["arms"][0]["state"] is None:
@@ -352,14 +360,16 @@ def test_a_policy_drives_each_controller_only_once_handed_the_arms(client: TestC
 def _the_headset_takes_the_arms_back(
     client: TestClient, deadline_s: float, target: dict[str, Any], recording: dict[str, Any]
 ) -> None:
-    """The headset's toggle hands the arms back, the policy refused though seen to run, and the episode recorded
-    meanwhile says who drove when, its takeover read as an intervention."""
+    """The headset's toggle hands the arms back, the policy's command taken and not applied though seen to run, and the
+    episode recorded meanwhile says who drove when, its takeover read as an intervention."""
     app.robot.requests.put("take_over")
     while client.get(POLICY).json()["driving"] != "teleop":
         assert time.monotonic() < deadline_s, "the headset's toggle never handed the arms back"
         time.sleep(POLL_S)
     assert client.get(ROBOT).json()["active"] == "ee_pose"
-    assert client.post(COMMAND, json=target).json()["code"] == "teleop_driving"
+    taken = client.post(COMMAND, json=target)
+    assert (taken.status_code, taken.json()["driving"]) == (202, "teleop"), taken.text
+    assert client.get(ROBOT).json()["active"] == "ee_pose", "the teleop driver's controller still drives"
     assert client.get(POLICY).json()["blocked"] == 1, "a policy observing while teleop drives is seen to run"
     assert client.request("DELETE", "/api/v1/recording", json={"discard": False}).status_code == 200
     assert _who_drove(episode=Path(recording["path"])) == [

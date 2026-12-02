@@ -19,11 +19,12 @@ Left without a `scene`, a world stands the robot on what its workcell stands on,
 [`RobotConfig.stand`][anvil.workcell.RobotConfig.stand]: a shipped workcell without leaders on the lift, a yam pair on
 the bracket it carries, whose pole camera, `pole_cam`, the sim renders as any other.
 
-[`anvil.sim.scenes()`][anvil.sim.scenes] lists the scenes the sim ships. Two set out things to play with on a
-workbench before the robot, standing on the lift: `"workbench"` has Anvil's Devbox 2.0, a gripper finger and two camera
-modules, to pick up or push off the edge, and `"fruit_bowl"` a bowl of fruit and a cutting board. Each prop is a loose
-object the arms can grasp, knock over and drop, that [`World.place`][anvil.sim.World.place] puts where a run wants
-it, and that [`World.reset_props`][anvil.sim.World.reset_props] puts back where the scene sets it, every prop at once.
+[`anvil.sim.scenes()`][anvil.sim.scenes] lists the scenes the sim ships. Three set out things to play with on a
+workbench before the robot, standing on the lift: `"workbench"` has three blocks to put in a tray, among Anvil's Devbox
+2.0, two gripper fingers and two camera modules, `"push_t"` a T to push, gripper closed, onto the outline of one, and
+`"fruit_bowl"` a bowl of fruit and a cutting board. Each prop is a loose object the arms can grasp, knock over and
+drop, that [`World.place`][anvil.sim.World.place] puts where a run wants it, and that
+[`World.reset_props`][anvil.sim.World.reset_props] puts back where the scene sets it, every prop at once.
 The bench stands 0.9 m tall, and the world raises the lift as far as
 [`RobotConfig.lift_raised_m`][anvil.workcell.RobotConfig.lift_raised_m] says: a shipped workcell lowers it all the way
 under an OpenArm, whose hands hang from its shoulders, and raises it all the way under yams, which work from their base,
@@ -88,8 +89,9 @@ wins over the environment.
 MuJoCo's own window shows the whole world, the robot and the scene it stands in: orbit, pan and zoom with the mouse, and
 pick a body with a double-click to push it with Ctrl and a drag. `World(viewer=True)` opens it as the world is set up,
 and [`World.show_window`][anvil.sim.World.show_window] opens it on a world already running, or again after it was
-closed. It opens on the machine the sim server runs on, so that machine needs a desktop session; without one the call
-says so and the world runs on.
+closed. It opens on the screen of the machine the sim server runs on, in the desktop session of the user the server
+runs as, so a server started by a service or over SSH opens its window there too. With that user not logged in to the
+desktop, the call says so and the world runs on.
 
 ## A sim on another machine
 

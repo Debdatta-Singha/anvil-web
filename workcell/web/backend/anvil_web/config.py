@@ -84,8 +84,10 @@ DEFAULT_BOX_COLOR = "#4f7cac"
 # the backend before this one stopped without bringing the robot down, or without finishing the episode.
 UP_MARKER_PATH = Path.home() / ".anvil" / "up"
 RECORDING_MARKER_PATH = Path.home() / ".anvil" / "recording"
-# Where faulthandler dumps every thread's stack as a signal kills the backend, for `anvil-web report-exit` to report;
-# emptied at every start.
+# Kept from an update's start, holding the releases it updated from: found at startup, it says whether the update took.
+UPDATE_MARKER_PATH = Path.home() / ".anvil" / "updating"
+# Where faulthandler dumps every thread's stack as a signal kills the backend, for `anvil-web report-exit` to report, or
+# the next start where nothing did; emptied at every start.
 CRASH_TRACE_PATH = Path.home() / ".anvil" / "crash-trace"
 # The world a robot brought up in the sim stands in, its cameras rendered there, set up as it is first wanted in the
 # preferences' `sim_scene`. Whether the robot comes up in it is the preferences' `sim`; `anvil-web serve --sim-server`

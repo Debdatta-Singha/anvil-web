@@ -20,6 +20,7 @@ from typing import Annotated, Any, Literal, Self
 
 import anvil.control
 import anvil.kinematics
+from anvil._telemetry import track
 from pydantic import Field, model_validator
 
 from anvil_web.models import LAX, ApiError, RequestBody
@@ -34,6 +35,10 @@ CONTROLLERS = {
 
 # What `GET /policy` says of each arm's last `ee_pose` target.
 EE_TARGET_FIELDS = {"position_m", "orientation", "grip_m"}
+
+# Why a policy let go of the arms: teleop took them, a hold, the e-stop, a motor protection parked them, the robot went
+# down.
+PolicyEnd = Literal["teleop", "hold", "estop", "parked", "down"]
 
 
 class PolicyController(StrEnum):
@@ -156,8 +161,9 @@ class Policy:
     """The policy's hold on the arms while the robot is up: the controller its last command named, fed whatever the
     client sends while it drives, and every send refused while teleop drives."""
 
-    def __init__(self, runtime: anvil.control.Runtime) -> None:
+    def __init__(self, runtime: anvil.control.Runtime, sim: bool) -> None:
         self._runtime = runtime
+        self._sim = sim
         # By arm, whether the stack drives its gripper: a grip is asked of those alone.
         self._driven_grips = [arm.gripper is not None for arm in runtime.latest().arms]
         # The controller the last command named, `None` before the first; `kind` is its class, `joint` before then,
@@ -173,6 +179,9 @@ class Policy:
         self._blocked = 0
         # When the client last sent a command, taken or blocked, `time.monotonic()`; `None` before the first.
         self._last_sent_at: float | None = None
+        # When it was last handed the arms, `time.monotonic()`, and the commands taken by then: what a run is told from.
+        self._drove_at = 0.0
+        self._commands_at_drive = 0
         # Each arm's absolute target in the last `ee_pose` command taken, `None` for one it held, while that controller
         # still drives the arms toward it; `None` otherwise.
         self._ee_targets: list[ArmPoseTarget | None] | None = None
@@ -183,17 +192,28 @@ class Policy:
             self._runtime.activate(controller=self._runtime.controller(kind=self.kind))
             self._driving = True
             self._ee_targets = None
+            self._drove_at, self._commands_at_drive = time.monotonic(), self._commands
 
-    def give_way(self) -> None:
-        """Lets go of the arms for teleop; returns once no send of its own will reach the loop."""
+    def give_way(self, ended: PolicyEnd) -> None:
+        """Lets go of the arms for teleop, recording the run that `ended` so; returns once no send of its own will reach
+        the loop."""
         with self._lock:
             self._driving = False
             self._ee_targets = None
+            properties = {
+                "duration_s": round(time.monotonic() - self._drove_at, 1),
+                "commands": self._commands - self._commands_at_drive,
+                "controller": self.controller,
+                "ended": ended,
+                "sim": self._sim,
+            }
+        track(event="Policy Ran", properties=properties)
 
-    def send(self, target: "JointTarget | EePoseTarget | TrajectoryTarget", driver: str | None) -> None:
-        """Hands `target` to the loop, its controller made active first when it is not already; refused while the
-        teleop driver attached, `driver` by name, drives, while nothing does, and while paused, and as a 422 when it
-        does not fit its controller, before that is made active."""
+    def send(self, target: "JointTarget | EePoseTarget | TrajectoryTarget", driver: str | None) -> bool:
+        """Hands `target` to the loop, its controller made active first when it is not already, saying whether it did:
+        not while the teleop driver attached, `driver` by name, drives, so a policy runs on through an intervention.
+        Refused while nothing drives and while paused, and as a 422 when it does not fit its controller, before that is
+        made active."""
         ctrl_cmd = _command(target=target, driven_grips=self._driven_grips)
         try:
             self._runtime.check_command(command=ctrl_cmd)
@@ -204,11 +224,7 @@ class Policy:
             if not self._driving or self._paused:
                 self._blocked += 1
             if not self._driving and driver is not None:
-                message = (
-                    f"the {driver} driver drives the arms; send again once they are handed back to the policy, with "
-                    'PUT /driving {"by": "policy"}'
-                )
-                raise ApiError(status_code=409, code="teleop_driving", message=message)
+                return False
             if not self._driving:
                 message = (
                     "nothing drives the arms, which hold where they are, as after the e-stop's Release or a hold; "
@@ -228,6 +244,7 @@ class Policy:
             self._ee_targets = (
                 [None if arm.hold else arm for arm in target.arms] if isinstance(target, EePoseTarget) else None
             )
+            return True
 
     def pause(self) -> None:
         """Refuses commands until `resume`; the motion pausing it moves the arms off any target it sent."""

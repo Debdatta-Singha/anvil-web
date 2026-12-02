@@ -272,29 +272,51 @@ def test_a_host_that_cannot_drive_the_hardware_starts_in_the_sim_and_refuses_wha
 
 
 def test_a_scene_chosen_while_up_is_the_one_the_next_activate_stands_the_robot_in(client: TestClient) -> None:
-    """The sim offers its scenes but the stands' own, and a preference names one, refused where the sim has none of the
-    name. Chosen while the robot is up, it leaves the world it runs in alone; the next Activate stands it in the new.
-    Chosen while it is down, the world is the new one at once."""
-    scenes = client.get(f"{SIM}/scenes").json()
-    assert "fruit_bowl" in scenes, scenes
+    """The sim offers its workbench scenes, and a preference names one, refused where the page offers none of the name.
+    Chosen while the robot is up, it leaves the world it runs in alone; the next Activate stands it in the new. Chosen
+    while it is down, the world is the new one at once."""
+    scenes = client.get(f"{SIM}/scenes", params={"stand": "lift"}).json()
+    assert "workbench" in scenes, scenes
     assert "lift" not in scenes, scenes
+    assert client.get(f"{SIM}/scenes").json() == []
     refused = client.patch("/api/v1/preferences", json={"sim_scene": "moon"})
     assert refused.status_code == 422, refused.text
-    assert "fruit_bowl" in refused.json()["message"], refused.text
+    assert "workbench" in refused.json()["message"], refused.text
     assert client.post(ROBOT).status_code == 200
-    assert client.patch("/api/v1/preferences", json={"sim_scene": "fruit_bowl"}).status_code == 200
+    assert client.patch("/api/v1/preferences", json={"sim_scene": "workbench"}).status_code == 200
     on_the_lift = config.SIM_WORLD.world(robot=robot.load_workcell().robot)
-    with pytest.raises(anvil.OperationError, match="apple"):
-        on_the_lift.place(body="apple", position_m=[0.48, 0.0, 0.5])
+    with pytest.raises(anvil.OperationError, match="tray"):
+        on_the_lift.place(body="tray", position_m=[0.48, 0.0, 0.5])
     assert client.request("DELETE", ROBOT, json={"dehome": False}).status_code == 202
     wait_for_phase(client=client, phase="down")
     assert client.post(ROBOT).status_code == 200
-    config.SIM_WORLD.world(robot=robot.load_workcell().robot).place(body="apple", position_m=[0.48, 0.0, 0.5])
+    config.SIM_WORLD.world(robot=robot.load_workcell().robot).place(body="tray", position_m=[0.48, 0.0, 0.5])
     assert client.request("DELETE", ROBOT, json={"dehome": False}).status_code == 202
     wait_for_phase(client=client, phase="down")
     assert client.patch("/api/v1/preferences", json={"sim_scene": None}).status_code == 200
-    with pytest.raises(anvil.OperationError, match="apple"):
-        config.SIM_WORLD.world(robot=robot.load_workcell().robot).place(body="apple", position_m=[0.48, 0.0, 0.5])
+    with pytest.raises(anvil.OperationError, match="tray"):
+        config.SIM_WORLD.world(robot=robot.load_workcell().robot).place(body="tray", position_m=[0.48, 0.0, 0.5])
+
+
+def test_a_saved_scene_the_page_no_longer_offers_still_stands_the_robot_in_it(client: TestClient) -> None:
+    """The fruit bowl, saved before the page stopped offering it, is kept through saving the other preferences and is
+    the world the robot stands in, until the operator picks another."""
+    config.update_preferences(change=lambda preferences: preferences.model_copy(update={"sim_scene": "fruit_bowl"}))
+    assert "fruit_bowl" not in client.get(f"{SIM}/scenes", params={"stand": "lift"}).json()
+    assert client.patch("/api/v1/preferences", json={"strict_start": False}).status_code == 200
+    # The session's world outlives each test, so one an earlier test left in another scene follows the saved one.
+    config.SIM_WORLD.follow(robot=robot.load_workcell().robot)
+    config.SIM_WORLD.world(robot=robot.load_workcell().robot).place(body="apple", position_m=[0.48, 0.0, 0.5])
+    assert client.patch("/api/v1/preferences", json={"sim_scene": "workbench"}).status_code == 200
+    assert client.patch("/api/v1/preferences", json={"sim_scene": "fruit_bowl"}).status_code == 422
+
+
+def test_the_scenes_offered_are_the_stands_with_no_workcell_saved(client: TestClient) -> None:
+    """A fresh install has no workcell yet, and the page choosing one is offered the scenes of the stand it chooses."""
+    config.WORKCELL_PATH.unlink()
+    scenes = client.get(f"{SIM}/scenes", params={"stand": "lift_bracket"})
+    assert scenes.status_code == 200, scenes.text
+    assert "workbench" in scenes.json(), scenes.text
 
 
 @pytest.mark.usefixtures("client")

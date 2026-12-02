@@ -8,17 +8,18 @@ from collections.abc import Callable
 import anvil.sim
 import anvil.workcell
 
-# The scenes the page offers, the ones setting out things to play with on the workbench. The rest the sim ships are the
-# bare ground and the gate tests' blocks on tables, rigs for a run rather than worlds to play in, and a stand's own,
-# which choosing none already stands the robot on.
-OFFERED_SCENES = ("workbench", "fruit_bowl")
+# The scenes the page offers, the ones setting out things to play with on the workbench, in the order it lists them. The
+# rest the sim ships are the bare ground and the gate tests' blocks on tables, rigs for a run rather than worlds to play
+# in, a stand's own, which choosing none already stands the robot on, and the fruit bowl, no longer offered but still
+# built for the preferences that saved it.
+OFFERED_SCENES = ("workbench", "push_t")
 
 
-def offered_scenes(robot: anvil.workcell.RobotConfig) -> list[str]:
-    """The scenes the page offers to stand `robot` in, those of `OFFERED_SCENES` the sim ships, and none for a robot on
+def offered_scenes(stand: anvil.workcell.Stand | None) -> list[str]:
+    """The scenes the page offers a robot on `stand`, those of `OFFERED_SCENES` the sim ships, and none for a robot on
     no stand: each stands it on the lift beside the workbench, at the height the lift is drawn at for a robot whose
     stand says none, where a yam reaches into the bench."""
-    if robot.stand is None:
+    if stand is None:
         return []
     return [scene for scene in OFFERED_SCENES if scene in anvil.sim.scenes()]
 
@@ -66,7 +67,7 @@ class Sim:
     def _scene_for(self, robot: anvil.workcell.RobotConfig) -> str | None:
         """The scene chosen now, unless it is one offered to other robots and not `robot`, which stands on its own."""
         scene = self._scene()
-        return None if scene in OFFERED_SCENES and scene not in offered_scenes(robot=robot) else scene
+        return None if scene in OFFERED_SCENES and scene not in offered_scenes(stand=robot.stand) else scene
 
     def close(self) -> None:
         """Closes the world, and with it a server it started once nothing drives it."""

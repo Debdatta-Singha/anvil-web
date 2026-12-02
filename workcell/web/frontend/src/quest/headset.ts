@@ -59,12 +59,16 @@ export function handsOf(driver: DriverStatus | null): Hands | null {
  * The headset's status while `wanted`, watched for the page: the watch starts the headset's manager if nothing holds
  * it, and each read renews its lease, which lapses once no page reads it.
  */
-export function useHeadset(wanted: boolean): { status: Schemas['HeadsetStatus'] | undefined; error: unknown } {
+export function useHeadset(
+  wanted: boolean,
+  prepare: boolean
+): { status: Schemas['HeadsetStatus'] | undefined; error: unknown } {
   const [status, setStatus] = useState<Schemas['HeadsetStatus'] | undefined>(undefined)
   const [error, setError] = useState<unknown>(null)
   useEffect(() => {
     if (!wanted) return
     let stopped = false
+    const query = { params: { query: { prepare } } }
     const read = (request: Promise<Schemas['HeadsetStatus']>) =>
       request.then(
         (next) => {
@@ -72,7 +76,7 @@ export function useHeadset(wanted: boolean): { status: Schemas['HeadsetStatus'] 
           setStatus(next)
           setError(null)
           // Watched no longer: the backend restarted, or the lease lapsed while no page read it. Watch it again.
-          if (!next.watched) void read(call(client.POST('/api/v1/quest')))
+          if (!next.watched) void read(call(client.POST('/api/v1/quest', query)))
         },
         (refused: unknown) => {
           if (!stopped) setError(refused)
@@ -85,8 +89,8 @@ export function useHeadset(wanted: boolean): { status: Schemas['HeadsetStatus'] 
       if (timer !== null) clearInterval(timer)
       timer = null
       if (pageHidden()) return
-      void read(call(client.POST('/api/v1/quest')))
-      timer = setInterval(() => void read(call(client.GET('/api/v1/quest'))), HEADSET_POLL_MS)
+      void read(call(client.POST('/api/v1/quest', query)))
+      timer = setInterval(() => void read(call(client.GET('/api/v1/quest', query))), HEADSET_POLL_MS)
     }
     watch()
     document.addEventListener('visibilitychange', watch)
@@ -95,7 +99,7 @@ export function useHeadset(wanted: boolean): { status: Schemas['HeadsetStatus'] 
       if (timer !== null) clearInterval(timer)
       document.removeEventListener('visibilitychange', watch)
     }
-  }, [wanted])
+  }, [wanted, prepare])
   return { status: wanted ? status : undefined, error: wanted ? error : null }
 }
 
@@ -112,13 +116,14 @@ export interface HeadsetView {
 
 /**
  * The attached Quest driver's view of the headset, else the page's watch of it for a workcell it drives, else the
- * headset watched for as long as the caller is mounted.
+ * headset watched for as long as the caller is mounted. With `prepare`, the headset is taken over for as long as the
+ * caller is mounted, set up and running the teleop app, which is how an operator sees the whole of it work.
  */
-export function useHeadsetView(): HeadsetView {
+export function useHeadsetView(prepare: boolean): HeadsetView {
   const { driver, headset } = useHealth().glance
   const attached = driver?.kind === 'quest' ? driver.status : null
-  const own = useHeadset(attached === null && headset === null)
-  const watched = headset ?? own
+  const own = useHeadset(attached === null && (prepare || headset === null), prepare)
+  const watched = prepare ? own : (headset ?? own)
   if (attached !== null) {
     return {
       checks: attached.headset,

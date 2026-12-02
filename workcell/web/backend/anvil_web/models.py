@@ -492,11 +492,11 @@ class EeTarget(BaseModel):
 class PolicyState(BaseModel):
     """`GET /policy`: who has the arms, the teleop driver or the policy, and the policy's side since the robot came up:
     the client it was last named as, the controller the last command it took named, `None` before the first, how many
-    commands it took and how many it refused while teleop drove or a motion had the arms, how long ago the client last
-    sent one, either way, `None` before the first, and whether a motion has it paused. `ee_targets` is where the last
-    command, an `ee_pose` one, sends each arm, while the policy still drives them there, `None` for an arm it held:
-    what a move by a step goes on from, since the arm settles a little short of its target. `None` while there is no
-    such command."""
+    commands it took and how many it did not apply while teleop drove, nothing did or a motion had the arms, how long
+    ago the client last sent one, either way, `None` before the first, and whether a motion has it paused. `ee_targets`
+    is where the last command, an `ee_pose` one, sends each arm, while the policy still drives them there, `None` for an
+    arm it held: what a move by a step goes on from, since the arm settles a little short of its target. `None` while
+    there is no such command."""
 
     driving: Driving
     client: str | None
@@ -506,6 +506,14 @@ class PolicyState(BaseModel):
     since_last_sent_s: float | None
     paused: bool
     ee_targets: list[EeTarget | None] | None = None
+
+
+class CommandNotApplied(BaseModel):
+    """`POST /policy/command`'s answer to a command sent while teleop has the arms: taken and dropped, so a policy runs
+    on through an intervention and drives again with its first command once the arms are handed back."""
+
+    driving: Driving
+    message: str
 
 
 class DrivingChange(RequestBody):
@@ -626,12 +634,14 @@ class DriverState(BaseModel):
 
 
 class HeadsetStatus(BaseModel):
-    """`GET /quest`: whether a page is watching the headset and the Quest driver driving with it, whether it is
-    provisioned and streaming, what each of its checks last reported, in the order provisioning runs them, each
-    battery's charge, and what the headset says it is. No checks, batteries or about while neither holds its manager."""
+    """`GET /quest`: whether a page is watching the headset and the Quest driver driving with it, whether it is taken
+    over to drive with, by the driver or for a page that asked, whether every check that asks for has passed, what
+    each check last reported, in the order provisioning runs them, each battery's charge, and what the headset says it
+    is. No checks, batteries or about while neither holds its manager."""
 
     watched: bool
     driving: bool
+    prepared: bool
     ready: bool
     checks: list[anvil.apps.QuestCheckStatus]
     batteries: anvil.apps.QuestBatteries | None
@@ -1584,7 +1594,6 @@ class ErrorCode(StrEnum):
     ROBOT_UP = "robot_up"
     RUNNING = "running"
     STOPPING = "stopping"
-    TELEOP_DRIVING = "teleop_driving"
     UPDATING = "updating"
     # 413
     TOO_LARGE = "too_large"

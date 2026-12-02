@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { call, client, type Schemas } from '@/api/client'
+import { useSimScenes } from '@/api/scenes'
 import {
   presets as fetchPresets,
   presetControl,
@@ -89,8 +90,7 @@ export function useModeChoice({
   const [sim, setSim] = useState(initialSim)
   // Whether the followers end in the customer's own gripper rather than the one they ship with.
   const [externalGripper, setExternalGripper] = useState(() => hasExternalGripper(saved))
-  // The scenes the sim offers, and the one chosen: `null` is the robot's stand's; `undefined` until read.
-  const [scenes, setScenes] = useState<string[]>([])
+  // The scene chosen: `null` is the robot's stand's; `undefined` until read.
   const [currentScene, setCurrentScene] = useState<string | null | undefined>(undefined)
   const [scene, setScene] = useState<string | null>(null)
   const [checks, setChecks] = useState<Record<string, CheckResult>>({})
@@ -100,7 +100,6 @@ export function useModeChoice({
 
   useEffect(() => {
     sharedPresets().then(setPresets, setLoadError)
-    call(client.GET('/api/v1/robot/sim/scenes')).then(setScenes, () => setScenes([]))
     call(client.GET('/api/v1/preferences')).then(
       (preferences) => {
         setCurrentScene(preferences.sim_scene ?? null)
@@ -126,6 +125,8 @@ export function useModeChoice({
   const presetOf = (robotKey: string | null, controlId: Control | null) =>
     presets?.find((preset) => preset.mode.robot === robotKey && preset.mode.control === presetControl(controlId))
   const preset = presetOf(chosenRobot, teleop)
+  // The scenes the sim offers the robot being chosen, not the one saved, which a fresh install has none of.
+  const scenes = useSimScenes(preset?.wire.robot.stand)
   const placedArms = preset && armsOf ? armsOf(preset) : preset?.wire.robot.arms
   const arms = placedArms && withGripper(placedArms, saved, externalGripper)
   const placed = preset && arms ? { ...preset.wire, robot: { ...preset.wire.robot, arms } } : null

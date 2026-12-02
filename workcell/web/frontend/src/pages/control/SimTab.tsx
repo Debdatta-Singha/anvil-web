@@ -2,7 +2,7 @@ import { RotateCcw } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
 import { call, client } from '@/api/client'
-import { sceneCopy, sceneOrder, STAND } from '@/api/scenes'
+import { sceneCopy, STAND, useSimScenes } from '@/api/scenes'
 import { updateWorkcell, type CameraConfig } from '@/api/workcell'
 import { CameraView } from '@/components/CameraView'
 import { ErrorNote } from '@/components/ErrorNote'
@@ -68,14 +68,11 @@ export function SimCameras({ glance }: { glance: Glance }) {
 export function SimWorld({ glance }: { glance: Glance }) {
   const { preferences, reloadWorkcell } = useHealth()
   const save = useAction()
-  const [scenes, setScenes] = useState<string[]>([])
+  const scenes = useSimScenes(glance.saved?.robot.stand)
   const [dragged, setDragged] = useState<number | null>(null)
   const [changed, setChanged] = useState(false)
   // When the props were last put back, for the line saying so, which fades on its own.
   const [putBack, setPutBack] = useState(false)
-  useEffect(() => {
-    call(client.GET('/api/v1/robot/sim/scenes')).then(setScenes, () => setScenes([]))
-  }, [])
   useEffect(() => {
     if (!putBack) return
     const timer = setTimeout(() => setPutBack(false), PUT_BACK_MS)
@@ -126,7 +123,7 @@ export function SimWorld({ glance }: { glance: Glance }) {
           size="sm"
           value={scene ?? STAND}
           disabled={busy}
-          options={[null, ...sceneOrder(scenes)].map((name) => ({
+          options={[null, ...scenes].map((name) => ({
             value: name ?? STAND,
             ...sceneCopy(name, Boolean(robot.stand)),
           }))}

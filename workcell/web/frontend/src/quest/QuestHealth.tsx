@@ -165,7 +165,7 @@ function Batteries({ batteries }: { batteries: Schemas['QuestBatteries'] | null 
 
 /** The headset's health wherever a page shows it outside the guide. */
 export function HeadsetHealth() {
-  return <HeadsetChecks view={useHeadsetView()} />
+  return <HeadsetChecks view={useHeadsetView(false)} />
 }
 
 /** The headset's health as `view` has it, for a page showing more of the headset off one watch, after the button that

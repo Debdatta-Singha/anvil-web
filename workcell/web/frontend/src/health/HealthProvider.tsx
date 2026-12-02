@@ -185,9 +185,10 @@ export function HealthProvider({ children }: { children: ReactNode }) {
     () => (saved.value ? modeOf(saved.value, { ...preferences.value, ...JSON.parse(attached) }) : null),
     [saved.value, preferences.value, attached]
   )
-  // Unlike the drives, the headset answers with the robot down: it is watched as soon as it drives the workcell.
+  // Unlike the drives, the headset answers with the robot down: it is watched as soon as it drives the workcell, and
+  // left its own until the robot comes up, when it is taken over so it is ready by the time the arms are home.
   const watchHeadset = mode?.control === 'quest' && driver?.kind !== 'quest'
-  const watchedHeadset = useHeadset(watchHeadset)
+  const watchedHeadset = useHeadset(watchHeadset, robot !== undefined && robot.phase !== 'down')
   const headset = useMemo(
     () => (watchHeadset ? { status: watchedHeadset.status, error: watchedHeadset.error } : null),
     [watchHeadset, watchedHeadset.status, watchedHeadset.error]
