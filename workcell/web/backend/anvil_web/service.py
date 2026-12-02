@@ -20,7 +20,7 @@ from pathlib import Path
 
 from packaging.version import Version
 
-from . import config
+from . import DIRECT_URL, config
 from .models import ApiError
 from .port import saved_port
 
@@ -33,8 +33,6 @@ WEB_VERSION = importlib.metadata.version(WEB)
 SDK_VERSION = importlib.metadata.version(SDK)
 # Whether `uv tool install` made this installation, by the receipt it leaves in each environment it makes.
 UV_TOOL = (Path(sys.prefix) / "uv-receipt.toml").is_file()
-# Where the web app was installed from, which says whether it runs from a checkout; `None` for one from an index.
-WEB_DIRECT_URL = importlib.metadata.distribution(WEB).read_text("direct_url.json")
 # The Python this installation runs on, which an update keeps: given none, uv takes the newest it finds, which our
 # dependencies may have no wheels for yet.
 PYTHON = f"{sys.version_info.major}.{sys.version_info.minor}"
@@ -51,7 +49,7 @@ COMMAND_TIMEOUT_S = 10
 
 def how_to_update() -> str:
     """What updates a web app installed some other way than `uv tool`: pip in its environment, or git in a checkout."""
-    if WEB_DIRECT_URL is not None and json.loads(WEB_DIRECT_URL).get("dir_info", {}).get("editable"):
+    if DIRECT_URL is not None and json.loads(DIRECT_URL).get("dir_info", {}).get("editable"):
         return "git pull, then uv sync, in the checkout it runs from"
     return f"{Path(sys.executable)} -m pip install --upgrade {WEB}"
 
